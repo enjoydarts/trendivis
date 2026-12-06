@@ -59,3 +59,7 @@ Set `PLAYWRIGHT_CHANNEL=chrome` to use an existing Google Chrome installation. T
 - `packages/contracts` defines the shared data types.
 - `migrations` contains the fixture metadata schema. Historical bars are stored through the R2 interface.
 - `workers/analysis` contains the offline Python feature engine, fixture batch runner, and benchmarks.
+
+## License
+
+Trendivis source is released under the [MIT License](LICENSE). Dependencies retain their own licenses. See the [third-party notices](THIRD_PARTY_NOTICES.md).
