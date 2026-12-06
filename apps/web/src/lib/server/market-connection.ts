@@ -1,7 +1,8 @@
 import { json } from '@sveltejs/kit';
 import { marketPreviewRequest, previewMarketHistory, ProviderError } from '@trendivis/providers';
 import { apiError } from './api.ts';
-import { isFixtureRequest } from './workbench.ts';
+import { MarketVaultError, type MarketVault } from './market-vault.ts';
+import { PASSKEY_FRESH_MAX_AGE, type PasskeySession } from './passkeys.ts';
 
 const maxBodyBytes = 8_192;
 const apiKeyPattern = /^[\x21-\x7e]{1,512}$/;
@@ -17,23 +18,16 @@ const providerErrors: Record<ProviderError['code'], [status: number, message: st
 
 interface MarketConnectionContext {
 	authOrigin: URL | null;
-	fixtureMode: string | undefined;
-	clientAddress: string | null;
-	signedIn: boolean;
+	passkeySession: PasskeySession | null;
+	vault: Pick<MarketVault, 'read' | 'save' | 'remove'> | null;
 }
 
-export function isLocalMarketConnection(
-	url: URL,
-	authOrigin: URL | null,
-	fixtureMode: string | undefined,
-	clientAddress: string | null
-): boolean {
-	return (
-		authOrigin?.hostname === 'localhost' &&
-		authOrigin.origin === url.origin &&
-		Boolean(clientAddress) &&
-		isFixtureRequest(url, fixtureMode, clientAddress)
-	);
+function freshPasskeyRequired() {
+	return apiError(401, 'fresh_passkey_required', 'Sign in with a passkey again to manage API keys');
+}
+
+function vaultUnavailable() {
+	return apiError(503, 'vault_unavailable', 'Provider API key storage is unavailable');
 }
 
 async function readConnectionBody(request: Request): Promise<Record<string, unknown> | null> {
@@ -68,26 +62,63 @@ async function readConnectionBody(request: Request): Promise<Record<string, unkn
 	}
 }
 
+async function runPreview(
+	previewRequest: ReturnType<typeof marketPreviewRequest>,
+	apiKey: string,
+	fetchImpl: typeof fetch
+): Promise<Response> {
+	try {
+		return json(await previewMarketHistory(previewRequest, apiKey, fetchImpl));
+	} catch (error) {
+		if (error instanceof ProviderError) {
+			const [status, message] = providerErrors[error.code];
+			return apiError(status, `provider_${error.code}`, message);
+		}
+		return apiError(502, 'provider_error', 'The provider preview could not be completed');
+	}
+}
+
 export async function postMarketConnection(
 	request: Request,
-	{ authOrigin, fixtureMode, clientAddress, signedIn }: MarketConnectionContext,
+	{ authOrigin, passkeySession, vault }: MarketConnectionContext,
 	fetchImpl: typeof fetch = globalThis.fetch
 ): Promise<Response> {
-	const url = new URL(request.url);
-	if (request.headers.get('origin') !== url.origin)
+	const { origin } = new URL(request.url);
+	if (request.headers.get('origin') !== origin || (authOrigin && authOrigin.origin !== origin))
 		return apiError(403, 'invalid_origin', 'Request origin does not match');
-	if (!signedIn) return apiError(401, 'authentication_required', 'Sign in to continue');
-	if (!isLocalMarketConnection(url, authOrigin, fixtureMode, clientAddress))
-		return apiError(403, 'market_connection_unavailable', 'Use the configured localhost URL');
+	if (!authOrigin || !passkeySession)
+		return apiError(401, 'authentication_required', 'Sign in to continue');
 
 	const body = await readConnectionBody(request);
 	if (!body) return apiError(400, 'invalid_request', 'Use a valid market connection JSON request');
-	const { provider, symbol, from, to, apiKey, maxCalls } = body;
+	const { action, provider, symbol, from, to, apiKey, maxCalls } = body;
 	if (provider !== 'jquants' && provider !== 'eodhd')
 		return apiError(400, 'invalid_request', 'Choose J-Quants or EODHD');
-	if (typeof apiKey !== 'string' || !apiKeyPattern.test(apiKey))
-		return apiError(400, 'invalid_request', 'Enter a valid provider API key');
+	if (action !== 'save' && Object.hasOwn(body, 'apiKey'))
+		return apiError(400, 'invalid_request', 'API keys can only be sent with the save action');
 
+	if (action === 'save' || action === 'remove') {
+		if (!vault) return vaultUnavailable();
+		if (Date.now() - passkeySession.issuedAt >= PASSKEY_FRESH_MAX_AGE * 1000)
+			return freshPasskeyRequired();
+		try {
+			if (action === 'save') {
+				if (typeof apiKey !== 'string' || !apiKeyPattern.test(apiKey))
+					return apiError(400, 'invalid_request', 'Enter a valid provider API key');
+				await vault.save(provider, apiKey, passkeySession);
+			} else {
+				await vault.remove(provider, passkeySession);
+			}
+			return json({ ok: true });
+		} catch (error) {
+			if (error instanceof MarketVaultError && error.code === 'fresh_passkey_required')
+				return freshPasskeyRequired();
+			return vaultUnavailable();
+		}
+	}
+
+	if (action !== 'check')
+		return apiError(400, 'invalid_request', 'Choose a valid market connection action');
 	let previewRequest: ReturnType<typeof marketPreviewRequest>;
 	try {
 		previewRequest = marketPreviewRequest(provider, symbol, from, to, maxCalls);
@@ -98,13 +129,13 @@ export async function postMarketConnection(
 			'Use a valid instrument code, a date range of up to 31 days, and a call budget from 2 to 5'
 		);
 	}
+	if (!vault) return vaultUnavailable();
+	let savedKey: string | null;
 	try {
-		return json(await previewMarketHistory(previewRequest, apiKey, fetchImpl));
-	} catch (error) {
-		if (error instanceof ProviderError) {
-			const [status, message] = providerErrors[error.code];
-			return apiError(status, `provider_${error.code}`, message);
-		}
-		return apiError(502, 'provider_error', 'The provider preview could not be completed');
+		savedKey = await vault.read(provider);
+	} catch {
+		return vaultUnavailable();
 	}
+	if (!savedKey) return apiError(409, 'provider_not_configured', 'Save a provider API key first');
+	return runPreview(previewRequest, savedKey, fetchImpl);
 }

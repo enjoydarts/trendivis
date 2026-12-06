@@ -37,6 +37,14 @@ After sign-in, open **Passkeys** to add or remove credentials. A platform passke
 
 For a hosted installation, configure the exact HTTPS origin and use a Worker secret for the setup key. Credentials are bound to that origin's hostname. Use separate credentials for localhost and the hosted installation. This repository currently runs the workbench with synthetic data.
 
+## Save market data credentials
+
+After signing in, open **Data connections** to register the J-Quants and EODHD API keys. This works on local and hosted installations with passkey sign-in enabled. You can replace, remove, or check a saved key. Adding, replacing, and removing a key require a recent passkey sign-in.
+
+Generate a 32-byte encryption key once per installation with `openssl rand -base64 32`. Set that generated value as the Worker secret `MARKET_DATA_VAULT_KEY`. For local development, put this secret in the ignored file `apps/web/.dev.vars` and restart the server. Keep it separately from the D1 database. The provider API keys are entered in the settings page.
+
+Apply the D1 migrations before first use. Trendivis encrypts provider API keys with AES-256-GCM before writing to D1 and uses a fresh nonce per write. The settings page displays only whether a key is saved. Keep a secure backup of the encryption secret. If it is lost, re-enter the provider keys using a new encryption secret.
+
 ## Development checks
 
 ```sh

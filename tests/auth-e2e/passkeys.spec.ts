@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -55,7 +56,9 @@ test.beforeAll(async () => {
 			'--var',
 			'AUTH_ORIGIN:' + origin,
 			'--var',
-			'AUTH_SETUP_KEY:' + setupKey
+			'AUTH_SETUP_KEY:' + setupKey,
+			'--var',
+			'MARKET_DATA_VAULT_KEY:' + randomBytes(32).toString('base64')
 		],
 		{ ...options, stdio: ['ignore', 'pipe', 'pipe'] }
 	);
@@ -210,8 +213,34 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 
 	const date = '2026-08-19';
 	const testCredential = 'market-connection-test-fixture-key';
-	await page.route(origin + connectionApi, (route) =>
-		route.fulfill({
+	const checkRequest = { action: 'check', provider: 'eodhd', symbol: 'AAPL', from: date, to: date };
+	const unconfigured = await page.request.post(origin + connectionApi, {
+		headers: { origin },
+		data: checkRequest
+	});
+	expect(unconfigured.status()).toBe(409);
+
+	await page.goto(origin + '/connections');
+	await expect(page.getByRole('heading', { name: 'Market data connection' })).toBeVisible();
+	await page.getByLabel('Data provider').selectOption('eodhd');
+	const apiKey = page.getByLabel('API key');
+	await apiKey.fill(testCredential);
+	const [saved] = await Promise.all([
+		page.waitForResponse(origin + connectionApi),
+		page.getByRole('button', { name: 'Save API key' }).click()
+	]);
+	expect(saved.status()).toBe(200);
+	await expect(page.getByRole('status')).toHaveText('API key saved.');
+	await expect(apiKey).toHaveValue('');
+
+	await page.reload();
+	await page.getByLabel('Data provider').selectOption('eodhd');
+	await expect(apiKey).toHaveValue('');
+	expect(await page.content()).not.toContain(testCredential);
+
+	await page.route(origin + connectionApi, (route) => {
+		if (route.request().postDataJSON().action !== 'check') return route.abort();
+		return route.fulfill({
 			json: {
 				provider: 'eodhd',
 				symbol: 'AAPL',
@@ -223,28 +252,29 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 				lastObservedAt: date + 'T23:00:00Z',
 				rawVolumeBars: 0
 			}
-		})
-	);
-	await page.goto(origin + '/connections');
-	await expect(page.getByRole('heading', { name: 'Market data connection' })).toBeVisible();
-	await page.getByLabel('Data provider').selectOption('eodhd');
+		});
+	});
 	await page.getByLabel('Symbol').fill('AAPL');
 	await page.getByLabel('Start date').fill(date);
-	const apiKey = page.getByLabel('API key');
-	await apiKey.fill(testCredential);
 	const [connection] = await Promise.all([
 		page.waitForRequest(origin + connectionApi),
 		page.getByRole('button', { name: 'Check connection' }).click()
 	]);
 	expect(connection.method()).toBe('POST');
-	expect(connection.postDataJSON()).toEqual({
-		provider: 'eodhd',
-		symbol: 'AAPL',
-		from: date,
-		to: date,
-		apiKey: testCredential
-	});
-	await expect(page.getByRole('status')).toContainText('Connection check complete');
+	expect(connection.postDataJSON()).toEqual(checkRequest);
+	await expect(page.getByText('Connection check complete')).toBeVisible();
 	await expect(page.getByRole('heading', { name: 'Check result' })).toBeVisible();
 	await expect(apiKey).toHaveValue('');
+	await page.unroute(origin + connectionApi);
+
+	const removed = await page.request.post(origin + connectionApi, {
+		headers: { origin },
+		data: { action: 'remove', provider: 'eodhd' }
+	});
+	expect(removed.status()).toBe(200);
+	expect(
+		(
+			await page.request.post(origin + connectionApi, { headers: { origin }, data: checkRequest })
+		).status()
+	).toBe(409);
 });

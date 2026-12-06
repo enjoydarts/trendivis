@@ -2,11 +2,11 @@
 
 Trendivis ships fixture adapters and optional, read-only HTTP adapters for J-Quants V2 and EODHD. The analysis workspace continues to use synthetic data. Use the one-instrument diagnostic to verify a configured provider and inspect metadata before wiring bulk ingestion.
 
-## Check from the local app
+## Check from the app
 
-Open **Data connections** in the running local app. To run the check, enable [owner sign-in with passkeys](../../README.md#owner-sign-in-with-passkeys), use the configured `http://localhost` origin with the port of the development server, and sign in.
+Open **Data connections** after [enabling owner sign-in with passkeys](../../README.md#owner-sign-in-with-passkeys) and [setting up credential encryption](../../README.md#save-market-data-credentials). Register the provider API key in that page. Trendivis stores it encrypted and clears the input after saving. The key can be replaced or removed in the same page.
 
-Choose the provider, a symbol, and a trading date. Enter your provider key in the password field and start the check. The app uses it for that check and clears the input. The result shows the call count and dates returned. The diagnostic stores neither the API key nor the returned historical bars.
+To verify a saved key, choose the provider, a symbol, and a trading date. The result shows the call count and dates returned. The diagnostic does not persist the returned historical bars.
 
 ## Preview a request
 
@@ -17,9 +17,9 @@ pnpm market:check --provider jquants --symbol 7203 --from 2026-08-19 --to 2026-0
 pnpm market:check --provider eodhd --symbol AAPL --from 2026-11-23 --to 2026-11-27
 ```
 
-To send a request, configure `JQUANTS_API_KEY` or `EODHD_API_TOKEN` in your local environment and add `--live`. Use a date within your account's data coverage. For J-Quants, use a JPX trading session as the starting date so the diagnostic can verify the listing as of that day. Keep keys outside Git and chat. The diagnostic reports the number of requests, bar count, date coverage, and latest fetch observation. It creates no files and writes no market data to D1 or R2.
+Run the provider check from the app using a date within your account's data coverage. For J-Quants, use a JPX trading session as the starting date so the diagnostic can verify the listing as of that day. The app reports the number of requests, bar count, date coverage, and latest fetch observation.
 
-The date range may contain up to 31 calendar days. The default maximum is five requests for J-Quants and two for EODHD, including the listing lookup and any pages. Use `--max-calls 2` through `--max-calls 5` to set a limit for a single invocation. Providers return errors without automatic retries. Exit code 2 means the provider returned no bars for the selected interval.
+The date range may contain up to 31 calendar days. The default maximum is five requests for J-Quants and two for EODHD, including the listing lookup and any pages. The CLI's `--max-calls` option lets you preview other limits from two to five without contacting a provider. Providers return errors without automatic retries.
 
 ## Data boundaries
 

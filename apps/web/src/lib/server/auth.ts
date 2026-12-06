@@ -1,6 +1,7 @@
 export interface AuthBindings {
 	AUTH_ORIGIN?: string;
 	AUTH_SETUP_KEY?: string;
+	MARKET_DATA_VAULT_KEY?: string;
 }
 
 const setupKeyPattern = /^[a-zA-Z0-9_-]{32,128}$/;

@@ -1,15 +1,23 @@
 <script lang="ts">
+	import { invalidateAll } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { onMount } from 'svelte';
+	import { passkeyErrorMessage, passkeyMessages, signInWithPasskey } from '$lib/passkey-ui';
 	import type { previewMarketHistory } from '@trendivis/providers';
 	import type { PageProps } from './$types';
 
 	type Summary = Awaited<ReturnType<typeof previewMarketHistory>>;
 	type Provider = Summary['provider'];
+	type Action =
+		| { action: 'save'; apiKey: string }
+		| { action: 'remove' }
+		| { action: 'check'; symbol: string; from: string; to: string };
+	type Operation = Action['action'] | 'verify';
 
 	const providerNames = { jquants: 'J-Quants', eodhd: 'EODHD' } as const;
 	const sampleSymbols = { jquants: '7203', eodhd: 'AAPL.US' } as const;
 	const enErrors = {
-		invalid_request: 'Enter one valid symbol, an API key, and a date range of up to 31 days.',
+		invalid_request: 'Check your entries and try again.',
 		provider_invalid_request: 'The provider could not use this symbol or date range.',
 		provider_authentication: 'The provider rejected access. Check your API key and plan.',
 		provider_invalid_response: 'The provider returned unusable data. Check the symbol and dates.',
@@ -17,12 +25,15 @@
 		provider_transport_error: 'The provider could not be reached. Try again later.',
 		provider_rate_limited: 'The provider rate limit was reached. Try again later.',
 		provider_budget_exhausted: 'The check used up its request limit. Try a shorter date range.',
-		market_connection_unavailable: 'Connection checks require a local installation.',
-		authentication_required: 'Sign in with your local passkey and try again.',
-		invalid_origin: 'Open Trendivis at its configured local URL and try again.'
+		vault_unavailable:
+			'API key storage is unavailable. Check the installation’s encryption settings.',
+		provider_not_configured: 'Save an API key for this provider before checking its connection.',
+		fresh_passkey_required: 'Verify with your passkey to change a saved API key.',
+		authentication_required: 'Sign in with your passkey and try again.',
+		invalid_origin: 'Open Trendivis at its configured URL and try again.'
 	};
 	const jaErrors: typeof enErrors = {
-		invalid_request: '有効な銘柄コードを1件、APIキー、31日以内の日付範囲を入力してください。',
+		invalid_request: '入力内容を確認して再試行してください。',
 		provider_invalid_request:
 			'プロバイダーが指定の銘柄コードまたは日付範囲を受け付けませんでした。',
 		provider_authentication:
@@ -37,31 +48,49 @@
 			'プロバイダーのリクエスト上限に達しました。時間をおいて再試行してください。',
 		provider_budget_exhausted:
 			'この確認のリクエスト上限に達しました。日付範囲を短くして再試行してください。',
-		market_connection_unavailable: '接続確認はローカル環境で利用できます。',
-		authentication_required: 'ローカルのパスキーでサインインして再試行してください。',
-		invalid_origin: '設定済みのローカルURLで Trendivis を開き直してください。'
+		vault_unavailable: 'APIキーの保存機能を利用できません。暗号化の設定を確認してください。',
+		provider_not_configured: 'このプロバイダーのAPIキーを保存してから接続を確認してください。',
+		fresh_passkey_required: '保存したAPIキーを変更するには、パスキーで本人確認を行ってください。',
+		authentication_required: 'パスキーでサインインして再試行してください。',
+		invalid_origin: '設定済みのURLで Trendivis を開き直してください。'
 	};
 	const copy = {
 		en: {
 			title: 'Market data connection',
-			description: 'Check access to daily prices for one symbol on your local installation.',
-			setup: 'Enable local passkey sign-in',
-			setupInstructions:
-				'Follow the “Owner sign-in with passkeys” section in the project README. Open Trendivis at the configured localhost URL and sign in.',
-			localOnly: 'Connection checks are available on localhost.',
-			javascript: 'Enable JavaScript to run a connection check.',
+			description: 'Manage API keys and check access to daily prices.',
+			setup: 'Enable passkey sign-in',
+			setupInstructions: 'Set up passkey sign-in for this installation to manage API keys.',
+			vaultSetup: 'Set up encryption for API keys',
+			vaultInstructions:
+				'An installation-level encryption key is required to save provider credentials.',
+			setupGuide: 'Trendivis setup guide',
+			javascript: 'Enable JavaScript to manage and check connections.',
 			provider: 'Data provider',
+			credentials: 'API credentials',
+			configured: 'API key saved',
+			unconfigured: 'No API key saved',
+			save: 'Save API key',
+			replace: 'Replace API key',
+			remove: 'Delete API key',
+			confirmRemove: (name: string) => 'Delete the saved API key for ' + name + '?',
+			saving: 'Saving API key…',
+			removing: 'Deleting API key…',
+			saved: 'API key saved.',
+			removed: 'API key deleted.',
+			verifyHelp: 'Verify with a passkey before saving, replacing, or deleting an API key.',
+			checkTitle: 'Check saved connection',
 			symbol: 'Symbol',
 			start: 'Start date',
 			end: 'End date (optional)',
 			dates:
 				'Leave the end date blank to check one day. Choose up to 31 calendar days within your plan’s data coverage.',
+			invalidDates: 'Enter one symbol and a date range of up to 31 calendar days.',
 			key: 'API key',
-			keyHelp: 'Trendivis uses this key for this check and clears the field afterward.',
+			keyHelp: 'Trendivis encrypts the key before storing it.',
 			submit: 'Check connection',
 			checking: 'Checking connection…',
 			complete: 'Connection check complete.',
-			failure: 'The connection check failed. Try again.',
+			failure: 'The request could not be completed. Try again.',
 			result: 'Check result',
 			instrument: 'Instrument',
 			currency: 'Currency',
@@ -76,24 +105,41 @@
 		},
 		ja: {
 			title: '市場データ接続',
-			description: 'ローカル環境で、1銘柄の日足データを取得できるか確認します。',
-			setup: 'ローカルでパスキーを有効にする',
+			description: 'APIキーを管理し、日足データの取得を確認します。',
+			setup: 'パスキーによるサインインを有効にする',
 			setupInstructions:
-				'プロジェクトの README にある「Owner sign-in with passkeys」の手順に沿って設定し、設定済みの localhost URL で Trendivis を開いてサインインしてください。',
-			localOnly: '接続確認は localhost で利用できます。',
-			javascript: '接続確認には JavaScript を有効にしてください。',
+				'APIキーを管理するには、Trendivis でパスキーによるサインインを設定してください。',
+			vaultSetup: 'APIキーの暗号化を設定する',
+			vaultInstructions:
+				'プロバイダーのAPIキーを保存するには、Trendivis の環境に暗号化キーを設定してください。',
+			setupGuide: 'Trendivis の設定ガイド',
+			javascript: '接続の管理と確認には JavaScript を有効にしてください。',
 			provider: 'データプロバイダー',
+			credentials: 'APIキーの管理',
+			configured: 'APIキーを保存済み',
+			unconfigured: '未保存',
+			save: 'APIキーを保存',
+			replace: 'APIキーを置き換える',
+			remove: 'APIキーを削除',
+			confirmRemove: (name: string) => name + ' の保存済みAPIキーを削除しますか？',
+			saving: 'APIキーを保存しています…',
+			removing: 'APIキーを削除しています…',
+			saved: 'APIキーを保存しました。',
+			removed: 'APIキーを削除しました。',
+			verifyHelp: 'APIキーを保存・変更・削除する前に、パスキーで本人確認を行ってください。',
+			checkTitle: '保存済みの接続を確認',
 			symbol: '銘柄コード',
 			start: '開始日',
 			end: '終了日（任意）',
 			dates:
 				'1日分を確認するには終了日を空欄にします。契約プランで取得可能な期間内で、最長31日間を指定できます。',
+			invalidDates: '銘柄コードを1件入力し、31日以内の日付範囲を指定してください。',
 			key: 'APIキー',
-			keyHelp: 'APIキーはこの接続確認に使用し、処理後に入力欄を消去します。',
+			keyHelp: 'APIキーは暗号化して保存します。',
 			submit: '接続を確認',
 			checking: '接続を確認しています…',
 			complete: '接続確認が完了しました。',
-			failure: '接続を確認できませんでした。再試行してください。',
+			failure: '操作を完了できませんでした。再試行してください。',
 			result: '確認結果',
 			instrument: '銘柄',
 			currency: '通貨',
@@ -110,6 +156,7 @@
 
 	let { data }: PageProps = $props();
 	let t = $derived(copy[data.locale]);
+	let passkeys = $derived(passkeyMessages[data.locale]);
 	let dateTime = $derived(
 		new Intl.DateTimeFormat(data.locale, {
 			dateStyle: 'medium',
@@ -123,61 +170,131 @@
 	let to = $state('');
 	let apiKey = $state('');
 	let ready = $state(false);
-	let pending = $state(false);
+	let pending = $state<Operation | null>(null);
+	let status = $state('');
 	let errorCode = $state('');
+	let formError = $state('');
+	let needsVerification = $state(false);
 	let result = $state.raw<Summary | null>(null);
+	let configured = $derived(data.connections[provider].configured);
 	let errorMessage = $derived.by(() => {
-		if (!errorCode) return '';
+		if (!errorCode) return formError;
 		if (Object.hasOwn(t.errors, errorCode)) return t.errors[errorCode as keyof typeof enErrors];
 		return t.failure;
 	});
-	let blocked = $derived(
-		errorCode === 'authentication_required' || errorCode === 'market_connection_unavailable'
-	);
+	let available = $derived(ready && pending === null && data.vaultReady && data.signedIn);
+	let fresh = $derived(data.fresh && !needsVerification);
+	let progress = $derived({
+		save: t.saving,
+		remove: t.removing,
+		check: t.checking,
+		verify: passkeys.waiting
+	});
 
 	onMount(() => {
 		ready = true;
 	});
 
-	async function check(event: SubmitEvent) {
-		event.preventDefault();
-		if (!ready || pending || blocked || !data.canCheck) return;
-
+	function resetFeedback() {
+		status = '';
 		errorCode = '';
-		result = null;
-		const end = to || from;
-		const day = 86_400_000;
-		if (
-			!symbol.trim() ||
-			!apiKey.trim() ||
-			end < from ||
-			Date.parse(end) - Date.parse(from) > 30 * day
-		) {
-			errorCode = 'invalid_request';
-			return;
-		}
+		formError = '';
+	}
 
-		pending = true;
+	function selectProvider() {
+		apiKey = '';
+		symbol = '';
+		result = null;
+		resetFeedback();
+	}
+
+	async function send(action: Action) {
+		pending = action.action;
+		resetFeedback();
+		result = null;
+
 		try {
-			const response = await fetch('/api/v1/market-connection', {
+			const response = await fetch(resolve('/api/v1/market-connection'), {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
 				credentials: 'same-origin',
 				redirect: 'error',
 				cache: 'no-store',
-				body: JSON.stringify({ provider, symbol: symbol.trim(), from, to: end, apiKey })
+				body: JSON.stringify({ ...action, provider })
 			});
-			if (response.ok) {
-				result = (await response.json()) as Summary;
-			} else {
+			if (!response.ok) {
 				const failure = (await response.json()) as { error?: { code?: string } };
 				errorCode = failure.error?.code || 'unknown';
+				if (errorCode === 'fresh_passkey_required') needsVerification = true;
+				if (errorCode === 'provider_not_configured') await invalidateAll();
+				return;
+			}
+
+			if (action.action === 'check') {
+				result = (await response.json()) as Summary;
+				status = t.complete;
+			} else {
+				const confirmation = (await response.json()) as { ok?: boolean } | null;
+				if (confirmation?.ok !== true) throw new Error('Invalid credential update response');
+				await invalidateAll();
+				status = action.action === 'save' ? t.saved : t.removed;
 			}
 		} catch {
 			errorCode = 'unknown';
 		} finally {
-			apiKey = '';
-			pending = false;
+			pending = null;
+		}
+	}
+
+	function save(event: SubmitEvent) {
+		event.preventDefault();
+		if (!available || !fresh) return;
+		const key = apiKey;
+		apiKey = '';
+		return send({ action: 'save', apiKey: key });
+	}
+
+	function remove() {
+		if (
+			!available ||
+			!fresh ||
+			!configured ||
+			!window.confirm(t.confirmRemove(providerNames[provider]))
+		)
+			return;
+		apiKey = '';
+		return send({ action: 'remove' });
+	}
+
+	function check(event: SubmitEvent) {
+		event.preventDefault();
+		if (!available || !configured) return;
+
+		const end = to || from;
+		const day = 86_400_000;
+		if (!symbol.trim() || !from || end < from || Date.parse(end) - Date.parse(from) > 30 * day) {
+			resetFeedback();
+			result = null;
+			formError = t.invalidDates;
+			return;
+		}
+		return send({ action: 'check', symbol: symbol.trim(), from, to: end });
+	}
+
+	async function verify() {
+		if (!available) return;
+		pending = 'verify';
+		resetFeedback();
+
+		try {
+			await signInWithPasskey();
+			await invalidateAll();
+			needsVerification = false;
+			status = passkeys.verified;
+		} catch (error) {
+			formError = passkeyErrorMessage(error, data.locale);
+		} finally {
+			pending = null;
 		}
 	}
 </script>
@@ -192,73 +309,138 @@
 		</div>
 	</header>
 
-	{#if data.canCheck}
-		<form class="panel panel-body" method="post" autocomplete="off" onsubmit={check}>
-			<fieldset disabled={!ready || pending || blocked}>
-				<div class="field-grid">
-					<label>
-						{t.provider}
-						<select bind:value={provider}>
-							<option value="jquants">J-Quants</option>
-							<option value="eodhd">EODHD</option>
-						</select>
-					</label>
-					<label>
-						{t.symbol}
-						<input
-							bind:value={symbol}
-							placeholder={sampleSymbols[provider]}
-							autocapitalize="characters"
-							spellcheck="false"
-							required
-						/>
-					</label>
-				</div>
-				<div>
-					<div class="field-grid">
-						<label>
-							{t.start}
-							<input type="date" bind:value={from} aria-describedby="connection-dates" required />
-						</label>
-						<label>
-							{t.end}
-							<input type="date" bind:value={to} min={from} aria-describedby="connection-dates" />
-						</label>
-					</div>
-					<p id="connection-dates" class="muted field-hint">{t.dates}</p>
-				</div>
-				<div>
-					<label>
-						{t.key}
-						<input
-							type="password"
-							bind:value={apiKey}
-							maxlength="512"
-							autocomplete="off"
-							spellcheck="false"
-							aria-describedby="connection-key"
-							required
-						/>
-					</label>
-					<p id="connection-key" class="muted field-hint">{t.keyHelp}</p>
-				</div>
-				<button class="button primary" type="submit">{t.submit}</button>
-			</fieldset>
-
-			<noscript><p class="field-hint">{t.javascript}</p></noscript>
-			<p class="connection-status muted" role="status">
-				{pending ? t.checking : result ? t.complete : ''}
-			</p>
-			<p class="connection-status connection-error" role="alert">{errorMessage}</p>
-		</form>
-	{:else}
+	{#if !data.passkeyEnabled}
 		<section class="panel panel-body availability" aria-labelledby="connection-availability">
-			<h2 id="connection-availability">{data.passkeyEnabled ? t.localOnly : t.setup}</h2>
-			{#if !data.passkeyEnabled}
-				<p class="muted">{t.setupInstructions}</p>
-			{/if}
+			<h2 id="connection-availability">{t.setup}</h2>
+			<p class="muted">{t.setupInstructions}</p>
+			<a
+				class="text-link"
+				href="https://github.com/enjoydarts/trendivis#owner-sign-in-with-passkeys"
+			>
+				{t.setupGuide}
+			</a>
+		</section>
+	{:else if !data.signedIn || errorCode === 'authentication_required'}
+		<section class="panel panel-body availability">
+			<a class="button primary" href={resolve('/login')}>{passkeys.signIn}</a>
+		</section>
+	{:else if !data.vaultReady}
+		<section class="panel panel-body availability" aria-labelledby="connection-availability">
+			<h2 id="connection-availability">{t.vaultSetup}</h2>
+			<p class="muted">{t.vaultInstructions}</p>
+			<a
+				class="text-link"
+				href="https://github.com/enjoydarts/trendivis#save-market-data-credentials"
+			>
+				{t.setupGuide}
+			</a>
+		</section>
+	{:else}
+		<div class="provider-selection">
+			<label>
+				{t.provider}
+				<select bind:value={provider} onchange={selectProvider} disabled={!available}>
+					<option value="jquants">J-Quants</option>
+					<option value="eodhd">EODHD</option>
+				</select>
+			</label>
+		</div>
+
+		<section class="panel" aria-labelledby="connection-credentials">
+			<div class="panel-head">
+				<h2 id="connection-credentials">{t.credentials}</h2>
+				<span class="muted">{configured ? t.configured : t.unconfigured}</span>
+			</div>
+			<div class="panel-body">
+				{#if fresh}
+					<form method="post" autocomplete="off" onsubmit={save}>
+						<fieldset disabled={!available}>
+							<div>
+								<label>
+									{t.key}
+									<input
+										type="password"
+										bind:value={apiKey}
+										maxlength="512"
+										autocomplete="off"
+										spellcheck="false"
+										aria-describedby="connection-key"
+										required
+									/>
+								</label>
+								<p id="connection-key" class="muted field-hint">{t.keyHelp}</p>
+							</div>
+							<div class="credential-actions">
+								<button class="button primary" type="submit">
+									{configured ? t.replace : t.save}
+								</button>
+								{#if configured}
+									<button class="button" type="button" onclick={remove}>{t.remove}</button>
+								{/if}
+							</div>
+						</fieldset>
+					</form>
+				{:else}
+					<p class="muted">{t.verifyHelp}</p>
+					<button class="button verify" type="button" disabled={!available} onclick={verify}>
+						{passkeys.refresh}
+					</button>
+				{/if}
+				<noscript><p class="field-hint">{t.javascript}</p></noscript>
+			</div>
+		</section>
+
+		<section class="panel" aria-labelledby="connection-check">
+			<div class="panel-head"><h2 id="connection-check">{t.checkTitle}</h2></div>
+			<div class="panel-body">
+				{#if configured}
+					<form method="post" onsubmit={check}>
+						<fieldset disabled={!available}>
+							<label>
+								{t.symbol}
+								<input
+									bind:value={symbol}
+									placeholder={sampleSymbols[provider]}
+									autocapitalize="characters"
+									spellcheck="false"
+									required
+								/>
+							</label>
+							<div>
+								<div class="field-grid">
+									<label>
+										{t.start}
+										<input
+											type="date"
+											bind:value={from}
+											aria-describedby="connection-dates"
+											required
+										/>
+									</label>
+									<label>
+										{t.end}
+										<input
+											type="date"
+											bind:value={to}
+											min={from}
+											aria-describedby="connection-dates"
+										/>
+									</label>
+								</div>
+								<p id="connection-dates" class="muted field-hint">{t.dates}</p>
+							</div>
+							<button class="button primary" type="submit">{t.submit}</button>
+						</fieldset>
+					</form>
+				{:else}
+					<p class="muted">{t.errors.provider_not_configured}</p>
+				{/if}
+			</div>
 		</section>
 	{/if}
+
+	<p class="connection-status muted" role="status">{pending ? progress[pending] : status}</p>
+	<p class="connection-status connection-error" role="alert">{errorMessage}</p>
 
 	{#if result}
 		<section class="panel" aria-labelledby="connection-result">
@@ -363,7 +545,18 @@
 	.availability p {
 		margin-block-start: 6px;
 	}
-	.connection-status:not(:empty) {
+	.connection-status:empty {
+		position: absolute;
+	}
+	.provider-selection {
+		max-width: 320px;
+	}
+	.credential-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+	.verify {
 		margin-block-start: 12px;
 	}
 	.connection-error {

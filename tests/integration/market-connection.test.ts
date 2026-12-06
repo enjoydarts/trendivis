@@ -2,16 +2,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { postMarketConnection } from '../../apps/web/src/lib/server/market-connection.ts';
 
-const authOrigin = new URL('http://localhost:5173');
-const localOwner = {
+const authOrigin = new URL('https://trendivis.example.test');
+const apiKey = 'synthetic-market-connection-test-key';
+const owner = {
 	authOrigin,
-	fixtureMode: 'enabled',
-	clientAddress: '127.0.0.1',
-	signedIn: true
+	passkeySession: { tokenHash: 'synthetic-session-hash', issuedAt: Date.now() },
+	vault: {
+		read: async () => apiKey,
+		save: async () => assert.fail('Unexpected vault write'),
+		remove: async () => assert.fail('Unexpected vault removal')
+	}
 };
 const day = '2026-08-19';
-const apiKey = 'synthetic-market-connection-test-key';
-const payload = { provider: 'jquants', symbol: '706a', from: day, to: day, apiKey };
+const payload = { action: 'check', provider: 'jquants', symbol: '706a', from: day, to: day };
 const unavailableFetch: typeof fetch = async () => {
 	assert.fail('The request must be rejected before contacting the provider');
 };
@@ -27,46 +30,49 @@ function request(body: string, origin = authOrigin.origin) {
 test('market connection requires the owner session even in unauthenticated fixture mode', async () => {
 	const response = await postMarketConnection(
 		request(JSON.stringify(payload)),
-		{ ...localOwner, authOrigin: null, signedIn: false },
+		{ ...owner, authOrigin: null, passkeySession: null },
 		unavailableFetch
 	);
 	assert.equal(response.status, 401);
 });
 
-test('market connection refuses a foreign request origin and a non-loopback client', async () => {
+test('market connection refuses requests outside the configured origin', async () => {
 	const data = JSON.stringify(payload);
 	const foreignOrigin = await postMarketConnection(
 		request(data, 'https://foreign.example'),
-		localOwner,
+		owner,
 		unavailableFetch
 	);
 	assert.equal(foreignOrigin.status, 403);
 	assert.partialDeepStrictEqual(await foreignOrigin.json(), { error: { code: 'invalid_origin' } });
-	const remoteClient = await postMarketConnection(
+	const wrongInstallation = await postMarketConnection(
 		request(data),
-		{ ...localOwner, clientAddress: '192.0.2.123' },
+		{ ...owner, authOrigin: new URL('https://alternate.example.test') },
 		unavailableFetch
 	);
-	assert.equal(remoteClient.status, 403);
-	assert.partialDeepStrictEqual(await remoteClient.json(), {
-		error: { code: 'market_connection_unavailable' }
+	assert.equal(wrongInstallation.status, 403);
+	assert.partialDeepStrictEqual(await wrongInstallation.json(), {
+		error: { code: 'invalid_origin' }
 	});
 });
 
 test('market connection rejects oversized JSON before contacting a provider', async () => {
 	const response = await postMarketConnection(
 		request(JSON.stringify({ ...payload, ignored: ' '.repeat(8_192) })),
-		localOwner,
+		owner,
 		unavailableFetch
 	);
 	assert.equal(response.status, 400);
 	assert.partialDeepStrictEqual(await response.json(), { error: { code: 'invalid_request' } });
 });
 
-test('market connection returns only the summary for the requested provider', async () => {
+test('the hosted market connection uses a saved key and returns only the requested summary', async () => {
 	const response = await postMarketConnection(
 		request(JSON.stringify(payload)),
-		localOwner,
+		{
+			...owner,
+			passkeySession: { ...owner.passkeySession, issuedAt: Date.now() - 301_000 }
+		},
 		async (input, init) => {
 			assert.equal(new Headers(init?.headers).get('x-api-key'), apiKey);
 			const { origin, pathname } = new URL(String(input));
@@ -103,7 +109,7 @@ test('market connection returns only the summary for the requested provider', as
 test('market connection sanitizes vendor failures before returning them', async () => {
 	const response = await postMarketConnection(
 		request(JSON.stringify({ ...payload, provider: 'eodhd', symbol: 'AAPL' })),
-		localOwner,
+		owner,
 		async (input) => {
 			throw new Error(String(input));
 		}
@@ -112,4 +118,108 @@ test('market connection sanitizes vendor failures before returning them', async 
 	const body = await response.text();
 	assert.equal(JSON.parse(body).error.code, 'provider_transport_error');
 	assert.doesNotMatch(body, /synthetic-market-connection-test-key|https:\/\//);
+});
+
+test('connection checks reject a request-supplied API key', async () => {
+	const response = await postMarketConnection(
+		request(JSON.stringify({ ...payload, apiKey })),
+		owner,
+		unavailableFetch
+	);
+	assert.equal(response.status, 400);
+	assert.partialDeepStrictEqual(await response.json(), { error: { code: 'invalid_request' } });
+});
+
+test('the owner must confirm their passkey again before changing a saved API key', async () => {
+	const staleOwner = {
+		...owner,
+		passkeySession: { ...owner.passkeySession, issuedAt: Date.now() - 301_000 }
+	};
+	for (const data of [
+		{ action: 'save', provider: 'jquants', apiKey },
+		{ action: 'remove', provider: 'jquants' }
+	]) {
+		const response = await postMarketConnection(
+			request(JSON.stringify(data)),
+			staleOwner,
+			unavailableFetch
+		);
+		assert.equal(response.status, 401);
+		assert.partialDeepStrictEqual(await response.json(), {
+			error: { code: 'fresh_passkey_required' }
+		});
+	}
+});
+
+test('connection checks require a configured vault', async () => {
+	const response = await postMarketConnection(
+		request(JSON.stringify(payload)),
+		{ ...owner, vault: null },
+		unavailableFetch
+	);
+	assert.equal(response.status, 503);
+});
+
+test('market connection does not expose a storage error containing a key', async () => {
+	const response = await postMarketConnection(
+		request(JSON.stringify({ action: 'save', provider: 'jquants', apiKey })),
+		{
+			...owner,
+			vault: {
+				...owner.vault,
+				save: async (_provider, key) => {
+					throw new Error(key);
+				}
+			}
+		},
+		unavailableFetch
+	);
+	assert.equal(response.status, 503);
+	const body = await response.text();
+	assert.equal(JSON.parse(body).error.code, 'vault_unavailable');
+	assert.ok(!body.includes(apiKey));
+});
+
+test('the hosted owner can save and remove a key without returning it in the response', async () => {
+	let storedKey: string | null = null;
+	const context: Parameters<typeof postMarketConnection>[1] = {
+		...owner,
+		vault: {
+			read: async () => storedKey,
+			save: async (provider, key, session) => {
+				assert.equal(provider, 'jquants');
+				assert.deepEqual(session, owner.passkeySession);
+				storedKey = key;
+			},
+			remove: async (provider, session) => {
+				assert.equal(provider, 'jquants');
+				assert.deepEqual(session, owner.passkeySession);
+				storedKey = null;
+			}
+		}
+	};
+	const saved = await postMarketConnection(
+		request(JSON.stringify({ action: 'save', provider: 'jquants', apiKey })),
+		context,
+		unavailableFetch
+	);
+	assert.equal(saved.status, 200);
+	assert.deepEqual(await saved.json(), { ok: true });
+	assert.equal(storedKey, apiKey);
+	const removed = await postMarketConnection(
+		request(JSON.stringify({ action: 'remove', provider: 'jquants' })),
+		context,
+		unavailableFetch
+	);
+	assert.equal(removed.status, 200);
+	assert.deepEqual(await removed.json(), { ok: true });
+	const checked = await postMarketConnection(
+		request(JSON.stringify(payload)),
+		context,
+		unavailableFetch
+	);
+	assert.equal(checked.status, 409);
+	assert.partialDeepStrictEqual(await checked.json(), {
+		error: { code: 'provider_not_configured' }
+	});
 });
