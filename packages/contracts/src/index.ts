@@ -23,6 +23,10 @@ export interface Session {
 	closesAt: string;
 	weekStart?: boolean;
 	weekEnd?: boolean;
+	/** Whether this is the first scheduled trading session of its exchange-local month. */
+	monthStart?: boolean;
+	/** Whether this is the last scheduled trading session of its exchange-local month. */
+	monthEnd?: boolean;
 }
 
 export interface Bar {

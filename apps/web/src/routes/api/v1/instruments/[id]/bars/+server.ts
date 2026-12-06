@@ -7,7 +7,7 @@ export const GET = respond(async ({ locals, params, url }) => {
 	const from = url.searchParams.get('from') ?? '';
 	const to = url.searchParams.get('to') ?? '';
 	if (
-		(timeframe !== 'day' && timeframe !== 'week') ||
+		(timeframe !== 'day' && timeframe !== 'week' && timeframe !== 'month') ||
 		(from && !isSessionDate(from)) ||
 		(to && !isSessionDate(to)) ||
 		(from && to && from > to)
@@ -15,7 +15,7 @@ export const GET = respond(async ({ locals, params, url }) => {
 		return apiError(
 			400,
 			'invalid_bars_filter',
-			'Expected a valid date range and a day or week timeframe'
+			'Expected a valid date range and a day, week or month timeframe'
 		);
 	}
 	const series = await locals.workbench.instrumentBars(params.id ?? '', from, to, timeframe);

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-test('keeps chart panes readable and lets keyboard users inspect either timeframe', async ({
+test('keeps chart panes readable and lets keyboard users inspect complete timeframes', async ({
 	page
 }) => {
 	await page.setViewportSize({ width: 390, height: 844 });
@@ -42,6 +42,17 @@ test('keeps chart panes readable and lets keyboard users inspect either timefram
 		page.getByRole('img', { name: 'Weekly price chart' }).locator('canvas').first()
 	).toBeVisible();
 	await expect(session).not.toHaveAttribute('aria-valuetext', latestDaily ?? '');
+
+	await page.getByRole('button', { name: 'Monthly' }).click();
+	await expect(page.getByRole('button', { name: 'Monthly' })).toHaveAttribute(
+		'aria-pressed',
+		'true'
+	);
+	await expect(
+		page.getByRole('img', { name: 'Monthly price chart' }).locator('canvas').first()
+	).toBeVisible();
+	await session.press('End');
+	await expect(session).toHaveAttribute('aria-valuetext', /^2026-01-30, Close /);
 
 	await page.getByRole('button', { name: 'Open menu' }).click();
 	await page.getByRole('button', { name: '日本語' }).click();

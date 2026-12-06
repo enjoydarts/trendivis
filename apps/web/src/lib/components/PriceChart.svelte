@@ -6,6 +6,7 @@
 	let {
 		daily,
 		weekly,
+		monthly,
 		session,
 		currency,
 		locale,
@@ -14,6 +15,7 @@
 	}: {
 		daily: ChartPoint[];
 		weekly?: ChartPoint[];
+		monthly?: ChartPoint[];
 		session: string;
 		currency: string;
 		locale: Locale;
@@ -43,18 +45,21 @@
 		{ key: 'sma200', label: 'SMA 200', color: 'c' }
 	] as const;
 
-	let timeframe = $state<'daily' | 'weekly'>('daily');
+	type Timeframe = 'daily' | 'weekly' | 'monthly';
+	let timeframe = $state<Timeframe>('daily');
 	let selection = $state.raw<{ points: ChartPoint[]; index: number }>();
 	let controller: ReturnType<typeof createPriceChart> | undefined;
 	let t = $derived(messages[locale]);
 	let chartLabels = $derived(labels[locale]);
-	let points = $derived(timeframe === 'daily' ? daily : (weekly ?? daily));
+	let series = $derived({ daily, weekly, monthly });
+	let activeTimeframe = $derived(series[timeframe]?.length ? timeframe : 'daily');
+	let points = $derived(series[activeTimeframe] ?? daily);
 	let weights = $derived(priceChartPaneWeights(showIndicators, showVolume));
 	let selectedIndex = $derived(selection?.points === points ? selection.index : points.length - 1);
 	let bar = $derived(points[selectedIndex]);
 	let signalDate = $derived(points.find((point) => point.session === session)?.session);
 
-	function setFrame(frame: 'daily' | 'weekly') {
+	function setFrame(frame: Timeframe) {
 		if (frame === timeframe) return;
 		timeframe = frame;
 		selection = undefined;
@@ -82,16 +87,23 @@
 	<div class="panel-head">
 		<div>
 			<h2>{t.priceHistory}</h2>
-			<p class="small muted">{showIndicators ? t.confirmed : t.daily} · {currency}</p>
+			<p class="small muted">{showIndicators ? t.confirmed : t[activeTimeframe]} · {currency}</p>
 		</div>
-		{#if weekly}
+		{#if weekly?.length || monthly?.length}
 			<div class="segment" role="group" aria-label={t.priceHistory}>
-				<button aria-pressed={timeframe === 'daily'} onclick={() => setFrame('daily')}
+				<button aria-pressed={activeTimeframe === 'daily'} onclick={() => setFrame('daily')}
 					>{t.daily}</button
 				>
-				<button aria-pressed={timeframe === 'weekly'} onclick={() => setFrame('weekly')}
-					>{t.weekly}</button
-				>
+				{#if weekly?.length}
+					<button aria-pressed={activeTimeframe === 'weekly'} onclick={() => setFrame('weekly')}
+						>{t.weekly}</button
+					>
+				{/if}
+				{#if monthly?.length}
+					<button aria-pressed={activeTimeframe === 'monthly'} onclick={() => setFrame('monthly')}
+						>{t.monthly}</button
+					>
+				{/if}
 			</div>
 		{/if}
 	</div>
@@ -139,7 +151,7 @@
 			<div
 				class="chart"
 				role="img"
-				aria-label={timeframe === 'daily' ? t.dailyChart : t.weeklyChart}
+				aria-label={t[`${activeTimeframe}Chart`]}
 				{@attach attachChart}
 			></div>
 			<div

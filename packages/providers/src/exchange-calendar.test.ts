@@ -9,7 +9,9 @@ test('US holiday weeks use the exchange schedule for weekly boundaries', () => {
 			opensAt: '2025-07-03T13:30:00.000Z',
 			closesAt: '2025-07-03T17:00:00.000Z',
 			weekStart: false,
-			weekEnd: true
+			weekEnd: true,
+			monthStart: false,
+			monthEnd: false
 		}
 	]);
 	assert.deepEqual(exchangeSessions('US', '2025-01-09', '2025-01-09'), []);
@@ -43,7 +45,9 @@ test('JPX cash sessions honor Citizen’s Holiday and close at 15:30 JST', () =>
 			opensAt: '2026-09-24T00:00:00.000Z',
 			closesAt: '2026-09-24T06:30:00.000Z',
 			weekStart: true,
-			weekEnd: false
+			weekEnd: false,
+			monthStart: false,
+			monthEnd: false
 		}
 	]);
 });
@@ -61,6 +65,20 @@ test('weekly boundaries use exchange days across New Year', () => {
 			['2025-12-30', false, true],
 			['2026-01-05', true, false],
 			['2026-01-06', false, false]
+		]
+	);
+});
+
+test('monthly boundaries include the last JPX session before the year-end closure', () => {
+	assert.deepEqual(
+		exchangeSessions('JP', '2025-12-30', '2026-01-05')?.map(({ date, monthStart, monthEnd }) => [
+			date,
+			monthStart,
+			monthEnd
+		]),
+		[
+			['2025-12-30', false, true],
+			['2026-01-05', true, false]
 		]
 	);
 });

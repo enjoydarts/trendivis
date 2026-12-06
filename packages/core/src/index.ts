@@ -1,6 +1,7 @@
 import type { Bar, ChartPoint, Session } from '../../contracts/src/index.ts';
 import { weeklyHistory, orderedSessions, priceDiscontinuity, visibleBars } from './history.ts';
 import { calculateIndicators } from './indicators.ts';
+import { monthlyHistory } from './monthly-history.ts';
 
 export { calculateIndicators } from './indicators.ts';
 export { replay, RULE_VERSION, scoreSignal, transitionSignal } from './signals.ts';
@@ -10,18 +11,20 @@ export function chartSeries(
 	bars: readonly Bar[],
 	sessions: readonly Session[],
 	asOf: string,
-	timeframe: 'day' | 'week'
+	timeframe: 'day' | 'week' | 'month'
 ): ChartPoint[] {
 	const calendar = orderedSessions(sessions);
 	const visible = visibleBars(bars, calendar, asOf);
 
 	const cutoff = Date.parse(asOf);
 	const observations =
-		timeframe === 'week'
-			? weeklyHistory(visible, calendar)
-			: calendar
-					.filter(({ closesAt }) => Date.parse(closesAt) <= cutoff)
-					.map(({ date }) => visible.get(date));
+		timeframe === 'month'
+			? monthlyHistory(visible, calendar)
+			: timeframe === 'week'
+				? weeklyHistory(visible, calendar)
+				: calendar
+						.filter(({ closesAt }) => Date.parse(closesAt) <= cutoff)
+						.map(({ date }) => visible.get(date));
 	const segments: Bar[][] = [];
 	let segment: Bar[] = [];
 	for (const current of observations) {

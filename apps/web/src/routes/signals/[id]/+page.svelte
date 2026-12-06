@@ -64,6 +64,7 @@
 <PriceChart
 	daily={detail.daily}
 	weekly={detail.weekly}
+	monthly={detail.monthly}
 	session={signal.session}
 	currency={signal.instrument.currency}
 	{locale}

@@ -70,6 +70,21 @@ function isWeekBoundary(date: Date, market: Market, step: -1 | 1): boolean {
 	return true;
 }
 
+export function isTradingMonthBoundary(
+	date: Date,
+	step: -1 | 1,
+	isTradingDay: (date: Date) => boolean
+): boolean {
+	const month = date.getUTCMonth();
+	const other = new Date(date);
+	other.setUTCDate(other.getUTCDate() + step);
+	while (other.getUTCMonth() === month) {
+		if (isTradingDay(other)) return false;
+		other.setUTCDate(other.getUTCDate() + step);
+	}
+	return true;
+}
+
 function generateCalendar(market: Market): Session[] {
 	const config = marketConfig[market];
 	const offset = new Intl.DateTimeFormat('en-US', {
@@ -103,6 +118,15 @@ const calendars = { US: generateCalendar('US'), JP: generateCalendar('JP') };
 export const FIXTURE_CUTOFF = { US: calendars.US[277], JP: calendars.JP[277] };
 export const FIXTURE_EVALUATION = { US: calendars.US[311], JP: calendars.JP[311] };
 
-export function fixtureCalendar(market: Market): Session[] {
-	return calendars[market].map((session) => ({ ...session }));
+export function fixtureCalendar(market: Market, includeMonthBoundaries = false): Session[] {
+	return calendars[market].map((session) => {
+		if (!includeMonthBoundaries) return { ...session };
+		const date = new Date(session.date);
+		const isTradingDay = (candidate: Date) => isSession(candidate, market);
+		return {
+			...session,
+			monthStart: isTradingMonthBoundary(date, -1, isTradingDay),
+			monthEnd: isTradingMonthBoundary(date, 1, isTradingDay)
+		};
+	});
 }

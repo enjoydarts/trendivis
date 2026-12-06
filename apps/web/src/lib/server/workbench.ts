@@ -453,12 +453,13 @@ export function createWorkbench(db: D1Database, bucket: HistoryBucket) {
 				.bind(id, row.history_revision)
 				.all<{ data_json: string }>()
 		]);
-		const sessions = fixtureCalendar(data.instrument.market);
+		const sessions = fixtureCalendar(data.instrument.market, true);
 		const outcomes = results.map(({ data_json }) => JSON.parse(data_json) as Outcome);
 		return {
 			signal: data,
 			daily: chartSeries(bars, sessions, data.asOf, 'day'),
 			weekly: chartSeries(bars, sessions, data.asOf, 'week'),
+			monthly: chartSeries(bars, sessions, data.asOf, 'month'),
 			outcomes,
 			outcomeSummary: summarizeOutcomes(outcomes)
 		};
@@ -490,7 +491,12 @@ export function createWorkbench(db: D1Database, bucket: HistoryBucket) {
 		};
 	}
 
-	async function instrumentBars(id: string, from: string, to: string, timeframe: 'day' | 'week') {
+	async function instrumentBars(
+		id: string,
+		from: string,
+		to: string,
+		timeframe: 'day' | 'week' | 'month'
+	) {
 		await prepare();
 		const row = await db
 			.prepare('SELECT data_json AS instrument_json FROM instruments WHERE id = ?')
@@ -506,9 +512,12 @@ export function createWorkbench(db: D1Database, bucket: HistoryBucket) {
 			instrument,
 			asOf,
 			timeframe,
-			bars: chartSeries(bars, fixtureCalendar(instrument.market), asOf, timeframe).filter(
-				(point) => (!from || point.session >= from) && (!to || point.session <= to)
-			)
+			bars: chartSeries(
+				bars,
+				fixtureCalendar(instrument.market, timeframe === 'month'),
+				asOf,
+				timeframe
+			).filter((point) => (!from || point.session >= from) && (!to || point.session <= to))
 		};
 	}
 

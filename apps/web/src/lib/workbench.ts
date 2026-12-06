@@ -54,6 +54,7 @@ export interface SignalDetailData {
 	signal: SignalRow;
 	daily: ChartPoint[];
 	weekly: ChartPoint[];
+	monthly: ChartPoint[];
 	outcomes: Outcome[];
 	outcomeSummary: OutcomeSummary;
 }

@@ -1,5 +1,5 @@
 import type { Market, Session } from '@trendivis/contracts';
-import { marketConfig } from './calendar.ts';
+import { isTradingMonthBoundary, marketConfig } from './calendar.ts';
 import { isProviderSession } from './live-http.ts';
 
 const coverage = {
@@ -155,6 +155,7 @@ export function exchangeSessions(market: Market, from: string, to: string): Sess
 	});
 	const sessions: Session[] = [];
 	const end = new Date(to);
+	const isTradingDay = (date: Date) => isExchangeDay(market, date);
 	for (const date = new Date(from); date <= end; date.setUTCDate(date.getUTCDate() + 1)) {
 		if (!isExchangeDay(market, date)) continue;
 		const dateKey = date.toISOString().slice(0, 10);
@@ -169,7 +170,9 @@ export function exchangeSessions(market: Market, from: string, to: string): Sess
 			opensAt: new Date(`${dateKey}T${config.open}:00${offset}`).toISOString(),
 			closesAt: new Date(`${dateKey}T${close}:00${offset}`).toISOString(),
 			weekStart: isWeekBoundary(market, date, -1),
-			weekEnd: isWeekBoundary(market, date, 1)
+			weekEnd: isWeekBoundary(market, date, 1),
+			monthStart: isTradingMonthBoundary(date, -1, isTradingDay),
+			monthEnd: isTradingMonthBoundary(date, 1, isTradingDay)
 		});
 	}
 	return sessions;
