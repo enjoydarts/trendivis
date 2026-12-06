@@ -1,6 +1,6 @@
-# Offline analysis compatibility probes
+# Offline analysis worker and compatibility probes
 
-This directory contains a Phase 0 probe for Trendivis. It uses synthetic OHLCV and checks the installed OpenBB V5 interface, indicator parity with the TypeScript baseline, Parquet interoperability, and Numba caching.
+This directory contains the local Python analysis engine and a Phase 0 compatibility probe for Trendivis. The probe uses synthetic OHLCV to check the installed OpenBB V5 interface, indicator parity with the TypeScript baseline, Parquet interoperability, and Numba caching.
 
 ## Reproduce
 
@@ -36,7 +36,7 @@ One run of 360 synthetic closes produced these ROC20 timings. The result digest 
 | Linux ARM64            |          1.64 s |                     0.16 s |                          0.07 ms |
 | Linux x86-64, emulated |          4.10 s |                     0.83 s |                          0.21 ms |
 
-These are single-fixture measurements on local Docker. Market-scale throughput and deployment sizing require a separate benchmark.
+These are single-fixture measurements on local Docker. The batch measurements below use larger synthetic universes.
 
 ## Offline feature engine
 
@@ -75,3 +75,72 @@ for size in (200, 250, 300):
     print(size, (latest[features] - reference[features]).abs().to_dict(), latest["high_252"])
 PY
 ```
+
+## Run the local v0.3 fixture workspace
+
+Use Node.js 24 or later, pnpm 10.34.9, and Docker with Buildx. From the repository root, install the locked dependencies, build the local analysis image, apply the local D1 migrations, and start the application.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm analysis:build
+pnpm db:migrate
+pnpm dev
+```
+
+Keep the development server running. In a second terminal at the repository root, run the fixture batch for both markets.
+
+```sh
+pnpm analysis:fixture
+```
+
+The command connects to `http://127.0.0.1:5173` and processes JP and US in order. The default fixture sessions are 2026-04-28 for JP and 2026-04-14 for US. Specify the market and session to run a single fixture.
+
+```sh
+pnpm analysis:fixture --market JP --session 2026-04-28
+```
+
+A requested date must have at least 300 scheduled fixture sessions, including that date. Use `--url http://127.0.0.1:PORT` if the application is running on a different port, or `--image NAME` to select an existing local probe image. Repeating a completed run reuses its published result.
+
+Open the [local analysis workspace](http://127.0.0.1:5173/analysis) to inspect rankings, run history, and saved screens. To process a run queued from the workspace, pass its market and session to the fixture command. The CLI claims the local run, supplies normalized bars and an aligned synthetic benchmark to Python in a network-disabled container, and submits feature snapshots and monthly Parquet partitions. The application computes market rankings, publishes complete runs, and makes the published snapshots available to the screener. D1 and R2 use local emulator bindings. The request gate checks loopback access and the enabled fixture mode. Research uses a local mock, and outcomes and backtests use the synthetic dataset.
+
+## Synthetic batch benchmark
+
+From `workers/analysis`, build the ARM64 probe image using the command under **Reproduce**. Use the following commands to rerun the measurements with networking disabled and an existing local image.
+
+```sh
+for instruments in 100 1000 4000; do
+  docker run --rm --pull=never --network none --platform linux/arm64 \
+    trendivis-analysis:arm64 python -m engine.batch_benchmark \
+    --market JP --instruments "$instruments" --bars 340 --chunk 100
+done
+
+docker run --rm --pull=never --network none --platform linux/arm64 \
+  trendivis-analysis:arm64 python -m engine.batch_benchmark \
+  --market US --instruments 100 --bars 340 --chunk 100
+```
+
+Each run processes every synthetic instrument and its 340 daily bars in chunks of at most 100. The driver checks complete feature snapshot counts and verifies the row count after reading every Parquet partition. Each table row came from a separate Python 3.12.16 process on Linux ARM64 under local Docker.
+
+| Market | Instruments | Snapshots |   Elapsed |       CPU |   Peak RSS | Parquet partitions | Bytes written and bytes read, each |
+| ------ | ----------: | --------: | --------: | --------: | ---------: | -----------------: | ---------------------------------: |
+| JP     |         100 |    34,000 |   5.269 s |   5.267 s | 424.73 MiB |                 16 |                          2,189,052 |
+| JP     |       1,000 |   340,000 |  47.262 s |  47.254 s | 429.89 MiB |                160 |                         21,926,984 |
+| JP     |       4,000 | 1,360,000 | 179.446 s | 179.314 s | 430.37 MiB |                640 |                         87,724,752 |
+| US     |         100 |    34,000 |   4.331 s |   4.328 s | 422.61 MiB |                 16 |                          2,164,132 |
+
+Elapsed time covers synthetic bar generation, Python input validation, feature calculation, Parquet encoding, and full local write and readback. Peak RSS is the process high-water mark, including loaded Python dependencies. In the 4,000-instrument JP run, Python batch calculation with partition encoding took 174.947 s. Base64 decoding and local Parquet writes took 0.151 s, and full local Parquet reads took 0.476 s. The full workspace pipeline also includes JSON transport, Worker scoring and ranking, and D1/R2 requests. Those stages and cloud costs require separate measurements.
+
+### OpenBB wrapper timings
+
+Run a single local instrument and the OpenBB compatibility suite separately.
+
+```sh
+docker run --rm --pull=never --network none --platform linux/arm64 \
+  trendivis-analysis:arm64 python -m engine.batch_benchmark \
+  --market JP --instruments 1 --bars 340 --chunk 1
+
+docker run --rm --pull=never --network none --platform linux/arm64 \
+  trendivis-analysis:arm64 python -m engine.batch_benchmark --openbb
+```
+
+The local 340-bar instrument took 0.079 s elapsed and 0.072 s CPU, with 125.27 MiB peak RSS. The OpenBB suite took 2.705 s elapsed and 2.694 s CPU on the first pass, with 326.80 MiB peak RSS. The repeat in the same process took 0.635 s elapsed and 0.640 s CPU, with a process high-water mark of 327.30 MiB. The OpenBB suite exercises multiple synthetic fixtures and checks observation timing by replaying prefixes, so the figures describe different workloads.

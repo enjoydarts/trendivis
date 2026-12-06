@@ -9,11 +9,15 @@
 	import type { LayoutProps } from './$types';
 
 	let { data, children }: LayoutProps = $props();
-	let menu: HTMLDialogElement;
+	let menu = $state<HTMLDialogElement>();
 	let t = $derived(messages[data.locale]);
 	let returnTo = $derived(page.url.pathname + page.url.search);
-	let route: 'overview' | 'signals' = $derived(
-		page.url.pathname.startsWith('/signals') ? 'signals' : 'overview'
+	let route: 'overview' | 'signals' | 'analysis' = $derived(
+		page.url.pathname.startsWith('/analysis')
+			? 'analysis'
+			: page.url.pathname.startsWith('/signals')
+				? 'signals'
+				: 'overview'
 	);
 	let nextTheme: 'light' | 'dark' = $derived(data.theme === 'dark' ? 'light' : 'dark');
 
@@ -36,6 +40,9 @@
 		>
 		<a href={resolve('/signals')} aria-current={route === 'signals' ? 'page' : undefined}
 			><Icon name="pulse" /> {t.signals}</a
+		>
+		<a href={resolve('/analysis')} aria-current={route === 'analysis' ? 'page' : undefined}
+			><Icon name="lab" /> {t.analysis}</a
 		>
 	</nav>
 {/snippet}
@@ -92,7 +99,8 @@
 				<button
 					class="icon-button menu-trigger"
 					aria-label={t.openMenu}
-					onclick={() => menu.showModal()}><Icon name="menu" /></button
+					disabled={!menu}
+					onclick={() => menu?.showModal()}><Icon name="menu" /></button
 				>
 				<a class="mobile-brand" href={resolve('/')}
 					><img

@@ -17,7 +17,9 @@
 		"test": "pnpm test:unit && pnpm test:integration",
 		"test:unit": "node --test 'packages/**/*.test.ts'",
 		"test:integration": "node --test --test-timeout=30000 'tests/integration/*.test.ts'",
-		"test:e2e": "playwright test"
+		"test:e2e": "playwright test",
+		"analysis:build": "docker buildx build --target probe --load --tag trendivis-analysis-local workers/analysis",
+		"analysis:fixture": "node scripts/analysis-fixture.mjs"
 	},
 	"devDependencies": {
 		"@eslint/js": "9.39.5",
