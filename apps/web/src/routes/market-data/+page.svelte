@@ -103,6 +103,7 @@
 			<Icon name="filter" size={16} />
 			{t.watchlist}
 		</a>
+		<a class="button" href={resolve('/market-data/budget')}>{t.budgetSettings}</a>
 		<a class="button" href={resolve('/connections')}>
 			<Icon name="plug" size={16} />
 			{t.credentials}

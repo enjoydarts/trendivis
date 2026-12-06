@@ -7,7 +7,12 @@ export interface MarketBudgetConfig {
 	MARKET_EODHD_MONTHLY_CALL_LIMIT?: string | number;
 }
 
-type MarketBudgetLimits = Record<MarketVaultProvider, { daily: number; monthly: number }>;
+export interface MarketBudgetPolicy {
+	daily: number;
+	monthly: number;
+}
+
+type MarketBudgetLimits = Record<MarketVaultProvider, MarketBudgetPolicy>;
 
 export interface MarketBudgetReservation {
 	id: string;
@@ -31,10 +36,14 @@ export interface MarketBudgetStatus {
 	month: MarketBudgetPeriod;
 }
 
+function validLimit(limit: unknown): limit is number {
+	return typeof limit === 'number' && Number.isSafeInteger(limit) && limit >= 0;
+}
+
 function configuredLimit(value: string | number | undefined, fallback: number): number {
 	if (value === undefined) return fallback;
 	const limit = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
-	return typeof limit === 'number' && Number.isSafeInteger(limit) && limit >= 0 ? limit : 0;
+	return validLimit(limit) ? limit : 0;
 }
 
 /** Manual-use defaults. Zero and invalid overrides block reservations for that period. */
@@ -83,7 +92,7 @@ function budgetPeriod(
 	};
 }
 
-interface Usage {
+interface Usage extends MarketBudgetPolicy {
 	day_committed: number;
 	day_reserved: number;
 	month_committed: number;
@@ -93,10 +102,46 @@ interface Usage {
 export class MarketBudget {
 	readonly db: D1Database;
 	readonly limits: MarketBudgetLimits;
+	private readonly requirePolicy: boolean;
 
-	constructor(db: D1Database, limits = marketBudgetLimits()) {
+	constructor(
+		db: D1Database,
+		limits = marketBudgetLimits(),
+		{ requirePolicy = false }: { requirePolicy?: boolean } = {}
+	) {
 		this.db = db;
 		this.limits = limits;
+		this.requirePolicy = requirePolicy;
+	}
+
+	private fallbackLimits(provider: MarketVaultProvider): MarketBudgetPolicy {
+		return this.requirePolicy ? { daily: 0, monthly: 0 } : this.limits[provider];
+	}
+
+	async policy(provider: MarketVaultProvider): Promise<MarketBudgetPolicy | null> {
+		return this.db
+			.prepare(
+				`SELECT daily_limit AS daily, monthly_limit AS monthly
+				 FROM market_budget_policies WHERE provider = ?1`
+			)
+			.bind(provider)
+			.first<MarketBudgetPolicy>();
+	}
+
+	async setPolicy(
+		provider: MarketVaultProvider,
+		{ daily, monthly }: MarketBudgetPolicy
+	): Promise<void> {
+		if (!validLimit(daily) || !validLimit(monthly)) throw new RangeError('Invalid call budget');
+		await this.db
+			.prepare(
+				`INSERT INTO market_budget_policies (provider, daily_limit, monthly_limit)
+				 VALUES (?1, ?2, ?3)
+				 ON CONFLICT (provider) DO UPDATE
+				 SET daily_limit = excluded.daily_limit, monthly_limit = excluded.monthly_limit`
+			)
+			.bind(provider, daily, monthly)
+			.run();
 	}
 
 	async reserve(
@@ -106,11 +151,10 @@ export class MarketBudget {
 	): Promise<MarketBudgetReservation | null> {
 		if (!Number.isSafeInteger(calls) || calls <= 0)
 			throw new RangeError('Invalid call reservation');
-		const limits = this.limits[provider];
-		if (calls > limits.daily || calls > limits.monthly) return null;
+		const fallback = this.fallbackLimits(provider);
 		const { day, month } = utcPeriods(now);
 		const id = crypto.randomUUID();
-		// D1 checks usage and charges the reservation in the same write statement.
+		// D1 reads the policy, checks usage, and charges the reservation in one write statement.
 		const row = await this.db
 			.prepare(
 				`INSERT INTO market_budget_reservations (id, provider, utc_day, utc_month, reserved_calls)
@@ -120,10 +164,12 @@ export class MarketBudget {
 				            COALESCE(SUM(COALESCE(actual_calls, reserved_calls)), 0) AS month_used
 				     FROM market_budget_reservations WHERE provider = ?2 AND utc_month = ?4
 				 )
-				 WHERE day_used <= ?6 AND month_used <= ?7
+				 LEFT JOIN market_budget_policies AS policy ON policy.provider = ?2
+				 WHERE day_used <= COALESCE(policy.daily_limit, ?6) - ?5
+				   AND month_used <= COALESCE(policy.monthly_limit, ?7) - ?5
 				 RETURNING id`
 			)
-			.bind(id, provider, day, month, calls, limits.daily - calls, limits.monthly - calls)
+			.bind(id, provider, day, month, calls, fallback.daily, fallback.monthly)
 			.first<{ id: string }>();
 		return row ? { id, provider, cap: calls, day, month } : null;
 	}
@@ -146,27 +192,28 @@ export class MarketBudget {
 
 	async status(provider: MarketVaultProvider, now = new Date()): Promise<MarketBudgetStatus> {
 		const { day, month, dayResetsAt, monthResetsAt } = utcPeriods(now);
-		const limits = this.limits[provider];
+		const fallback = this.fallbackLimits(provider);
 		const usage = await this.db
 			.prepare(
-				`SELECT COALESCE(SUM(CASE WHEN utc_day = ?1 THEN actual_calls END), 0) AS day_committed,
-				        COALESCE(SUM(CASE WHEN utc_day = ?1 AND actual_calls IS NULL THEN reserved_calls END), 0) AS day_reserved,
-				        COALESCE(SUM(actual_calls), 0) AS month_committed,
-				        COALESCE(SUM(CASE WHEN actual_calls IS NULL THEN reserved_calls END), 0) AS month_reserved
-				 FROM market_budget_reservations WHERE provider = ?2 AND utc_month = ?3`
+				`SELECT usage.*,
+				        COALESCE(policy.daily_limit, ?4) AS daily,
+				        COALESCE(policy.monthly_limit, ?5) AS monthly
+				 FROM (
+				     SELECT COALESCE(SUM(CASE WHEN utc_day = ?1 THEN actual_calls END), 0) AS day_committed,
+				            COALESCE(SUM(CASE WHEN utc_day = ?1 AND actual_calls IS NULL THEN reserved_calls END), 0) AS day_reserved,
+				            COALESCE(SUM(actual_calls), 0) AS month_committed,
+				            COALESCE(SUM(CASE WHEN actual_calls IS NULL THEN reserved_calls END), 0) AS month_reserved
+				     FROM market_budget_reservations WHERE provider = ?2 AND utc_month = ?3
+				 ) AS usage
+				 LEFT JOIN market_budget_policies AS policy ON policy.provider = ?2`
 			)
-			.bind(day, provider, month)
+			.bind(day, provider, month, fallback.daily, fallback.monthly)
 			.first<Usage>();
 		if (!usage) throw new Error('Could not read provider call usage');
 		return {
 			provider,
-			day: budgetPeriod(limits.daily, usage.day_committed, usage.day_reserved, dayResetsAt),
-			month: budgetPeriod(
-				limits.monthly,
-				usage.month_committed,
-				usage.month_reserved,
-				monthResetsAt
-			)
+			day: budgetPeriod(usage.daily, usage.day_committed, usage.day_reserved, dayResetsAt),
+			month: budgetPeriod(usage.monthly, usage.month_committed, usage.month_reserved, monthResetsAt)
 		};
 	}
 }

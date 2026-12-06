@@ -81,21 +81,21 @@ function pauseStage() {
 before(async () => {
 	db = await runtime.getD1Database('DB');
 	bucket = await runtime.getR2Bucket('HISTORY');
-	const sql = await readFile(
-		new URL('../../migrations/010_market_import.sql', import.meta.url),
-		'utf8'
-	);
-	await db.batch(
-		sql
-			.split(';')
-			.filter((statement) => statement.trim())
-			.map((statement) => db.prepare(statement))
-	);
+	for (const name of ['010_market_import.sql', '015_market_history_archives.sql']) {
+		const sql = await readFile(new URL(`../../migrations/${name}`, import.meta.url), 'utf8');
+		await db.batch(
+			sql
+				.split(';')
+				.filter((statement) => statement.trim())
+				.map((statement) => db.prepare(statement))
+		);
+	}
 	store = new MarketImportStore(db, bucket);
 });
 
 beforeEach(async () => {
 	await db.batch([
+		db.prepare('DELETE FROM market_history_archives'),
 		db.prepare('DELETE FROM market_bar_observations'),
 		db.prepare('DELETE FROM market_bar_revisions'),
 		db.prepare('DELETE FROM market_import_jobs'),
@@ -336,6 +336,169 @@ test('history returns the latest contiguous sessions when its artifact limit is 
 		limited: true,
 		lastObservedAt: firstObservation
 	});
+});
+
+test('month compaction keeps historical revisions readable within the artifact limit', async () => {
+	const bars = Array.from({ length: 21 }, (_, index) =>
+		bar(`2026-08-${String(index + 1).padStart(2, '0')}`)
+	);
+	for (const item of bars) {
+		await store.save({ ...input([item]), from: item.session, to: item.session });
+	}
+	const corrected = bar('2026-08-21', 'corrected', 105, secondObservation);
+	const correction = await store.save(input([corrected], secondObservation), { id: 'correction' });
+	const windows = bars.map(({ session }) => ({ session, notBefore: firstObservation }));
+	const auditBefore = await store.listImports(100);
+	const originalKeys = new Set((await bucket.list()).objects.map(({ key }) => key));
+	const retrieved: string[] = [];
+	const counted = new MarketImportStore(db, {
+		get: (key) => {
+			retrieved.push(key);
+			return bucket.get(key);
+		},
+		put: bucket.put.bind(bucket)
+	});
+	assert.equal((await counted.history(instrument.id))?.limited, true);
+	assert.equal(retrieved.length, 20);
+	retrieved.length = 0;
+	assert.deepEqual(await counted.compactMonth(instrument.id, '2026-08'), {
+		instrumentId: instrument.id,
+		month: '2026-08',
+		status: 'compacted',
+		revisions: 22,
+		sourceArtifacts: 22
+	});
+	assert.equal(retrieved.length, 22);
+	const compactedKeys = (await bucket.list()).objects.map(({ key }) => key);
+	assert.equal(compactedKeys.filter((key) => originalKeys.has(key)).length, 22);
+	assert.equal(compactedKeys.length, 23);
+
+	retrieved.length = 0;
+	assert.deepEqual(await counted.history(instrument.id), {
+		instrument,
+		bars: [...bars.slice(0, -1), corrected],
+		totalSessions: 21,
+		limited: false,
+		lastObservedAt: secondObservation
+	});
+	assert.equal(retrieved.length, 1);
+	assert.equal(originalKeys.has(retrieved[0]), false);
+	assert.deepEqual(await counted.historyAt(instrument.id, windows, firstObservation), {
+		instrument,
+		bars,
+		totalSessions: 21,
+		limited: false,
+		lastObservedAt: firstObservation
+	});
+	assert.equal(retrieved.length, 2);
+	assert.deepEqual(await counted.listImports(100), auditBefore);
+	assert.deepEqual(
+		await counted.save(input([], thirdObservation), { id: 'correction' }),
+		correction
+	);
+	assert.equal((await counted.compactMonth(instrument.id, '2026-08')).status, 'unchanged');
+	assert.equal(retrieved.length, 2);
+
+	const newCorrection = bar('2026-08-21', 'corrected-again', 106, thirdObservation);
+	await counted.save(input([newCorrection], thirdObservation));
+	retrieved.length = 0;
+	assert.deepEqual(await counted.compactMonth(instrument.id, '2026-08'), {
+		instrumentId: instrument.id,
+		month: '2026-08',
+		status: 'compacted',
+		revisions: 23,
+		sourceArtifacts: 2
+	});
+	assert.equal(retrieved.length, 2);
+	assert.deepEqual((await counted.history(instrument.id))?.bars, [
+		...bars.slice(0, -1),
+		newCorrection
+	]);
+	assert.deepEqual((await counted.historyAt(instrument.id, windows, secondObservation))?.bars, [
+		...bars.slice(0, -1),
+		corrected
+	]);
+	assert.equal(retrieved.length, 4);
+});
+
+test('an older compaction cannot replace pointers published for a newer revision snapshot', async () => {
+	const earlier = bar('2026-08-19');
+	const latest = bar('2026-08-21');
+	await store.save(input([earlier]));
+	await store.save(input([latest]));
+	const { paused, entered, resume } = pauseStage();
+	const pending = paused.compactMonth(instrument.id, '2026-08');
+	const corrected = bar('2026-08-21', 'corrected', 105, secondObservation);
+	try {
+		await Promise.race([entered, pending]);
+		await store.save(input([corrected], secondObservation));
+		assert.equal((await store.compactMonth(instrument.id, '2026-08')).status, 'compacted');
+	} finally {
+		resume();
+	}
+	assert.equal((await pending).status, 'unchanged');
+	assert.deepEqual((await store.history(instrument.id))?.bars, [earlier, corrected]);
+	assert.equal((await store.compactMonth(instrument.id, '2026-08')).sourceArtifacts, 1);
+});
+
+test('compaction refuses oversized months without reading or staging objects', async () => {
+	const revisions = Array.from({ length: 33 }, (_, index) =>
+		bar('2026-08-21', `revision-${index}`)
+	);
+	for (const item of revisions) {
+		await store.save(input([item]));
+	}
+	const unreadable = new MarketImportStore(db, {
+		get: () => assert.fail('oversized month must not read R2'),
+		put: () => assert.fail('oversized month must not stage an artifact')
+	});
+	assert.deepEqual(await unreadable.compactMonth(instrument.id, '2026-08'), {
+		instrumentId: instrument.id,
+		month: '2026-08',
+		status: 'limited',
+		revisions: 33,
+		sourceArtifacts: 33
+	});
+	assert.equal((await unreadable.compactMonth(instrument.id, '2026-09')).status, 'unchanged');
+	await assert.rejects(
+		unreadable.compactMonth(instrument.id, '2026-13'),
+		/Invalid market history month/
+	);
+});
+
+test('compaction bounds the number of revisions even when stored in few artifacts', async () => {
+	const revisions = Array.from({ length: 367 }, (_, index) =>
+		bar('2026-08-21', `revision-${index}`)
+	);
+	await store.save(input(revisions.slice(0, 366)));
+	await store.save(input(revisions.slice(366)));
+	const unreadable = new MarketImportStore(db, {
+		get: () => assert.fail('oversized month must not read R2'),
+		put: () => assert.fail('oversized month must not stage an artifact')
+	});
+	assert.deepEqual(await unreadable.compactMonth(instrument.id, '2026-08'), {
+		instrumentId: instrument.id,
+		month: '2026-08',
+		status: 'limited',
+		revisions: 367,
+		sourceArtifacts: 2
+	});
+});
+
+test('history months are unique, scoped to imported revisions and newest first', async () => {
+	const another = { ...instrument, id: 'eodhd:US:MSFT', symbol: 'MSFT' };
+	const bars = [bar('2025-10-31'), bar('2026-08-01'), bar('2026-08-21')];
+	await store.save({ ...input(bars), from: '2025-10-31' });
+	await store.save({ ...input([]), from: '2026-09-01', to: '2026-09-30' });
+	await store.save({
+		...input([bar('2026-07-01')]),
+		instrument: another,
+		from: '2026-07-01',
+		to: '2026-07-01'
+	});
+	assert.deepEqual(await store.listHistoryMonths(instrument.id), ['2026-08', '2025-10']);
+	assert.deepEqual(await store.listHistoryMonths(another.id), ['2026-07']);
+	assert.deepEqual(await store.listHistoryMonths('missing'), []);
 });
 
 test('a staging failure leaves no history or completed job', async () => {

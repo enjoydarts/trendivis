@@ -24,21 +24,23 @@ const limits = marketBudgetLimits({
 
 before(async () => {
 	db = await runtime.getD1Database('DB');
-	const sql = await readFile(
-		new URL('../../migrations/011_market_budgets.sql', import.meta.url),
-		'utf8'
-	);
-	await db.batch(
-		sql
-			.split(';')
-			.filter((statement) => statement.trim())
-			.map((statement) => db.prepare(statement))
-	);
+	for (const migration of ['011_market_budgets.sql', '017_market_budget_policy.sql']) {
+		const sql = await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8');
+		await db.batch(
+			sql
+				.split(';')
+				.filter((statement) => statement.trim())
+				.map((statement) => db.prepare(statement))
+		);
+	}
 	budget = new MarketBudget(db, limits);
 });
 
 beforeEach(async () => {
-	await db.prepare('DELETE FROM market_budget_reservations').run();
+	await db.batch([
+		db.prepare('DELETE FROM market_budget_reservations'),
+		db.prepare('DELETE FROM market_budget_policies')
+	]);
 });
 
 after(async () => runtime.dispose());
@@ -60,6 +62,64 @@ test('the owner can set stricter limits and disable a provider with a zero limit
 	);
 	assert.equal(await disabled.reserve('jquants', 1, jan30), null);
 	assert.equal(await disabled.reserve('eodhd', 1, jan30), null);
+});
+
+test('manual and automatic callers use the same saved caps despite different defaults', async () => {
+	const automatic = new MarketBudget(
+		db,
+		marketBudgetLimits({ MARKET_EODHD_DAILY_CALL_LIMIT: 30, MARKET_EODHD_MONTHLY_CALL_LIMIT: 40 }),
+		{ requirePolicy: true }
+	);
+	await budget.setPolicy('eodhd', { daily: 3, monthly: 4 });
+	assert.deepEqual(await automatic.policy('eodhd'), { daily: 3, monthly: 4 });
+	assert.equal(await automatic.policy('jquants'), null);
+	const [manualReservation, automaticReservation] = await Promise.all([
+		budget.reserve('eodhd', 2, jan30),
+		automatic.reserve('eodhd', 2, jan30)
+	]);
+	assert.equal(Number(manualReservation !== null) + Number(automaticReservation !== null), 1);
+	const status = await budget.status('eodhd', jan30);
+	assert.deepEqual(await automatic.status('eodhd', jan30), status);
+	assert.partialDeepStrictEqual(status, {
+		day: { limit: 3, reserved: 2, remaining: 1 },
+		month: { limit: 4, reserved: 2, remaining: 2 }
+	});
+	assert.equal(await automatic.reserve('eodhd', 3, jan31), null);
+	assert.ok(await automatic.reserve('eodhd', 2, jan31));
+});
+
+test('requirePolicy blocks automatic callers until the installation has saved a cap', async () => {
+	const automatic = new MarketBudget(db, limits, { requirePolicy: true });
+	assert.equal(await automatic.reserve('eodhd', 1, jan30), null);
+	assert.partialDeepStrictEqual(await automatic.status('eodhd', jan30), {
+		day: { limit: 0, remaining: 0 },
+		month: { limit: 0, remaining: 0 }
+	});
+	assert.ok(await budget.reserve('eodhd', 1, jan30));
+});
+
+test('a saved zero takes effect immediately and preserves the usage already recorded', async () => {
+	await budget.setPolicy('eodhd', { daily: 7, monthly: 10 });
+	const reservation = await budget.reserve('eodhd', 6, jan30);
+	assert.ok(reservation);
+	await budget.setPolicy('eodhd', { daily: 10, monthly: 0 });
+	assert.equal(await budget.reserve('eodhd', 1, jan31), null);
+	await budget.settle(reservation, 4);
+	assert.partialDeepStrictEqual(await budget.status('eodhd', jan31), {
+		day: { limit: 10, remaining: 10 },
+		month: { limit: 0, committed: 4, reserved: 0, remaining: 0 }
+	});
+});
+
+test('an invalid budget update preserves the saved cap', async () => {
+	await budget.setPolicy('eodhd', { daily: 3, monthly: 4 });
+	await assert.rejects(budget.setPolicy('eodhd', { daily: -1, monthly: 10 }), RangeError);
+	await assert.rejects(budget.setPolicy('eodhd', { daily: 10, monthly: 1.5 }), RangeError);
+	await assert.rejects(
+		budget.setPolicy('eodhd', { daily: 10, monthly: Number.MAX_SAFE_INTEGER + 1 }),
+		RangeError
+	);
+	assert.deepEqual(await budget.policy('eodhd'), { daily: 3, monthly: 4 });
 });
 
 test('concurrent reservations charge their cap before calls are made', async () => {

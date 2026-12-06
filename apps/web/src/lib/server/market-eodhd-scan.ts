@@ -5,6 +5,7 @@ import {
 	ProviderError
 } from '@trendivis/providers';
 import { runBudgetedMarketRequest, type MarketRequestBudget } from './market-budget-request.ts';
+import type { MarketBudget } from './market-budget.ts';
 import type {
 	MarketDailyScanErrorCode,
 	MarketDailyScanJob,
@@ -16,7 +17,7 @@ import type { MarketVault } from './market-vault.ts';
 interface EodhdScanOptions {
 	store: Pick<MarketImportStore, 'getImport' | 'save'>;
 	vault: Pick<MarketVault, 'read'>;
-	budget: MarketRequestBudget;
+	budget: MarketRequestBudget & Pick<MarketBudget, 'status'>;
 	fetch?: typeof fetch;
 	now?: () => Date;
 }
@@ -28,6 +29,7 @@ type EodhdScanJob = Pick<
 
 export type EodhdScanResult =
 	| { status: 'success'; cursor: null }
+	| { status: 'deferred'; availableAt: number }
 	| { status: 'failure'; errorCode: MarketDailyScanErrorCode; retryable: boolean };
 
 const maxCalls = 2;
@@ -38,6 +40,22 @@ function failure(errorCode: MarketDailyScanErrorCode, retryable = false): EodhdS
 
 function imported(received: number): EodhdScanResult {
 	return received ? { status: 'success', cursor: null } : failure('no_data');
+}
+
+async function exhaustedBudget(
+	budget: EodhdScanOptions['budget'],
+	now: Date
+): Promise<EodhdScanResult> {
+	const { day, month } = await budget.status('eodhd', now);
+	if (day.limit < maxCalls || month.limit < maxCalls) return failure('budget_exhausted');
+	return {
+		status: 'deferred',
+		availableAt: Math.max(
+			now.getTime() + 1_000,
+			day.remaining < maxCalls ? Date.parse(day.resetsAt) : 0,
+			month.remaining < maxCalls ? Date.parse(month.resetsAt) : 0
+		)
+	};
 }
 
 export async function runEodhdScanStep(
@@ -84,14 +102,14 @@ export async function runEodhdScanStep(
 			return imported(previous.received);
 		}
 	} catch {
-		return failure('storage_error');
+		return failure('storage_error', true);
 	}
 
 	let apiKey;
 	try {
 		apiKey = await vault.read('eodhd');
 	} catch {
-		return failure('storage_error');
+		return failure('storage_error', true);
 	}
 	if (!apiKey) return failure('not_configured');
 
@@ -112,7 +130,12 @@ export async function runEodhdScanStep(
 			now
 		);
 		if (result instanceof Response) {
-			return failure(result.status === 429 ? 'budget_exhausted' : 'storage_error');
+			if (result.status !== 429) return failure('storage_error', true);
+			try {
+				return await exhaustedBudget(budget, now());
+			} catch {
+				return failure('storage_error', true);
+			}
 		}
 		history = result;
 	} catch (error) {
@@ -131,6 +154,6 @@ export async function runEodhdScanStep(
 		);
 		return imported(received);
 	} catch {
-		return failure('storage_error');
+		return failure('storage_error', true);
 	}
 }

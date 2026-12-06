@@ -1,11 +1,13 @@
-import { error } from '@sveltejs/kit';
+import { error, fail } from '@sveltejs/kit';
 import type { ChartPoint } from '@trendivis/contracts';
 import { isProviderSession } from '@trendivis/providers';
 import { prepareMarketAnalysisInput } from '$lib/server/market-analysis-input.ts';
 import type { ImportedMarketHistory } from '$lib/server/market-import-store.ts';
 import { MarketSplitStore, marketSplitRange } from '$lib/server/market-split-store.ts';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
-import type { PageServerLoad } from './$types';
+import type { Actions, PageServerLoad } from './$types';
+
+const monthPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 
 export const load: PageServerLoad = async (event) => {
 	const { env, store } = requireMarketData(event);
@@ -39,6 +41,7 @@ export const load: PageServerLoad = async (event) => {
 
 	let preparation;
 	let splitHistory = null;
+	let historyMonths: string[] = [];
 	try {
 		const now = new Date().toISOString();
 		({ preparation } = await prepareMarketAnalysisInput(
@@ -47,6 +50,9 @@ export const load: PageServerLoad = async (event) => {
 			last.session,
 			now
 		));
+		if (preparation.state === 'history_read_limit') {
+			historyMonths = await store.listHistoryMonths(id);
+		}
 		if (
 			history.instrument.provider === 'eodhd' &&
 			history.instrument.asset !== 'index' &&
@@ -90,6 +96,25 @@ export const load: PageServerLoad = async (event) => {
 		lastObservedAt: history.lastObservedAt,
 		limited: history.limited,
 		preparation,
-		splitHistory
+		splitHistory,
+		historyMonths
 	};
 };
+
+export const actions = {
+	compact: async (event) => {
+		const { store } = requireMarketData(event);
+		const { id } = event.params;
+		if (id.length > 80 || !/^(jquants|eodhd):/.test(id)) error(404, 'Instrument not found');
+		const body = await event.request.formData().catch(() => null);
+		const month = body?.get('month');
+		if (typeof month !== 'string' || !monthPattern.test(month))
+			return fail(400, { compactError: 'invalid' } as const);
+		try {
+			const result = await store.compactMonth(id, month);
+			return { compaction: { month, result: result.status } };
+		} catch {
+			return fail(503, { compactError: 'unavailable' } as const);
+		}
+	}
+} satisfies Actions;

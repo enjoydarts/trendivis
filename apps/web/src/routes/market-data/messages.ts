@@ -57,6 +57,7 @@ export const marketDataMessages = {
 		empty: 'Imported symbols will appear here.',
 		credentials: 'Data connections',
 		watchlist: 'Watchlist',
+		budgetSettings: 'Request budgets',
 		connect: 'Save an API key in Data connections to enable imports for this provider.',
 		provider: 'Market and provider',
 		importBudget: (day: string, month: string) =>
@@ -87,6 +88,17 @@ export const marketDataMessages = {
 		eodhdBasis: 'EODHD supplies unadjusted candle prices and split-adjusted volume.',
 		detail: 'Real market data',
 		analysisInputs: 'Analysis inputs',
+		compactionMonth: 'Month to consolidate',
+		compactHistory: 'Consolidate stored bars',
+		compactionStatuses: {
+			compacted: 'History consolidated.',
+			unchanged: 'This month already uses a single artifact.',
+			limited: 'This month is too large to consolidate in one request.'
+		},
+		compactionErrors: {
+			invalid: 'Choose a valid month.',
+			unavailable: 'Stored history could not be consolidated.'
+		},
 		analysisSession: 'Trading date',
 		confirmedProgress: (confirmed: string, required: string) =>
 			`${confirmed} of ${required} required trading sessions have confirmed daily bars.`,
@@ -114,6 +126,7 @@ export const marketDataMessages = {
 		empty: '取り込んだ銘柄がここに表示されます。',
 		credentials: 'データ接続',
 		watchlist: 'ウォッチリスト',
+		budgetSettings: 'API 呼び出し上限',
 		connect: 'このプロバイダーのデータを取り込むには、「データ接続」でAPIキーを保存してください。',
 		provider: '市場とプロバイダー',
 		importBudget: (day: string, month: string) =>
@@ -144,6 +157,17 @@ export const marketDataMessages = {
 		eodhdBasis: 'EODHD のローソク足は調整前の価格、出来高は株式分割調整済みの値です。',
 		detail: '市場の実データ',
 		analysisInputs: '分析用の日足',
+		compactionMonth: 'まとめる月',
+		compactHistory: '保存済みの日足をまとめる',
+		compactionStatuses: {
+			compacted: '日足をまとめました。',
+			unchanged: 'この月の日足はまとめ済みです。',
+			limited: 'この月のデータ量が1回の処理上限を超えています。'
+		},
+		compactionErrors: {
+			invalid: '有効な月を選んでください。',
+			unavailable: '日足をまとめられませんでした。'
+		},
 		analysisSession: '対象取引日',
 		confirmedProgress: (confirmed: string, required: string) =>
 			`必要な${required}取引日のうち、${confirmed}取引日分の日足が確認済みです。`,

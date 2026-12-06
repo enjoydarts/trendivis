@@ -68,10 +68,41 @@ test('concurrent scheduling freezes enabled provider symbols for that session', 
 		(await store.listSymbols(following.id)).map(({ symbol }) => symbol),
 		['GSPC.INDX', 'MSFT', 'NVDA']
 	);
-	const japanese = await store.ensure({ ...session, provider: 'jquants', exchange: 'JP' });
+	const japanese = await store.ensure({
+		...session,
+		provider: 'jquants',
+		exchange: 'JP',
+		mode: 'fixture'
+	});
 	assert.deepEqual(
 		(await store.listSymbols(japanese.id)).map(({ symbol }) => symbol),
 		['72030']
+	);
+});
+
+test('live Japan stages the whole exchange and a permanent master failure stops prices', async () => {
+	const job = await store.ensure({
+		provider: 'jquants',
+		exchange: 'JP',
+		sessionDate: session.sessionDate
+	});
+	assert.deepEqual(
+		(await store.listSymbols(job.id)).map(({ symbol }) => symbol),
+		['@master', '@prices']
+	);
+	const lease = await store.claim(job.id);
+	assert.ok(lease);
+	const step = await store.next(job.id, lease.leaseToken);
+	assert.equal(step?.symbol, '@master');
+	assert.ok(step);
+	assert.equal(
+		(await store.fail(job.id, lease.leaseToken, step, 'invalid_response', { retryable: false }))
+			?.status,
+		'failed'
+	);
+	assert.deepEqual(
+		(await store.listSymbols(job.id)).map(({ status }) => status),
+		['failed', 'failed']
 	);
 });
 
@@ -82,6 +113,24 @@ test('an empty snapshot stays complete after symbols are added', async () => {
 	assert.deepEqual(await store.ensure(session), job);
 	assert.deepEqual(await store.listReady(), []);
 	assert.equal(await store.claim(job.id), null);
+});
+
+test('a budget reset pauses the current cursor without consuming a page attempt', async () => {
+	await watchlist.add('eodhd', 'AAPL');
+	const job = await store.ensure(session);
+	const lease = await store.claim(job.id);
+	assert.ok(lease);
+	const step = await store.next(job.id, lease.leaseToken);
+	assert.ok(step);
+	const reset = now + 500;
+	const paused = await store.waitForBudget(job.id, lease.leaseToken, step, reset);
+	assert.equal(paused?.status, 'retry');
+	assert.equal(paused?.availableAt, reset);
+	assert.equal(await store.claim(job.id), null);
+	now = reset;
+	const resumed = await store.claim(job.id);
+	assert.ok(resumed);
+	assert.deepEqual(await store.next(job.id, resumed.leaseToken), step);
 });
 
 test('fixture jobs use a separate snapshot and can only be claimed in fixture mode', async () => {

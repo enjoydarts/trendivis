@@ -1,6 +1,6 @@
 # Trendivis
 
-Trendivis is a market research workspace for reviewing technical signals, their inputs, and their historical outcomes. The offline demo includes reproducible synthetic stock and index data for the US and Japan. It provides a dashboard, a filterable signal list, and a detail view with charts, scoring evidence, notification previews, and forward outcomes. The interface supports Japanese and English and light and dark themes.
+Trendivis is a market research workspace for reviewing technical signals, their inputs, and their historical outcomes. The offline demo includes reproducible synthetic stock and index data for the US and Japan. It provides a dashboard, a filterable signal list, and a detail view with daily charts, complete weekly and monthly bars, scoring evidence, notification previews, and forward outcomes. The interface supports Japanese and English and light and dark themes.
 
 ## Run locally
 
@@ -53,7 +53,7 @@ For EODHD, enter a US-listed stock or ETF such as `AAPL.US`, or an index such as
 
 Open **Watchlist** from **Market data** to add symbols in bulk and pause or remove entries. For an imported EODHD stock or ETF, the symbol detail also lets you fetch and save split history with one provider request.
 
-Manual imports run when the owner submits the form. The separate scheduled Worker can import the US watchlist after the operator enables EODHD acquisition. Prices are saved in the private R2 history bucket. D1 records the provider, requested dates, observation time, and revisions. The symbol detail checks whether the stored history can be used as an offline analysis input or benchmark. The analysis and signals workspace continues to use synthetic data. See the [provider guide](packages/providers/README.md) for the request limits and data semantics.
+Manual imports run when the owner submits the form. The separate scheduled Worker can import the US watchlist or collect Japan's dated market pages after the operator enables the provider. Prices are saved in the private R2 history bucket. D1 records the provider, requested dates, observation time, and revisions. The symbol detail checks whether the stored history can be used as an offline analysis input or benchmark. The analysis and signals workspace continues to use synthetic data. See the [provider guide](packages/providers/README.md) for the request limits and data semantics.
 
 ## Self-hosting and contributions
 

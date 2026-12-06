@@ -42,6 +42,16 @@ export interface JQuantsProviderConfig {
 
 export interface JQuantsProvider extends DailyBatchProvider {
 	instrument(symbol: string, date: string): Promise<Instrument | null>;
+	/** Fetches one page of a dated master. Known excluded products have a null instrument. */
+	datedMasterPage(
+		date: string,
+		cursor?: string
+	): Promise<{ items: MasterEntry[]; cursor?: string }>;
+	/** Fetches one page of raw prices. `skipped` counts rows with no executions. */
+	dailyPricePage(
+		date: string,
+		cursor?: string
+	): Promise<{ items: { code: string; bar: Bar }[]; skipped: number; cursor?: string }>;
 }
 
 interface MasterFilters {
@@ -266,6 +276,21 @@ export function createJQuantsProvider(config: JQuantsProviderConfig): JQuantsPro
 		return { entries, cursor: response.cursor };
 	}
 
+	async function readDailyPrices(date: string, cursor?: string) {
+		if (!isProviderSession(date)) throw invalidRequest('Invalid J-Quants daily session');
+		const result = await page(barsEndpoint, { date }, cursor);
+		const observedAt = now().toISOString();
+		const seen = new Set<string>();
+		const prices = result.data.map((row) => {
+			const price = parsePrice(row);
+			if (price.session !== date) throw invalidResponse('Mismatched J-Quants daily session');
+			if (seen.has(price.code)) throw invalidResponse('Duplicate J-Quants daily issue');
+			seen.add(price.code);
+			return price;
+		});
+		return { prices, observedAt, cursor: result.cursor };
+	}
+
 	async function loadMaster(filters: MasterFilters) {
 		const entries = new Map<string, Instrument | null>();
 		await consumePages(async (cursor) => {
@@ -298,6 +323,27 @@ export function createJQuantsProvider(config: JQuantsProviderConfig): JQuantsPro
 			const result = await masterPage({}, cursor);
 			const items = [...result.entries.values()].filter((instrument) => instrument !== null);
 			return result.cursor === undefined ? { items } : { items, cursor: result.cursor };
+		},
+		async datedMasterPage(date, cursor) {
+			if (!isProviderSession(date)) throw invalidRequest('Invalid J-Quants master date');
+			const result = await masterPage({ date }, cursor);
+			const items = Array.from(result.entries, ([code, instrument]) => ({ code, instrument }));
+			return result.cursor === undefined ? { items } : { items, cursor: result.cursor };
+		},
+		async dailyPricePage(date, cursor) {
+			const result = await readDailyPrices(date, cursor);
+			const items = (
+				await Promise.all(
+					result.prices.map(async (price) => {
+						const bar = await toBar(price, result.observedAt);
+						return bar === null ? null : { code: price.code, bar };
+					})
+				)
+			).filter((item) => item !== null);
+			const skipped = result.prices.length - items.length;
+			return result.cursor === undefined
+				? { items, skipped }
+				: { items, skipped, cursor: result.cursor };
 		},
 		async instrument(symbol, date) {
 			if (!isProviderSession(date)) throw invalidRequest('Invalid J-Quants master date');
@@ -345,19 +391,8 @@ export function createJQuantsProvider(config: JQuantsProviderConfig): JQuantsPro
 			return bars.sort((left, right) => left.session.localeCompare(right.session));
 		},
 		async dailyBatch(date, cursor) {
-			if (!isProviderSession(date)) throw invalidRequest('Invalid J-Quants daily session');
-			const result = await page(barsEndpoint, { date }, cursor);
-			const observedAt = now().toISOString();
-			const seen = new Set<string>();
-			const prices = result.data
-				.map((row) => {
-					const price = parsePrice(row);
-					if (price.session !== date) throw invalidResponse('Mismatched J-Quants daily session');
-					if (seen.has(price.code)) throw invalidResponse('Duplicate J-Quants daily issue');
-					seen.add(price.code);
-					return price;
-				})
-				.filter((price) => price.prices !== null);
+			const result = await readDailyPrices(date, cursor);
+			const prices = result.prices.filter((price) => price.prices !== null);
 
 			const metadata =
 				prices.length > 0 ? await instrumentsForDate(date) : new Map<string, Instrument | null>();
@@ -367,7 +402,7 @@ export function createJQuantsProvider(config: JQuantsProviderConfig): JQuantsPro
 						const instrument = metadata.get(price.code);
 						if (instrument === undefined)
 							throw invalidResponse('J-Quants daily issue is missing from listed master');
-						const bar = instrument === null ? null : await toBar(price, observedAt);
+						const bar = instrument === null ? null : await toBar(price, result.observedAt);
 						return instrument !== null && bar !== null
 							? {
 									instrument: { ...instrument, localizedNames: { ...instrument.localizedNames } },

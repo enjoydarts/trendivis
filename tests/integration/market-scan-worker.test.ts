@@ -22,8 +22,11 @@ before(async () => {
 	db = await runtime.getD1Database('DB');
 	for (const migration of [
 		'010_market_import.sql',
+		'011_market_budgets.sql',
 		'012_market_watchlist.sql',
-		'014_market_daily_scans.sql'
+		'014_market_daily_scans.sql',
+		'015_market_history_archives.sql',
+		'017_market_budget_policy.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8');
 		await db.batch(
@@ -234,6 +237,28 @@ test('the explicit EODHD mode schedules US work and requires the shared vault', 
 	assert.equal(
 		await db.prepare('SELECT COUNT(*) AS count FROM market_import_jobs').first('count'),
 		0
+	);
+});
+
+test('explicit J-Quants mode plans the whole market and stops both stages without configuration', async () => {
+	const queue = fixtureQueue('jquants');
+	await queue.schedule('2026-12-08T16:00:00Z');
+	const jobs = await store.listRecent();
+	assert.equal(jobs.length, 1);
+	assert.partialDeepStrictEqual(jobs[0], {
+		provider: 'jquants',
+		exchange: 'JP',
+		mode: 'live',
+		sessionDate: '2026-12-08'
+	});
+	const message = { jobId: jobs[0].id };
+	assert.deepEqual(await queue.deliver(message), { acknowledgements: [message], retries: [] });
+	assert.deepEqual(
+		(await store.listSymbols(jobs[0].id)).map(({ symbol, status }) => [symbol, status]),
+		[
+			['@master', 'failed'],
+			['@prices', 'failed']
+		]
 	);
 });
 

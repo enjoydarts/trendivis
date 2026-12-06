@@ -53,7 +53,9 @@ before(async () => {
 	for (const migration of [
 		'010_market_import',
 		'011_market_budgets',
-		'013_market_split_observations'
+		'013_market_split_observations',
+		'015_market_history_archives',
+		'017_market_budget_policy'
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${migration}.sql`, import.meta.url),

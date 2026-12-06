@@ -57,6 +57,7 @@ interface MarketDailyScanOptions {
 
 interface MarketDailyScanListOptions {
 	mode?: MarketDailyScanMode;
+	provider?: MarketDailyScanSession['provider'];
 	limit?: number;
 }
 
@@ -90,7 +91,7 @@ export class MarketDailyScanStore {
 		}
 	}
 
-	/** A transaction snapshots the provider's enabled symbols only when it creates the job. */
+	/** Snapshot US or synthetic symbols. Live JP jobs process the dated master and daily pages. */
 	async ensure(
 		session: MarketDailyScanSession & { mode?: MarketDailyScanMode }
 	): Promise<MarketDailyScanJob> {
@@ -106,23 +107,27 @@ export class MarketDailyScanStore {
 			throw new Error('Invalid daily scan session');
 		}
 		const id = crypto.randomUUID();
+		const wholeMarket = mode === 'live' && provider === 'jquants' ? 1 : 0;
 		const [, , result] = await this.db.batch<MarketDailyScanJob>([
 			this.db
 				.prepare(
 					`INSERT INTO market_daily_scans (id, mode, provider, exchange, session_date, available_at, status)
-					 VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN EXISTS (
+					 VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?7 = 1 OR EXISTS (
 					   SELECT 1 FROM market_watchlist WHERE provider = ?3 AND enabled = 1
 					 ) THEN 'queued' ELSE 'complete' END)
 					 ON CONFLICT (mode, provider, exchange, session_date) DO NOTHING`
 				)
-				.bind(id, mode, provider, exchange, sessionDate, this.now()),
+				.bind(id, mode, provider, exchange, sessionDate, this.now(), wholeMarket),
 			this.db
 				.prepare(
 					`INSERT INTO market_daily_scan_symbols (job_id, symbol)
-					 SELECT ?1, symbol FROM market_watchlist WHERE provider = ?2 AND enabled = 1
-					 AND EXISTS (SELECT 1 FROM market_daily_scans WHERE id = ?1)`
+					 SELECT ?1, work.symbol FROM (
+					   SELECT symbol FROM market_watchlist WHERE provider = ?2 AND enabled = 1 AND ?3 = 0
+					   UNION ALL SELECT '@master' WHERE ?3 = 1
+					   UNION ALL SELECT '@prices' WHERE ?3 = 1
+					 ) AS work WHERE EXISTS (SELECT 1 FROM market_daily_scans WHERE id = ?1)`
 				)
-				.bind(id, provider),
+				.bind(id, provider, wholeMarket),
 			this.db
 				.prepare(
 					`SELECT ${jobFields} FROM market_daily_scans
@@ -143,16 +148,19 @@ export class MarketDailyScanStore {
 		return this.selectJob(jobId).first<MarketDailyScanJob>();
 	}
 
-	async listReady({ mode = 'live', limit = 100 }: MarketDailyScanListOptions = {}): Promise<
-		MarketDailyScanJob[]
-	> {
+	async listReady({
+		mode = 'live',
+		provider,
+		limit = 100
+	}: MarketDailyScanListOptions = {}): Promise<MarketDailyScanJob[]> {
 		if (!positiveInteger(limit)) throw new Error('Invalid ready daily scan limit');
 		const { results } = await this.db
 			.prepare(
 				`SELECT ${jobFields} FROM market_daily_scans WHERE ${claimable}
+				 AND (? IS NULL OR provider = ?)
 				 ORDER BY available_at, id LIMIT ?`
 			)
-			.bind(mode, this.now(), limit)
+			.bind(mode, this.now(), provider ?? null, provider ?? null, limit)
 			.all<MarketDailyScanJob>();
 		return results;
 	}
@@ -219,6 +227,36 @@ export class MarketDailyScanStore {
 			)
 			.bind(jobId, leaseToken, this.now())
 			.first<MarketDailyScanStep>();
+	}
+
+	waitForBudget(
+		jobId: string,
+		leaseToken: string,
+		step: MarketDailyScanStep,
+		availableAt: number
+	): Promise<MarketDailyScanJob | null> {
+		const now = this.now();
+		if (!Number.isSafeInteger(availableAt) || availableAt <= now) {
+			throw new Error('Invalid provider budget reset time');
+		}
+		return this.db
+			.prepare(
+				`UPDATE market_daily_scans SET status = 'retry', lease_token = NULL, available_at = ?8
+				 WHERE id = ?1 AND EXISTS (
+				   SELECT 1 FROM market_daily_scan_symbols WHERE ${currentStep}
+				 ) RETURNING ${jobFields}`
+			)
+			.bind(
+				jobId,
+				leaseToken,
+				now,
+				step.symbol,
+				step.pages,
+				step.attempts,
+				step.cursor,
+				availableAt
+			)
+			.first<MarketDailyScanJob>();
 	}
 
 	async listSymbols(jobId: string): Promise<MarketDailyScanSymbol[]> {
@@ -297,15 +335,29 @@ export class MarketDailyScanStore {
 		const settle = retry
 			? this.defer(jobId, leaseToken, now, step, retryAfterMs)
 			: this.settle(jobId, leaseToken, now);
-		return this.updateStep(jobId, update, settle);
+		const dependentFailure =
+			!retry && step.symbol === '@master'
+				? this.db
+						.prepare(
+							`UPDATE market_daily_scan_symbols SET status = 'failed', error_code = ?4
+				 WHERE job_id = ?1 AND symbol = '@prices' AND status = 'pending'
+				 AND EXISTS (SELECT 1 FROM market_daily_scans WHERE ${ownsLease})
+				 AND EXISTS (SELECT 1 FROM market_daily_scan_symbols
+				   WHERE job_id = ?1 AND symbol = '@master' AND status = 'failed')`
+						)
+						.bind(jobId, leaseToken, now, code)
+				: undefined;
+		return this.updateStep(jobId, update, settle, dependentFailure);
 	}
 
 	private async updateStep(
 		jobId: string,
 		update: D1PreparedStatement,
-		transition?: D1PreparedStatement
+		transition?: D1PreparedStatement,
+		dependentFailure?: D1PreparedStatement
 	) {
 		const batch = [update];
+		if (dependentFailure) batch.push(dependentFailure);
 		if (transition) batch.push(transition);
 		batch.push(this.selectJob(jobId));
 		const results = await this.db.batch<MarketDailyScanJob>(batch);

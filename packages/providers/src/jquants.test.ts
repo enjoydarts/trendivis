@@ -271,6 +271,126 @@ test('daily pages join to the master from the requested session and reuse metada
 	);
 });
 
+test('dated master pages preserve excluded codes and resume through empty pages', async () => {
+	const { client, requests } = provider([
+		{ data: [master(), master('89730', '013')], pagination_key: 'master+/=' },
+		{ data: [], pagination_key: 'empty-next' },
+		{ data: [master('13060', '014')], pagination_key: '' }
+	]);
+	const first = await client.datedMasterPage(date);
+	assert.equal(requests.length, 1);
+	assert.deepEqual(first, {
+		items: [
+			{
+				code: baseCode,
+				instrument: { ...instrument, localizedNames: { en: 'Example Industries', ja: '試験工業' } }
+			},
+			{ code: '89730', instrument: null }
+		],
+		cursor: 'master+/='
+	});
+	const second = await client.datedMasterPage(date, first.cursor);
+	assert.deepEqual(second, { items: [], cursor: 'empty-next' });
+	const third = await client.datedMasterPage(date, second.cursor);
+	assert.equal(third.cursor, undefined);
+	assert.equal(third.items[0].instrument?.asset, 'etf');
+	assert.deepEqual(
+		requests.map((url) => [url.pathname, Object.fromEntries(url.searchParams)]),
+		[
+			['/v2/equities/master', { date }],
+			['/v2/equities/master', { date, pagination_key: 'master+/=' }],
+			['/v2/equities/master', { date, pagination_key: 'empty-next' }]
+		]
+	);
+});
+
+test('daily price pages count no-trade rows and normalize raw bars in one request per page', async () => {
+	const noTrade = { ...price('89730'), O: null, H: null, L: null, C: null, Vo: null, Va: null };
+	const { client, requests } = provider(
+		[
+			{ data: [{ ...price(), AdjFactor: 0.5, ExRT: '1' }, noTrade], pagination_key: 'prices+/=' },
+			{ data: [] }
+		],
+		2
+	);
+	const first = await client.dailyPricePage(date);
+	assert.equal(requests.length, 1);
+	assert.equal(first.skipped, 1);
+	assert.equal(first.cursor, 'prices+/=');
+	assert.equal(first.items.length, 1);
+	const { code, bar } = first.items[0];
+	assert.equal(code, baseCode);
+	assert.deepEqual(
+		{ ...bar, revision: undefined },
+		{
+			session: date,
+			open: 125,
+			high: 128,
+			low: 122,
+			close: 126,
+			volume: 800,
+			availableAt: observation.toISOString(),
+			adjustedClose: null,
+			basis: 'raw',
+			adjustment: { factor: 0.5, kind: 'split' },
+			revision: undefined
+		}
+	);
+	assert.match(bar.revision, /^jquants-v2-[a-f0-9]{64}$/);
+	assert.deepEqual(await client.dailyPricePage(date, first.cursor), { items: [], skipped: 0 });
+	assert.deepEqual(
+		requests.map((url) => [url.pathname, Object.fromEntries(url.searchParams)]),
+		[
+			['/v2/equities/bars/daily', { date }],
+			['/v2/equities/bars/daily', { date, pagination_key: 'prices+/=' }]
+		]
+	);
+	await assert.rejects(client.datedMasterPage(date), { code: 'budget_exhausted' });
+});
+
+test('resumable pages reject invalid requests, malformed rows, and stalled pagination', async () => {
+	const { client, requests } = provider([]);
+	await assert.rejects(client.datedMasterPage('2026-02-30'), { code: 'invalid_request' });
+	await assert.rejects(client.dailyPricePage('2026-02-30'), { code: 'invalid_request' });
+	await assert.rejects(client.dailyPricePage(date, ' '), { code: 'invalid_request' });
+	assert.equal(requests.length, 0);
+	await assert.rejects(
+		provider([{ data: [{ ...master(), Date: '2026-05-13' }] }]).client.datedMasterPage(date),
+		{ code: 'invalid_response', message: /date/i }
+	);
+	await assert.rejects(
+		provider([{ data: [price(baseCode, '2026-05-13')] }]).client.dailyPricePage(date),
+		{ code: 'invalid_response', message: /session/i }
+	);
+	await assert.rejects(provider([{ data: [price('706a0')] }]).client.dailyPricePage(date), {
+		code: 'invalid_response',
+		message: /issue code/i
+	});
+	await assert.rejects(provider([{ data: [price(), price()] }]).client.dailyPricePage(date), {
+		code: 'invalid_response',
+		message: /duplicate/i
+	});
+	await assert.rejects(
+		provider([{ data: [], pagination_key: 'repeat' }]).client.dailyPricePage(date, 'repeat'),
+		{ code: 'invalid_response', message: /pagination/i }
+	);
+});
+
+test('resumable pages preserve upstream HTTP failures for the caller', async () => {
+	const { client, requests } = provider([
+		new Response(testKey, { status: 429 }),
+		new Response(testKey, { status: 403 }),
+		new Response(testKey, { status: 503 })
+	]);
+	await assert.rejects(client.datedMasterPage(date), { code: 'rate_limited', status: 429 });
+	await assert.rejects(client.dailyPricePage(date, 'resume'), {
+		code: 'authentication',
+		status: 403
+	});
+	await assert.rejects(client.dailyPricePage(date, 'resume'), { code: 'http_error', status: 503 });
+	assert.equal(requests.length, 3);
+});
+
 test('invalid data and repeated pagination fail without returning a partial history', async () => {
 	const cases = [
 		[{ data: [{ ...price(), C: null }] }, /ohlcv/i],

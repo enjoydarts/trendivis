@@ -80,7 +80,12 @@ before(async () => {
 	db = await runtime.getD1Database('DB');
 	store = new MarketImportStore(db, await runtime.getR2Bucket('HISTORY'));
 	budget = new MarketBudget(db, marketBudgetLimits({ MARKET_EODHD_DAILY_CALL_LIMIT: 2 }));
-	for (const name of ['010_market_import', '011_market_budgets']) {
+	for (const name of [
+		'010_market_import',
+		'011_market_budgets',
+		'015_market_history_archives',
+		'017_market_budget_policy'
+	]) {
 		const sql = await readFile(new URL(`../../migrations/${name}.sql`, import.meta.url), 'utf8');
 		await db.batch(
 			sql
@@ -193,9 +198,8 @@ test('the shared provider budget, missing credential and fixture guard prevent c
 	assert.ok(manual);
 	await budget.settle(manual, 1);
 	assert.deepEqual(await runEodhdScanStep(job, step, options), {
-		status: 'failure',
-		errorCode: 'budget_exhausted',
-		retryable: false
+		status: 'deferred',
+		availableAt: Date.parse((await budget.status('eodhd', now())).day.resetsAt)
 	});
 	assert.equal(provider.calls.length, 0);
 });

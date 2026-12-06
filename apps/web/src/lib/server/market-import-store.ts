@@ -4,8 +4,12 @@ import { sha256 } from './v03/artifacts.ts';
 const artifactPrefix = 'market-data/v1/';
 const maxImportBars = 366;
 const maxHistoryArtifacts = 20;
+const maxArchiveRevisions = 366;
+const maxArchiveSourceArtifacts = 32;
+const maxListedHistoryMonths = 120;
 const simultaneousArtifactReads = 5;
 const sessionPattern = /^\d{4}-\d{2}-\d{2}$/;
+const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 interface MarketBucket {
 	get(key: string): Promise<Pick<R2ObjectBody, 'arrayBuffer'> | null>;
@@ -45,6 +49,14 @@ export interface ImportedMarketHistory {
 	lastObservedAt: string;
 }
 
+export interface MarketHistoryCompaction {
+	instrumentId: string;
+	month: string;
+	status: 'compacted' | 'unchanged' | 'limited';
+	revisions: number;
+	sourceArtifacts: number;
+}
+
 export interface MarketObservationWindow {
 	session: string;
 	notBefore: string;
@@ -66,15 +78,22 @@ type JobRow = InstrumentRow & {
 	stored: number;
 };
 type RevisionIdentity = Pick<Bar, 'session' | 'revision'>;
+type ArtifactPointer = RevisionIdentity & { artifact_key: string; bar_offset: number };
 type HistoryRow = InstrumentRow &
-	RevisionIdentity & {
-		artifact_key: string;
-		bar_offset: number;
+	ArtifactPointer & {
 		total_sessions: number;
 		available_at: string;
 		first_available_at: string;
 	};
 type ImportArtifact = { instrumentId: string; bars: Omit<Bar, 'availableAt'>[] };
+
+function indexedBar(artifacts: Map<string, ImportArtifact>, pointer: ArtifactPointer) {
+	const bar = artifacts.get(pointer.artifact_key)?.bars[pointer.bar_offset];
+	if (bar?.session !== pointer.session || bar.revision !== pointer.revision) {
+		throw new Error('Market artifact does not match its index');
+	}
+	return bar;
+}
 
 function boundLimit(value: number, fallback: number, maximum: number): number {
 	return Number.isFinite(value) ? Math.max(1, Math.min(maximum, Math.trunc(value))) : fallback;
@@ -132,7 +151,7 @@ function identityKey({ session, revision }: RevisionIdentity): string {
 	return `${session}:${revision}`;
 }
 
-function serializeIdentities(bars: readonly Bar[]): string {
+function serializeIdentities(bars: readonly RevisionIdentity[]): string {
 	return JSON.stringify(bars.map(({ session, revision }) => [session, revision]));
 }
 
@@ -342,6 +361,79 @@ export class MarketImportStore {
 		return row ? parseInstrument(row) : null;
 	}
 
+	/** Returns the 120 newest months with stored revisions, using the session index for each month. */
+	async listHistoryMonths(instrumentId: string): Promise<string[]> {
+		const { results } = await this.db
+			.prepare(
+				`
+				WITH RECURSIVE months(month, position) AS (
+					SELECT substr(MAX(session), 1, 7), 1
+					FROM market_bar_revisions WHERE instrument_id = ?1
+					UNION ALL
+					SELECT (
+						SELECT substr(MAX(session), 1, 7) FROM market_bar_revisions
+						WHERE instrument_id = ?1 AND session < months.month
+					), position + 1
+					FROM months WHERE month IS NOT NULL AND position < ?2
+				)
+				SELECT month FROM months WHERE month IS NOT NULL ORDER BY position
+				`
+			)
+			.bind(instrumentId, maxListedHistoryMonths)
+			.all<{ month: string }>();
+		return results.map(({ month }) => month);
+	}
+
+	async compactMonth(instrumentId: string, month: string): Promise<MarketHistoryCompaction> {
+		if (!monthPattern.test(month)) throw new Error('Invalid market history month');
+		const { results: rows } = await this.db
+			.prepare(
+				`
+				SELECT bar.session, bar.revision,
+					coalesce(archive.artifact_key, job.artifact_key) AS artifact_key,
+					coalesce(archive.bar_offset, bar.bar_offset) AS bar_offset
+				FROM market_bar_revisions AS bar
+				JOIN market_import_jobs AS job ON job.id = bar.import_id
+				LEFT JOIN market_history_archives AS archive ON archive.instrument_id = bar.instrument_id
+					AND archive.session = bar.session AND archive.revision = bar.revision
+				WHERE bar.instrument_id = ? AND bar.session BETWEEN ? AND ?
+				ORDER BY bar.session, bar.revision LIMIT ?
+				`
+			)
+			.bind(instrumentId, `${month}-01`, `${month}-31`, maxArchiveRevisions + 1)
+			.all<ArtifactPointer>();
+		const keys = new Set(rows.map(({ artifact_key }) => artifact_key));
+		const summary = { instrumentId, month, revisions: rows.length, sourceArtifacts: keys.size };
+		if (rows.length > maxArchiveRevisions || keys.size > maxArchiveSourceArtifacts) {
+			return { ...summary, status: 'limited' };
+		}
+		if (keys.size < 2) return { ...summary, status: 'unchanged' };
+
+		const artifacts = await this.loadArtifacts(instrumentId, keys);
+		const bars = rows.map((row) => indexedBar(artifacts, row));
+		const artifactKey = await this.stageArtifact({ instrumentId, bars });
+		// Month snapshots only grow. A slower attempt can never replace pointers to a newer snapshot.
+		const result = await this.db
+			.prepare(
+				`
+				INSERT INTO market_history_archives (
+					instrument_id, session, revision, artifact_key, bar_offset, revision_count
+				)
+				SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]'), ?, key, ?
+				FROM json_each(?) WHERE true
+				ON CONFLICT (instrument_id, session, revision) DO UPDATE SET
+					artifact_key = excluded.artifact_key,
+					bar_offset = excluded.bar_offset,
+					revision_count = excluded.revision_count
+				WHERE excluded.revision_count > market_history_archives.revision_count
+				`
+			)
+			.bind(instrumentId, artifactKey, rows.length, serializeIdentities(rows))
+			.run();
+		if (!result.success) throw new Error('Market history compaction did not commit');
+		return { ...summary, status: result.meta.changes > 0 ? 'compacted' : 'unchanged' };
+	}
+
 	async history(
 		id: string,
 		limit = 400,
@@ -397,12 +489,15 @@ export class MarketImportStore {
 				)
 				SELECT selected.session, selected.revision, selected.total_sessions,
 					CASE WHEN ? THEN max(selected.available_at, selected.observed_at) ELSE selected.available_at END AS available_at,
-					bar.bar_offset, bar.first_available_at, artifact_job.artifact_key,
+					coalesce(archive.bar_offset, bar.bar_offset) AS bar_offset, bar.first_available_at,
+					coalesce(archive.artifact_key, artifact_job.artifact_key) AS artifact_key,
 					CASE WHEN ? THEN selected.instrument_json ELSE instrument.instrument_json END AS instrument_json
 				FROM selected
 				JOIN market_bar_revisions AS bar ON bar.instrument_id = selected.instrument_id
 					AND bar.session = selected.session AND bar.revision = selected.revision
 				JOIN market_import_jobs AS artifact_job ON artifact_job.id = bar.import_id
+				LEFT JOIN market_history_archives AS archive ON archive.instrument_id = bar.instrument_id
+					AND archive.session = bar.session AND archive.revision = bar.revision
 				JOIN market_instruments AS instrument ON instrument.instrument_id = selected.instrument_id
 				ORDER BY selected.session DESC
 			`
@@ -433,19 +528,9 @@ export class MarketImportStore {
 			if (row.available_at > lastObservedAt) lastObservedAt = row.available_at;
 		}
 
-		const artifacts = new Map<string, ImportArtifact>();
-		const orderedKeys = [...keys];
-		for (let offset = 0; offset < orderedKeys.length; offset += simultaneousArtifactReads) {
-			const group = orderedKeys.slice(offset, offset + simultaneousArtifactReads);
-			await Promise.all(
-				group.map(async (key) => artifacts.set(key, await this.loadArtifact(id, key)))
-			);
-		}
+		const artifacts = await this.loadArtifacts(id, keys);
 		const bars = rows.reverse().map((row) => {
-			const bar = artifacts.get(row.artifact_key)?.bars[row.bar_offset];
-			if (bar?.session !== row.session || bar.revision !== row.revision) {
-				throw new Error('Market artifact does not match its index');
-			}
+			const bar = indexedBar(artifacts, row);
 			return { ...bar, availableAt: selection ? row.available_at : row.first_available_at };
 		});
 		return {
@@ -509,15 +594,29 @@ export class MarketImportStore {
 				revision
 			})
 		);
-		const bytes = new TextEncoder().encode(
-			JSON.stringify({ instrumentId, bars: prices } satisfies ImportArtifact)
-		);
+		return this.stageArtifact({ instrumentId, bars: prices });
+	}
+
+	private async stageArtifact(artifact: ImportArtifact): Promise<string> {
+		const bytes = new TextEncoder().encode(JSON.stringify(artifact));
 		const key = `${artifactPrefix}${await sha256(bytes)}.json`;
 		await this.bucket.put(key, bytes, {
 			onlyIf: { etagDoesNotMatch: '*' },
 			httpMetadata: { contentType: 'application/json' }
 		});
 		return key;
+	}
+
+	private async loadArtifacts(instrumentId: string, keys: Set<string>) {
+		const artifacts = new Map<string, ImportArtifact>();
+		const orderedKeys = [...keys];
+		for (let offset = 0; offset < orderedKeys.length; offset += simultaneousArtifactReads) {
+			const group = orderedKeys.slice(offset, offset + simultaneousArtifactReads);
+			await Promise.all(
+				group.map(async (key) => artifacts.set(key, await this.loadArtifact(instrumentId, key)))
+			);
+		}
+		return artifacts;
 	}
 
 	private async loadArtifact(instrumentId: string, key: string): Promise<ImportArtifact> {

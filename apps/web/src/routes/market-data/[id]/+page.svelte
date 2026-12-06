@@ -8,7 +8,7 @@
 	import SplitHistoryForm from './SplitHistoryForm.svelte';
 	import type { PageProps } from './$types';
 
-	let { data }: PageProps = $props();
+	let { data, form }: PageProps = $props();
 	let locale = $derived(data.locale);
 	let ui = $derived(messages[locale]);
 	let t = $derived(marketDataMessages[locale]);
@@ -106,6 +106,22 @@
 				)}
 			</p>
 		{/if}
+		{#if form?.compactError}
+			<p class="negative" role="alert">{t.compactionErrors[form.compactError]}</p>
+		{:else if form?.compaction}
+			<p role="status">{form.compaction.month} · {t.compactionStatuses[form.compaction.result]}</p>
+		{/if}
+		{#if data.historyMonths.length}
+			<form method="post" action="?/compact" class="history-compact">
+				<label>
+					{t.compactionMonth}
+					<select name="month" required>
+						{#each data.historyMonths as month (month)}<option value={month}>{month}</option>{/each}
+					</select>
+				</label>
+				<button class="button" type="submit">{t.compactHistory}</button>
+			</form>
+		{/if}
 		{#if preparation.state === 'bars_ready' || preparation.state === 'benchmark_ready'}
 			<a
 				class="text-link"
@@ -161,5 +177,23 @@
 		display: grid;
 		gap: 6px;
 		justify-items: start;
+	}
+	.history-compact {
+		display: flex;
+		align-items: end;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+	.history-compact label {
+		display: grid;
+		gap: 4px;
+	}
+	.history-compact select {
+		min-height: 38px;
+		padding: 4px 8px;
+		color: var(--text);
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: 6px;
 	}
 </style>

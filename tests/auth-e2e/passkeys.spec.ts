@@ -269,6 +269,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	for (const path of [
 		'/market-data',
 		'/market-data/watchlist',
+		'/market-data/budget',
 		chartPath,
 		indexPath,
 		analysisPath
@@ -547,6 +548,18 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			open_raw: 100,
 			adjustment_policy: 'split_adjusted'
 		});
+	});
+
+	await test.step('the owner can save an installation-wide provider call budget', async () => {
+		await page.goto(origin + '/market-data/budget');
+		const eodhd = page.getByRole('region', { name: 'EODHD' });
+		await eodhd.getByRole('spinbutton', { name: '日次上限' }).fill('12');
+		await eodhd.getByRole('spinbutton', { name: '月次上限' }).fill('90');
+		await eodhd.getByRole('button', { name: '上限を保存' }).click();
+		await expect(page.getByRole('status')).toHaveText('EODHD の上限を保存しました。');
+		await page.getByRole('link', { name: '市場データ', exact: true }).last().click();
+		await page.getByLabel('市場とプロバイダー').selectOption('eodhd');
+		await expect(page.getByText(/本日12件 · 今月90件/)).toBeVisible();
 	});
 
 	const removed = await page.request.post(origin + connectionApi, {
