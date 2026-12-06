@@ -35,3 +35,12 @@ export function chartSeries(
 	if (segment.length > 0) segments.push(segment);
 	return segments.flatMap(calculateIndicators);
 }
+
+export * from './analysis-v03.ts';
+export { evaluateV03Backtest } from './v03-outcomes.ts';
+export type { V03BacktestReport } from './v03-outcomes.ts';
+export {
+	previewV03Notifications,
+	V03_NOTIFICATION_COOLDOWN_SESSIONS
+} from './v03-notifications.ts';
+export type { V03NotificationPreview } from './v03-notifications.ts';
