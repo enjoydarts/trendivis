@@ -107,6 +107,33 @@ interface Trigger {
 	evidence?: V03DivergenceEvidence;
 }
 
+interface V03RankInput {
+	relativeStrength: number | null;
+	returns: readonly [number, number] | null;
+}
+
+interface V03PreparedInstrument {
+	id: string;
+	snapshot: FeatureSnapshot | null;
+	eligibility: V03Eligibility;
+	scores: Record<V03Direction, V03Score>;
+	qualityFlags: string[];
+	currentRankInput: V03RankInput | null;
+	previousRankInput: V03RankInput | null;
+	triggers: Trigger[];
+}
+
+export interface V03MarketChunk {
+	context: {
+		market: Market;
+		session: string;
+		asOf: string;
+		sessions: readonly string[];
+		config: V03AnalysisConfig;
+	};
+	instruments: readonly V03PreparedInstrument[];
+}
+
 const DIRECTIONS: readonly V03Direction[] = ['bull', 'bear'];
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -152,7 +179,7 @@ function marketSessions(input: V03MarketInput) {
 	) {
 		throw new RangeError('Scan requires an ascending market calendar containing its session');
 	}
-	return dates.filter((date) => date <= input.session);
+	return dates;
 }
 
 function indexInstrument(
@@ -357,14 +384,12 @@ function compression(days: readonly Day[], end: number, config: V03AnalysisConfi
 	return last <= widths[Math.ceil(widths.length * config.compression_percentile) - 1];
 }
 
-function evaluateTriggers(
+function rankIndependentTriggers(
 	instrument: Instrument,
 	sessions: readonly string[],
 	asOf: string,
 	market: Market,
 	config: V03AnalysisConfig,
-	currentRanks: V03Ranks,
-	previousRanks: V03Ranks,
 	slope: number | null
 ): Trigger[] {
 	const { days } = instrument;
@@ -414,17 +439,6 @@ function evaluateTriggers(
 			compressed &&
 				crossed(above(close, priorBand, direction), above(previousClose, priorBand, direction))
 		);
-		const entersTail = (key: keyof V03Ranks) => {
-			const inTail = (value: number | null) =>
-				value === null
-					? null
-					: bull
-						? value >= 1 - config.universe_percentile
-						: value <= config.universe_percentile;
-			return crossed(inTail(currentRanks[key]), inTail(previousRanks[key]));
-		};
-		add('relative_strength', direction, entersTail('relative_strength_percentile'));
-		add('momentum', direction, entersTail('momentum_percentile'));
 		const evidence = confirmedReversal(instrument, sessions, asOf, direction, config);
 		if (evidence) results.push({ strategy: 'reversal', direction, evidence });
 	}
@@ -463,7 +477,7 @@ function evaluateTriggers(
 			!!hist &&
 			hist.slice(1).every((value, index) => value < hist[index])
 	);
-	return results.sort((a, b) => compareId(a.strategy, b.strategy));
+	return results;
 }
 
 function regularPivot(
@@ -586,24 +600,31 @@ function percentiles(values: readonly { id: string; value: number }[]) {
 	return ranks;
 }
 
+function rankInput(day: Day | undefined, eligibility: V03Eligibility): V03RankInput | null {
+	if (eligibility.status !== 'eligible') return null;
+	const rel20 = feature(day, 'relative_strength_20');
+	const rel60 = feature(day, 'relative_strength_60');
+	const ret20 = feature(day, 'return_20_pct');
+	const ret60 = feature(day, 'return_60_pct');
+	return {
+		relativeStrength: rel20 !== null && rel60 !== null ? rel20 / 2 + rel60 / 2 : null,
+		returns: ret20 !== null && ret60 !== null ? [ret20, ret60] : null
+	};
+}
+
 function marketPercentiles(
-	instruments: readonly Instrument[],
-	end: number,
-	eligibleIds: Set<string>
+	instruments: readonly V03PreparedInstrument[],
+	key: 'currentRankInput' | 'previousRankInput'
 ) {
 	const relative: { id: string; value: number }[] = [];
 	const returns20: { id: string; value: number }[] = [];
 	const returns60: { id: string; value: number }[] = [];
-	for (const { id, days } of instruments) {
-		if (!eligibleIds.has(id)) continue;
-		const rel20 = feature(days[end], 'relative_strength_20');
-		const rel60 = feature(days[end], 'relative_strength_60');
-		if (rel20 !== null && rel60 !== null) relative.push({ id, value: rel20 / 2 + rel60 / 2 });
-		const ret20 = feature(days[end], 'return_20_pct');
-		const ret60 = feature(days[end], 'return_60_pct');
-		if (ret20 !== null && ret60 !== null) {
-			returns20.push({ id, value: ret20 });
-			returns60.push({ id, value: ret60 });
+	for (const { id, [key]: input } of instruments) {
+		if (!input) continue;
+		if (input.relativeStrength !== null) relative.push({ id, value: input.relativeStrength });
+		if (input.returns) {
+			returns20.push({ id, value: input.returns[0] });
+			returns60.push({ id, value: input.returns[1] });
 		}
 	}
 	const relativeRanks = percentiles(relative);
@@ -618,45 +639,50 @@ function marketPercentiles(
 	});
 }
 
-export function analyzeV03Market(input: V03MarketInput): V03MarketAnalysis {
-	const { market, session } = input;
-	const config = input.config ?? V03_ANALYSIS_CONFIG;
-	const cutoff = utcInstant(input.asOf);
-	if (!Number.isFinite(cutoff)) throw new RangeError('Scan asOf requires a UTC timestamp');
-	const sessions = marketSessions(input);
-	const end = sessions.length - 1;
-	const dateSet = new Set(sessions);
-	const universe = input.instruments
-		.map((instrument) => indexInstrument(instrument, market, sessions, dateSet, cutoff))
-		.sort((a, b) => compareId(a.id, b.id));
-	if (new Set(universe.map(({ id }) => id)).size !== universe.length) {
+function rankTailTriggers(current: V03Ranks, previous: V03Ranks, percentile: number): Trigger[] {
+	const results: Trigger[] = [];
+	for (const direction of DIRECTIONS) {
+		const inTail = (value: number | null) =>
+			value === null ? null : direction === 'bull' ? value >= 1 - percentile : value <= percentile;
+		if (
+			crossed(
+				inTail(current.relative_strength_percentile),
+				inTail(previous.relative_strength_percentile)
+			)
+		) {
+			results.push({ strategy: 'relative_strength', direction });
+		}
+		if (crossed(inTail(current.momentum_percentile), inTail(previous.momentum_percentile))) {
+			results.push({ strategy: 'momentum', direction });
+		}
+	}
+	return results;
+}
+
+function orderUniqueInstruments<T extends { id: string }>(instruments: T[]): T[] {
+	instruments.sort((a, b) => compareId(a.id, b.id));
+	if (instruments.some(({ id }, index) => index > 0 && instruments[index - 1].id === id)) {
 		throw new RangeError('Scan requires unique instrument IDs within a market');
 	}
+	return instruments;
+}
 
-	const eligibility = universe.map(({ days }) => eligible(days, end, market, config));
-	const currentRanks = marketPercentiles(
-		universe,
-		end,
-		new Set(
-			universe.filter((_, index) => eligibility[index].status === 'eligible').map(({ id }) => id)
-		)
-	);
-	const previousRanks = marketPercentiles(
-		universe,
-		end - 1,
-		new Set(
-			universe
-				.filter(({ days }) => eligible(days, end - 1, market, config).status === 'eligible')
-				.map(({ id }) => id)
-		)
-	);
-	const events: SignalEvent[] = [];
-	const candidates: (V03Candidate & { score: number })[] = [];
-	const instruments = universe.map((instrument, index): V03InstrumentAnalysis => {
+/** Evaluate each instrument without using any cross-sectional ranks. */
+export function prepareV03MarketChunk(input: V03MarketInput): V03MarketChunk {
+	const { market, session, asOf } = input;
+	const config = structuredClone(input.config ?? V03_ANALYSIS_CONFIG);
+	const cutoff = utcInstant(asOf);
+	if (!Number.isFinite(cutoff)) throw new RangeError('Scan asOf requires a UTC timestamp');
+	const calendar = [...marketSessions(input)];
+	const sessions = calendar.filter((date) => date <= session);
+	const end = sessions.length - 1;
+	const dateSet = new Set(sessions);
+
+	const instruments = input.instruments.map((source): V03PreparedInstrument => {
+		const instrument = indexInstrument(source, market, sessions, dateSet, cutoff);
 		const { id, days } = instrument;
-		const gate = eligibility[index];
+		const gate = eligible(days, end, market, config);
 		const snapshot = days[end].snapshot;
-		const ranks = currentRanks(id);
 		const slope = obvSlope(days, end);
 		const close = price(days[end]);
 		const previousClose = price(days[end - 1]);
@@ -665,18 +691,60 @@ export function analyzeV03Market(input: V03MarketInput): V03MarketAnalysis {
 			bear: scoreV03(market, 'bear', snapshot, gate, close, previousClose, slope, config)
 		};
 
+		return {
+			id,
+			snapshot,
+			eligibility: gate,
+			scores,
+			qualityFlags: [
+				...new Set([...(days[end].bar?.quality_flags ?? []), ...(snapshot?.quality_flags ?? [])])
+			].sort(compareId),
+			currentRankInput: rankInput(days[end], gate),
+			previousRankInput: rankInput(days[end - 1], eligible(days, end - 1, market, config)),
+			triggers:
+				snapshot && gate.status === 'eligible'
+					? rankIndependentTriggers(instrument, sessions, asOf, market, config, slope)
+					: []
+		};
+	});
+	return {
+		context: { market, session, asOf, sessions: calendar, config },
+		instruments: orderUniqueInstruments(instruments)
+	};
+}
+
+function contextIdentity({ market, session, asOf, sessions, config }: V03MarketChunk['context']) {
+	return JSON.stringify([market, session, asOf, sessions, config], (_key, value: unknown) => {
+		if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+		return Object.fromEntries(Object.entries(value).sort(([a], [b]) => compareId(a, b)));
+	});
+}
+
+/** Finalize every instrument against the same current and prior market universe. */
+export function finalizeV03Market(chunks: readonly V03MarketChunk[]): V03MarketAnalysis {
+	const first = chunks[0];
+	if (!first) throw new RangeError('Scan requires at least one market chunk');
+	const { market, session, asOf, config } = first.context;
+	if (chunks.length > 1) {
+		const identity = contextIdentity(first.context);
+		if (chunks.slice(1).some((chunk) => contextIdentity(chunk.context) !== identity)) {
+			throw new RangeError('Scan requires matching market chunk context');
+		}
+	}
+	const universe = orderUniqueInstruments(chunks.flatMap(({ instruments }) => instruments));
+	const currentRanks = marketPercentiles(universe, 'currentRankInput');
+	const previousRanks = marketPercentiles(universe, 'previousRankInput');
+	const events: SignalEvent[] = [];
+	const candidates: (V03Candidate & { score: number })[] = [];
+	const instruments = universe.map((instrument): V03InstrumentAnalysis => {
+		const { id, snapshot, eligibility: gate, qualityFlags, scores } = instrument;
+		const ranks = currentRanks(id);
 		let candidate: V03Candidate | null = null;
 		if (snapshot && gate.status === 'eligible') {
-			const triggers = evaluateTriggers(
-				instrument,
-				sessions,
-				input.asOf,
-				market,
-				config,
-				ranks,
-				previousRanks(id),
-				slope
-			);
+			const triggers = [
+				...instrument.triggers,
+				...rankTailTriggers(ranks, previousRanks(id), config.universe_percentile)
+			].sort((a, b) => compareId(a.strategy, b.strategy));
 			const matched = triggers.map(({ strategy, direction, evidence }): SignalEvent => ({
 				event_id: [
 					market,
@@ -695,12 +763,10 @@ export function analyzeV03Market(input: V03MarketInput): V03MarketAnalysis {
 				data_revision: snapshot.input_revision,
 				event_date: evidence?.pivot_session ?? session,
 				observed_date: session,
-				observed_at: input.asOf,
+				observed_at: asOf,
 				direction,
 				score: scores[direction].score,
-				quality_flags: [
-					...new Set([...(days[end].bar?.quality_flags ?? []), ...snapshot.quality_flags])
-				].sort(compareId),
+				quality_flags: [...qualityFlags],
 				evidence_ids: evidence ? [evidence.evidence_id] : []
 			}));
 			events.push(...matched);
@@ -729,4 +795,8 @@ export function analyzeV03Market(input: V03MarketInput): V03MarketAnalysis {
 		.sort((a, b) => b.score - a.score || compareId(a.instrument_id, b.instrument_id))
 		.map((candidate, index) => ({ ...candidate, rank: index + 1 }));
 	return { market, session, strategy_version: config.version, instruments, events, rankings };
+}
+
+export function analyzeV03Market(input: V03MarketInput): V03MarketAnalysis {
+	return finalizeV03Market([prepareV03MarketChunk(input)]);
 }

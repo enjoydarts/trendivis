@@ -3,8 +3,10 @@ import test from 'node:test';
 import type { FeatureSnapshot, NormalizedBar } from '../../contracts/src/index.ts';
 import {
 	analyzeV03Market,
+	finalizeV03Market,
 	matchesV03Screen,
 	parseV03ScreenQuery,
+	prepareV03MarketChunk,
 	V03_ANALYSIS_CONFIG
 } from './analysis-v03.ts';
 
@@ -394,12 +396,82 @@ test('computes momentum and relative-strength entries across the eligible market
 			{ relative_strength_percentile: null, momentum_percentile: null }
 		]
 	);
+	const empty = ['D', 'E', 'F', 'G'].map((instrument_id) => ({
+		instrument_id,
+		bars: [],
+		snapshots: []
+	}));
+	const context = {
+		market: 'JP',
+		session: dates[index],
+		asOf: `${dates[index]}T23:00:00Z`,
+		sessions: dates,
+		config
+	} as const;
+	const { version, ...rest } = config;
+	const chunks = [
+		prepareV03MarketChunk({ ...context, instruments: [a, ...empty.slice(0, 2)] }),
+		prepareV03MarketChunk({ ...context, config: { ...rest, version }, instruments: [b] }),
+		prepareV03MarketChunk({ ...context, instruments: [excluded, ...empty.slice(2)] })
+	];
+	assert.ok(
+		chunks.every(({ instruments }) =>
+			instruments.every(({ triggers }) =>
+				triggers.every(
+					({ strategy }) => strategy !== 'relative_strength' && strategy !== 'momentum'
+				)
+			)
+		)
+	);
+	const joined = finalizeV03Market(JSON.parse(JSON.stringify(chunks.toReversed())));
+	assert.deepEqual(
+		joined,
+		analyzeV03Market({ ...context, instruments: [excluded, a, b, ...empty] })
+	);
+	assert.deepEqual(
+		joined.events.filter(({ strategy_id }) =>
+			['relative_strength', 'momentum'].includes(strategy_id)
+		),
+		matches
+	);
 	a.snapshots[index - 1].features.relative_strength_20 = 20;
 	a.snapshots[index - 1].features.relative_strength_60 = 20;
 	assert.equal(
 		scan(index, [a, b]).events.some(({ strategy_id }) => strategy_id === 'relative_strength'),
 		false
 	);
+});
+
+test('rejects duplicate instruments and mismatched market chunk contexts', () => {
+	const context = {
+		market: 'JP',
+		session: dates[index],
+		asOf: `${dates[index]}T23:00:00Z`,
+		sessions: dates,
+		config
+	} as const;
+	const source = prepareV03MarketChunk({ ...context, instruments: [fixture('A')] });
+	const duplicate = prepareV03MarketChunk({ ...context, instruments: [fixture('A')] });
+	assert.throws(() => finalizeV03Market([source, duplicate]), /unique instrument IDs/i);
+	assert.throws(() => finalizeV03Market([]), /at least one market chunk/i);
+
+	for (const different of [
+		prepareV03MarketChunk({ ...context, market: 'US', instruments: [fixture('B', 'US')] }),
+		prepareV03MarketChunk({ ...context, session: dates[index - 1], instruments: [fixture('B')] }),
+		prepareV03MarketChunk({
+			...context,
+			asOf: `${dates[index]}T23:01:00Z`,
+			instruments: [fixture('B')]
+		}),
+		prepareV03MarketChunk({ ...context, sessions: dates.slice(1), instruments: [fixture('B')] }),
+		prepareV03MarketChunk({
+			...context,
+			config: { ...config, universe_percentile: 0.2 },
+			instruments: [fixture('B')]
+		})
+	]) {
+		assert.throws(() => finalizeV03Market([source, different]), /matching market chunk context/i);
+	}
 });
 
 test('publishes divergence only after five right-hand sessions confirm the price pivot', () => {

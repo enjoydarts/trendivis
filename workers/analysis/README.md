@@ -167,6 +167,26 @@ Each run processes every synthetic instrument and its 340 daily bars in chunks o
 
 Elapsed time covers synthetic bar generation, Python input validation, feature calculation, Parquet encoding, and full local write and readback. Peak RSS is the process high-water mark, including loaded Python dependencies. In the 4,000-instrument JP run, Python batch calculation with partition encoding took 174.947 s. Base64 decoding and local Parquet writes took 0.151 s, and full local Parquet reads took 0.476 s. The full workspace pipeline also includes JSON transport, Worker scoring and ranking, and D1/R2 requests. Those stages and cloud costs require separate measurements.
 
+### Ranking prepared chunks
+
+Run this separate TypeScript benchmark from the repository root. It supplies synthetic prices and feature snapshots across 301 JP trading sessions. Each group of 100 instruments is prepared and round-tripped through JSON, then the ranking and rank-dependent signals are calculated across the entire requested set.
+
+```sh
+for instruments in 100 1000 4000; do
+  pnpm analysis:rank-benchmark --instruments "$instruments"
+done
+```
+
+One run per size on Node 26.12.1 on arm64 macOS produced these results.
+
+| Instruments | Candidates | Prepare and round-trip | Finalize | CPU time | Peak RSS | Total prepared JSON |
+| ----------: | ---------: | ---------------------: | -------: | -------: | -------: | ------------------: |
+|         100 |         43 |                  32 ms |     1 ms |    57 ms |  169 MiB |           178,002 B |
+|       1,000 |        414 |                 244 ms |     5 ms |   373 ms |  324 MiB |         1,781,340 B |
+|       4,000 |      1,654 |                 871 ms |    14 ms | 1,338 ms |  352 MiB |         7,131,784 B |
+
+These measurements cover synthetic data generation and the ranking engine in a local Node process. Expanding the scheduled watchlist beyond five instruments also requires bounded feature transport, durable storage for each returned chunk, and hosted end-to-end measurements.
+
 ### OpenBB wrapper timings
 
 Run a single local instrument and the OpenBB compatibility suite separately.
