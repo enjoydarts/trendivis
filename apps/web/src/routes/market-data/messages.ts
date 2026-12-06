@@ -56,6 +56,7 @@ export const marketDataMessages = {
 		collection: 'Imported symbols',
 		empty: 'Imported symbols will appear here.',
 		credentials: 'Data connections',
+		watchlist: 'Watchlist',
 		connect: 'Save an API key in Data connections to enable imports for this provider.',
 		provider: 'Market and provider',
 		importBudget: (day: string, month: string) =>
@@ -112,6 +113,7 @@ export const marketDataMessages = {
 		collection: '取り込んだ銘柄',
 		empty: '取り込んだ銘柄がここに表示されます。',
 		credentials: 'データ接続',
+		watchlist: 'ウォッチリスト',
 		connect: 'このプロバイダーのデータを取り込むには、「データ接続」でAPIキーを保存してください。',
 		provider: '市場とプロバイダー',
 		importBudget: (day: string, month: string) =>

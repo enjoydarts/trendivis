@@ -21,6 +21,7 @@ const api = '/api/v1/auth/';
 const protectedApi = '/api/v1/analysis/runs';
 const connectionApi = '/api/v1/market-connection';
 const importApi = '/api/v1/market-import';
+const splitApi = '/api/v1/market-splits';
 const importedSymbol = 'eodhd:US:AAPL';
 const chartPath = '/market-data/' + importedSymbol;
 const indexPath = '/market-data/eodhd:INDX:SOX';
@@ -260,7 +261,18 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		data: {}
 	});
 	expect(anonymousImport.status()).toBe(401);
-	for (const path of ['/market-data', chartPath, indexPath, analysisPath]) {
+	const anonymousSplit = await page.request.post(origin + splitApi, {
+		headers: { origin },
+		data: {}
+	});
+	expect(anonymousSplit.status()).toBe(401);
+	for (const path of [
+		'/market-data',
+		'/market-data/watchlist',
+		chartPath,
+		indexPath,
+		analysisPath
+	]) {
 		const response = await page.request.get(origin + path, { maxRedirects: 0 });
 		expect(response.status()).toBe(303);
 		expect(response.headers()['location']).toBe('/login');
@@ -398,6 +410,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			}
 		});
 	});
+
 	await page.getByLabel('Symbol').fill('AAPL');
 	await page.getByLabel('Start date').fill(date);
 	const [connection] = await Promise.all([
@@ -410,6 +423,25 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	await expect(page.getByRole('heading', { name: 'Check result' })).toBeVisible();
 	await expect(apiKey).toHaveValue('');
 	await page.unroute(origin + connectionApi);
+
+	await test.step('manage US stocks and indices in the owner watchlist', async () => {
+		await page.goto(origin + '/market-data');
+		await page.getByRole('link', { name: 'Watchlist' }).click();
+		await expect(page.getByRole('heading', { name: 'Watchlist' })).toBeVisible();
+		await page.getByLabel('Market and provider').selectOption('eodhd');
+		await page
+			.getByRole('textbox', { name: 'Symbols', exact: true })
+			.fill('SOX.INDX, AAPL.US, AAPL');
+		await page.getByRole('button', { name: 'Add symbols' }).click();
+		await expect(page.getByRole('status')).toHaveText('Added 2 symbols.');
+		const index = page.getByRole('row', { name: /SOX\.INDX/ });
+		await index.getByRole('button', { name: /Pause/ }).click();
+		await expect(index.getByText('Paused', { exact: true })).toBeVisible();
+		await index.getByRole('button', { name: /Resume/ }).click();
+		await expect(index.getByText('Active', { exact: true })).toBeVisible();
+		await index.getByRole('button', { name: /Remove/ }).click();
+		await expect(index).toHaveCount(0);
+	});
 
 	await test.step('import from a saved connection and open the stored daily chart', async () => {
 		const foreignImport = await page.request.post(origin + importApi, {
@@ -461,6 +493,28 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(page.getByText('101.24', { exact: true })).toBeVisible();
 		await expect(page.getByText('SMA 20', { exact: true })).toHaveCount(0);
 		await expect(page.getByText('MACD', { exact: true })).toHaveCount(0);
+		const split = page.getByRole('region', { name: 'Split history' });
+		await page.route(origin + splitApi, (route) =>
+			route.fulfill({
+				json: {
+					instrumentId: importedSymbol,
+					from: firstSession,
+					to: lastSession,
+					observedAt,
+					received: 0,
+					requests: 1
+				}
+			})
+		);
+		const splitRequest = page.waitForRequest(origin + splitApi);
+		await split.getByRole('button', { name: 'Fetch split history' }).click();
+		expect((await splitRequest).postDataJSON()).toEqual({
+			instrumentId: importedSymbol,
+			from: firstSession,
+			to: lastSession
+		});
+		await expect(split.getByRole('status')).toHaveText('Split observation saved.');
+		await page.unroute(origin + splitApi);
 		await page.getByRole('button', { name: '日本語' }).click();
 		await expect(page.getByRole('heading', { name: '価格履歴' })).toBeVisible();
 		await expect(page.getByText(/Apple Inc\./)).toBeVisible();
@@ -478,6 +532,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			page.getByRole('img', { name: '日足価格チャート' }).locator('canvas').first()
 		).toBeVisible();
 		await expect(page.getByText('出来高', { exact: true })).toHaveCount(0);
+		await expect(page.getByRole('heading', { name: '株式分割履歴' })).toHaveCount(0);
 		const privateInput = await page.request.get(origin + analysisPath);
 		expect(privateInput.status(), privateInput.ok() ? undefined : await privateInput.text()).toBe(
 			200

@@ -5,6 +5,7 @@
 	import PriceChart from '$lib/components/PriceChart.svelte';
 	import { localDateTime, messages, number } from '$lib/ui';
 	import { marketDataMessages, providerNames, type MarketImportProvider } from '../messages';
+	import SplitHistoryForm from './SplitHistoryForm.svelte';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
@@ -119,6 +120,18 @@
 		{/if}
 	</div>
 </section>
+
+{#if instrument.provider === 'eodhd' && (instrument.asset === 'stock' || instrument.asset === 'etf')}
+	{#key instrument.id}
+		<SplitHistoryForm
+			instrumentId={instrument.id}
+			firstSession={data.firstSession}
+			lastSession={data.lastSession}
+			latest={data.splitHistory}
+			{locale}
+		/>
+	{/key}
+{/if}
 
 <style>
 	.market-metadata {

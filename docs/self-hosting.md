@@ -47,6 +47,18 @@ pnpm --filter @trendivis/web exec wrangler deploy --config wrangler.self-hosting
 
 Visit the exact configured origin, enter the setup key, and register the owner and a backup passkey. Remove `AUTH_SETUP_KEY` from the Worker secrets once setup is complete. A later code deployment preserves existing Worker secrets, so use the Cloudflare dashboard or Wrangler secret deletion to remove the bootstrap key. After storing the vault key securely, remove the temporary secrets file. [Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/) · [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/)
 
+## Exercise the scheduled scan locally
+
+Apply local D1 migrations, sign in to the local app, and add a symbol for each market under **Market data → Watchlist**. Start the separate scheduled Worker in a second terminal:
+
+```sh
+pnpm --filter @trendivis/web exec wrangler dev --local \
+  --config wrangler.market-scan.jsonc --test-scheduled --var MARKET_SCAN_MODE:fixture
+curl --fail --silent http://localhost:8787/cdn-cgi/local/scheduled
+```
+
+Run the curl command in a third terminal while that Worker is running. Refresh the watchlist to see synthetic scan jobs. This mode exercises Cron, Queues, and D1 checkpoints with synthetic pages. It uses no provider credentials and writes no price records. The checked-in Worker configuration defaults to a disabled schedule handler. [Local Cron testing](https://developers.cloudflare.com/workers/configuration/cron-triggers/#test-cron-triggers-locally)
+
 ## Maintain the installation
 
 - Open **Data connections** after signing in to add a J-Quants or EODHD key. The vault key encrypts these saved provider keys. Keep a secure backup of the vault key separate from D1. If that vault key is lost or replaced, re-enter the provider keys after configuring a new vault key.

@@ -98,8 +98,16 @@
 		<h1>{t.title}</h1>
 		<p>{t.description}</p>
 	</div>
-	<a class="button" href={resolve('/connections')}><Icon name="plug" size={16} /> {t.credentials}</a
-	>
+	<div class="market-actions">
+		<a class="button" href={resolve('/market-data/watchlist')}>
+			<Icon name="filter" size={16} />
+			{t.watchlist}
+		</a>
+		<a class="button" href={resolve('/connections')}>
+			<Icon name="plug" size={16} />
+			{t.credentials}
+		</a>
+	</div>
 </div>
 
 <div class="import-layout">
@@ -262,6 +270,11 @@
 </div>
 
 <style>
+	.market-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
 	.import-layout {
 		display: grid;
 		grid-template-columns: minmax(0, 400px) minmax(0, 1fr);

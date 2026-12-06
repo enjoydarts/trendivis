@@ -269,9 +269,15 @@ export async function collectDailyBatch(
 }
 
 export { createEodhdProvider, eodhdTicker } from './eodhd.ts';
+export {
+	createEodhdSplitReader,
+	type EodhdSplitEvent,
+	type EodhdSplitObservation
+} from './eodhd-splits.ts';
 export { createJQuantsProvider, jQuantsIssueCode } from './jquants.ts';
 export { isProviderSession, ProviderError } from './live-http.ts';
 export { exchangeCalendarCoverage, exchangeSessions } from './exchange-calendar.ts';
+export { marketConfig } from './calendar.ts';
 export { normalizeJapaneseSplitHistory } from './split-adjustment.ts';
 export {
 	fetchMarketHistory,

@@ -3,11 +3,12 @@ import type { ChartPoint } from '@trendivis/contracts';
 import { isProviderSession } from '@trendivis/providers';
 import { prepareMarketAnalysisInput } from '$lib/server/market-analysis-input.ts';
 import type { ImportedMarketHistory } from '$lib/server/market-import-store.ts';
+import { MarketSplitStore, marketSplitRange } from '$lib/server/market-split-store.ts';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async (event) => {
-	const { store } = requireMarketData(event);
+	const { env, store } = requireMarketData(event);
 	const { id } = event.params;
 	if (id.length > 80 || !/^(jquants|eodhd):/.test(id)) error(404, 'Instrument not found');
 
@@ -37,13 +38,30 @@ export const load: PageServerLoad = async (event) => {
 	if (!history || !first || !last) error(404, 'Instrument not found');
 
 	let preparation;
+	let splitHistory = null;
 	try {
+		const now = new Date().toISOString();
 		({ preparation } = await prepareMarketAnalysisInput(
 			store,
 			history.instrument,
 			last.session,
-			new Date().toISOString()
+			now
 		));
+		if (
+			history.instrument.provider === 'eodhd' &&
+			history.instrument.asset !== 'index' &&
+			marketSplitRange(first.session, last.session)
+		) {
+			const split = await new MarketSplitStore(env.DB).latest(id, first.session, last.session, now);
+			if (split) {
+				splitHistory = {
+					from: split.from,
+					to: split.to,
+					received: split.events.length,
+					observedAt: split.observedAt
+				};
+			}
+		}
 	} catch {
 		error(503, 'Market data storage is unavailable');
 	}
@@ -71,6 +89,7 @@ export const load: PageServerLoad = async (event) => {
 		lastSession: last.session,
 		lastObservedAt: history.lastObservedAt,
 		limited: history.limited,
-		preparation
+		preparation,
+		splitHistory
 	};
 };

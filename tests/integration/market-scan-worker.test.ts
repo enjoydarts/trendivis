@@ -1,0 +1,217 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { after, before, beforeEach, test } from 'node:test';
+import { Miniflare } from 'miniflare';
+import { MarketDailyScanStore } from '../../apps/web/src/lib/server/market-daily-scans.ts';
+import { MarketWatchlistStore } from '../../apps/web/src/lib/server/market-watchlist.ts';
+import worker from '../../apps/web/src/market-scan-worker.ts';
+
+type ScanEnv = Parameters<typeof worker.scheduled>[1];
+type ScanMessage = { jobId: string };
+
+const runtime = new Miniflare({
+	modules: true,
+	script: 'export default { fetch() { return new Response(null); } }',
+	d1Databases: ['DB']
+});
+let db: Awaited<ReturnType<typeof runtime.getD1Database>>;
+let store: MarketDailyScanStore;
+let watchlist: MarketWatchlistStore;
+
+before(async () => {
+	db = await runtime.getD1Database('DB');
+	for (const migration of [
+		'010_market_import.sql',
+		'012_market_watchlist.sql',
+		'014_market_daily_scans.sql'
+	]) {
+		const sql = await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8');
+		await db.batch(
+			sql
+				.split(';')
+				.filter((statement) => statement.trim())
+				.map((statement) => db.prepare(statement))
+		);
+	}
+	store = new MarketDailyScanStore(db);
+	watchlist = new MarketWatchlistStore(db);
+});
+
+beforeEach(async () => {
+	await db.batch([
+		db.prepare('DELETE FROM market_daily_scans'),
+		db.prepare('DELETE FROM market_watchlist')
+	]);
+	await watchlist.add('jquants', '7203');
+	await watchlist.add('eodhd', 'AAPL');
+});
+
+after(async () => runtime.dispose());
+
+function fixtureQueue(mode = 'fixture') {
+	const messages: ScanMessage[] = [];
+	const metrics = { backlogCount: 0, backlogBytes: 0 };
+	const response = { metadata: { metrics } };
+	const env: ScanEnv = {
+		DB: db,
+		MARKET_SCAN_MODE: mode,
+		DAILY_SCANS: {
+			metrics: async () => metrics,
+			send: async (body) => {
+				messages.push(body);
+				return response;
+			},
+			sendBatch: async (batch) => {
+				for (const { body } of batch) messages.push(body);
+				return response;
+			}
+		}
+	};
+	async function schedule(instant: string) {
+		await worker.scheduled(
+			{ scheduledTime: Date.parse(instant), cron: '0 16 * * *', noRetry() {} },
+			env
+		);
+	}
+	async function deliver(...bodies: ScanMessage[]) {
+		const acknowledgements: ScanMessage[] = [];
+		const retries: ScanMessage[] = [];
+		await worker.queue(
+			{
+				queue: 'trendivis-daily-scans-local',
+				metadata: { metrics },
+				messages: bodies.map((body) => ({
+					id: crypto.randomUUID(),
+					timestamp: new Date(),
+					attempts: 1,
+					body,
+					ack() {
+						acknowledgements.push(body);
+					},
+					retry() {
+						retries.push(body);
+					}
+				})),
+				ackAll() {
+					acknowledgements.push(...bodies);
+				},
+				retryAll() {
+					retries.push(...bodies);
+				}
+			},
+			env
+		);
+		return { acknowledgements, retries };
+	}
+	return { messages, schedule, deliver };
+}
+
+test('disabled mode handles both triggers without scheduling or acquiring scan work', async () => {
+	const queue = fixtureQueue('disabled');
+	await queue.schedule('2026-12-07T16:00:00Z');
+	assert.deepEqual(await store.listRecent(), []);
+	assert.deepEqual(queue.messages, []);
+
+	const job = await store.ensure({
+		mode: 'fixture',
+		provider: 'jquants',
+		exchange: 'JP',
+		sessionDate: '2026-12-07'
+	});
+	const message = { jobId: job.id };
+	assert.deepEqual(await queue.deliver(message), { acknowledgements: [message], retries: [] });
+	assert.equal((await store.get(job.id))?.status, 'queued');
+	assert.equal((await store.listSymbols(job.id))[0]?.pages, 0);
+	assert.deepEqual(queue.messages, []);
+});
+
+test('cron schedules closed JP sessions and respects Thanksgiving and the US early close', async () => {
+	const queue = fixtureQueue();
+	const usSessions = async () =>
+		(await store.listRecent({ mode: 'fixture' }))
+			.filter(({ exchange }) => exchange === 'US')
+			.map(({ sessionDate }) => sessionDate);
+	const jpSessions = async () =>
+		(await store.listRecent({ mode: 'fixture' }))
+			.filter(({ exchange }) => exchange === 'JP')
+			.map(({ sessionDate }) => sessionDate);
+
+	// Thanksgiving is closed in the US while JP has a regular 15:30 JST close.
+	await queue.schedule('2026-11-26T07:59:59Z');
+	assert.deepEqual(await jpSessions(), ['2026-11-25']);
+	assert.deepEqual(await usSessions(), ['2026-11-24']);
+	await queue.schedule('2026-11-26T16:00:00Z');
+	assert.deepEqual(await jpSessions(), ['2026-11-26', '2026-11-25']);
+	assert.deepEqual(await usSessions(), ['2026-11-25', '2026-11-24']);
+
+	// The 13:00 ET Friday close becomes eligible Saturday at 12:00 UTC.
+	await queue.schedule('2026-11-28T11:59:59Z');
+	assert.deepEqual(await usSessions(), ['2026-11-25', '2026-11-24']);
+	await queue.schedule('2026-11-28T12:00:00Z');
+	assert.deepEqual(await usSessions(), ['2026-11-27', '2026-11-25', '2026-11-24']);
+	assert.deepEqual(await jpSessions(), ['2026-11-27', '2026-11-26', '2026-11-25']);
+});
+
+test('fixture delivery advances two JP pages and duplicate job IDs leave completed jobs unchanged', async () => {
+	const queue = fixtureQueue();
+	const cron = '2026-12-08T16:00:00Z';
+	await queue.schedule(cron);
+	const jobs = await store.listRecent({ mode: 'fixture' });
+	assert.equal(jobs.length, 2);
+	const jp = jobs.find(({ exchange }) => exchange === 'JP');
+	const us = jobs.find(({ exchange }) => exchange === 'US');
+	assert.ok(jp && us);
+	const jpMessage = { jobId: jp.id };
+	const usMessage = { jobId: us.id };
+	assert.deepEqual(queue.messages.toSorted(byJobId), [jpMessage, usMessage].toSorted(byJobId));
+
+	const original = queue.messages.splice(0);
+	await queue.schedule(cron);
+	assert.deepEqual(queue.messages.toSorted(byJobId), original.toSorted(byJobId));
+	queue.messages.length = 0;
+
+	assert.deepEqual(await queue.deliver(jpMessage, usMessage), {
+		acknowledgements: [jpMessage, usMessage],
+		retries: []
+	});
+	assert.deepEqual(queue.messages, [jpMessage]);
+	assert.deepEqual(await store.listSymbols(jp.id), [
+		{
+			symbol: '72030',
+			cursor: 'fixture-page-2',
+			pages: 1,
+			attempts: 0,
+			status: 'pending',
+			errorCode: null
+		}
+	]);
+	assert.equal((await store.get(us.id))?.status, 'complete');
+
+	const followUp = queue.messages.splice(0);
+	assert.deepEqual(await queue.deliver(...followUp, jpMessage, usMessage), {
+		acknowledgements: [jpMessage, jpMessage, usMessage],
+		retries: []
+	});
+	assert.equal((await store.get(jp.id))?.status, 'complete');
+	assert.deepEqual(await store.listSymbols(jp.id), [
+		{ symbol: '72030', cursor: null, pages: 2, attempts: 0, status: 'complete', errorCode: null }
+	]);
+	assert.equal((await store.listSymbols(us.id))[0]?.pages, 1);
+	await queue.schedule(cron);
+	assert.deepEqual(queue.messages, []);
+	assert.equal((await store.listRecent()).length, 2);
+	assert.deepEqual(await store.listRecent({ mode: 'live' }), []);
+	const priceWrites = await db
+		.prepare(
+			`SELECT (SELECT COUNT(*) FROM market_instruments) +
+		        (SELECT COUNT(*) FROM market_import_jobs) +
+		        (SELECT COUNT(*) FROM market_bar_revisions) +
+		        (SELECT COUNT(*) FROM market_bar_observations) AS count`
+		)
+		.first<number>('count');
+	assert.equal(priceWrites, 0);
+});
+
+function byJobId(left: ScanMessage, right: ScanMessage) {
+	return left.jobId.localeCompare(right.jobId);
+}
