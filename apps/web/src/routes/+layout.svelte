@@ -1,0 +1,130 @@
+<script lang="ts">
+	import { page } from '$app/state';
+	import { asset, resolve } from '$app/paths';
+	import { afterNavigate } from '$app/navigation';
+	import Icon from '$lib/components/Icon.svelte';
+	import { messages } from '$lib/ui';
+	import '$lib/tokens.css';
+	import '$lib/workspace.css';
+	import type { LayoutProps } from './$types';
+
+	let { data, children }: LayoutProps = $props();
+	let menu: HTMLDialogElement;
+	let t = $derived(messages[data.locale]);
+	let returnTo = $derived(page.url.pathname + page.url.search);
+	let route: 'overview' | 'signals' = $derived(
+		page.url.pathname.startsWith('/signals') ? 'signals' : 'overview'
+	);
+	let nextTheme: 'light' | 'dark' = $derived(data.theme === 'dark' ? 'light' : 'dark');
+
+	afterNavigate(() => menu?.close());
+	$effect(() => {
+		document.documentElement.lang = data.locale;
+		document.documentElement.dataset.theme = data.theme;
+	});
+</script>
+
+<svelte:head>
+	<meta name="description" content="Trendivis technical signal research workspace" />
+	<link rel="icon" href={asset('/favicon.svg')} type="image/svg+xml" />
+</svelte:head>
+
+{#snippet navigation()}
+	<nav class="main-nav" aria-label={t.navigation}>
+		<a href={resolve('/')} aria-current={route === 'overview' ? 'page' : undefined}
+			><Icon name="grid" /> {t.overview}</a
+		>
+		<a href={resolve('/signals')} aria-current={route === 'signals' ? 'page' : undefined}
+			><Icon name="pulse" /> {t.signals}</a
+		>
+	</nav>
+{/snippet}
+
+{#snippet preferences()}
+	<div class="preferences">
+		<div class="preference">
+			<span>{t.language}</span>
+			<form action={resolve('/preferences')} method="POST" class="segment languages">
+				<input type="hidden" name="returnTo" value={returnTo} />
+				<button name="locale" value="en" aria-label="English" aria-pressed={data.locale === 'en'}
+					>EN</button
+				>
+				<button name="locale" value="ja" aria-label="日本語" aria-pressed={data.locale === 'ja'}
+					>JA</button
+				>
+			</form>
+		</div>
+		<div class="preference">
+			<span>{t.theme}</span>
+			<form action={resolve('/preferences')} method="POST">
+				<input type="hidden" name="returnTo" value={returnTo} />
+				<button
+					class="icon-button"
+					name="theme"
+					value={nextTheme}
+					aria-label={t[nextTheme]}
+					title={t[nextTheme]}
+				>
+					<Icon name={nextTheme === 'light' ? 'sun' : 'moon'} size={17} />
+				</button>
+			</form>
+		</div>
+	</div>
+{/snippet}
+
+<a class="skip-link" href="#main">{t.skip}</a>
+
+<div class="shell">
+	<aside class="sidebar">
+		<a class="brand" href={resolve('/')}
+			><img
+				src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
+				alt="Trendivis"
+			/></a
+		>
+		<div class="nav-body">{@render navigation()}</div>
+		{@render preferences()}
+	</aside>
+
+	<div class="workspace">
+		<header class="topbar">
+			<div class="top-context">
+				<button
+					class="icon-button menu-trigger"
+					aria-label={t.openMenu}
+					onclick={() => menu.showModal()}><Icon name="menu" /></button
+				>
+				<a class="mobile-brand" href={resolve('/')}
+					><img
+						src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
+						alt="Trendivis"
+					/></a
+				>
+				<span class="desktop-context">{t.workspace}</span>
+				<span class="context-slash" aria-hidden="true">/</span>
+				<span class="desktop-context current-context">{t[route]}</span>
+			</div>
+			<span class="fixture-label"><Icon name="lab" size={15} /> <span>{t.synthetic}</span></span>
+		</header>
+
+		<main id="main" class="main-content" tabindex="-1">
+			{@render children()}
+		</main>
+	</div>
+</div>
+
+<dialog class="drawer" bind:this={menu} aria-label={t.navigation}>
+	<div class="drawer-header">
+		<a class="brand" href={resolve('/')}
+			><img
+				src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
+				alt="Trendivis"
+			/></a
+		>
+		<form method="dialog">
+			<button class="icon-button" aria-label={t.closeMenu}><Icon name="close" /></button>
+		</form>
+	</div>
+	<div class="nav-body">{@render navigation()}</div>
+	{@render preferences()}
+</dialog>

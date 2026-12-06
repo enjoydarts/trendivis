@@ -1,0 +1,28 @@
+{
+	"name": "@trendivis/web",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"db:migrate": "wrangler d1 migrations apply DB --local",
+		"dev": "vite dev --host 127.0.0.1",
+		"build": "vite build",
+		"check": "wrangler types --include-main-module=false && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+		"preview": "wrangler dev --local --ip 127.0.0.1"
+	},
+	"dependencies": {
+		"@trendivis/contracts": "workspace:*",
+		"@trendivis/core": "workspace:*",
+		"@trendivis/providers": "workspace:*"
+	},
+	"devDependencies": {
+		"@sveltejs/adapter-cloudflare": "7.2.10",
+		"@sveltejs/kit": "2.70.4",
+		"@sveltejs/vite-plugin-svelte": "6.2.4",
+		"svelte": "5.60.2",
+		"svelte-check": "4.7.9",
+		"typescript": "5.9.3",
+		"vite": "7.3.8",
+		"wrangler": "4.164.0"
+	}
+}

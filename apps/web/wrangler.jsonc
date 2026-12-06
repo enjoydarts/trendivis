@@ -1,0 +1,21 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "trendivis-local",
+	"main": ".svelte-kit/cloudflare/_worker.js",
+	"compatibility_date": "2026-11-01",
+	"send_metrics": false,
+	"workers_dev": false,
+	"preview_urls": false,
+	"assets": { "binding": "ASSETS", "directory": ".svelte-kit/cloudflare" },
+	"vars": { "FIXTURE_MODE": "enabled" },
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "trendivis-fixtures",
+			"database_id": "00000000-0000-4000-8000-000000000001",
+			"migrations_dir": "../../migrations",
+			"remote": false
+		}
+	],
+	"r2_buckets": [{ "binding": "HISTORY", "bucket_name": "trendivis-fixtures", "remote": false }]
+}

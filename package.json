@@ -1,0 +1,41 @@
+{
+	"name": "trendivis",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"packageManager": "pnpm@10.34.9",
+	"engines": {
+		"node": ">=24.0.0"
+	},
+	"scripts": {
+		"db:migrate": "pnpm --filter @trendivis/web db:migrate",
+		"dev": "pnpm --filter @trendivis/web dev",
+		"build": "pnpm --filter @trendivis/web build",
+		"check": "pnpm --filter @trendivis/web check && tsc --project tsconfig.json",
+		"lint": "eslint . --max-warnings 0 && prettier --check .",
+		"format": "prettier --write .",
+		"test": "pnpm test:unit && pnpm test:integration",
+		"test:unit": "node --test 'packages/**/*.test.ts'",
+		"test:integration": "node --test --test-timeout=30000 'tests/integration/*.test.ts'",
+		"test:e2e": "playwright test"
+	},
+	"devDependencies": {
+		"@eslint/js": "9.39.5",
+		"@playwright/test": "1.65.2",
+		"@types/node": "24.19.2",
+		"axe-core": "4.11.1",
+		"eslint": "9.39.5",
+		"eslint-plugin-svelte": "3.13.0",
+		"miniflare": "4.20260730.0",
+		"prettier": "3.10.2",
+		"prettier-plugin-svelte": "3.5.2",
+		"svelte": "5.60.2",
+		"typescript": "5.9.3",
+		"typescript-eslint": "8.57.0"
+	},
+	"dependencies": {
+		"@trendivis/contracts": "workspace:*",
+		"@trendivis/core": "workspace:*",
+		"@trendivis/providers": "workspace:*"
+	}
+}

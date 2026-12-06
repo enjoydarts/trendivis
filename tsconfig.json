@@ -1,0 +1,10 @@
+{
+	"extends": "./tsconfig.base.json",
+	"compilerOptions": { "types": ["node"] },
+	"include": [
+		"packages/**/*.ts",
+		"tests/**/*.ts",
+		"playwright.config.ts",
+		"apps/web/worker-configuration.d.ts"
+	]
+}
