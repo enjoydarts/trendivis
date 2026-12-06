@@ -49,7 +49,13 @@ Apply the D1 migrations before first use. Trendivis encrypts provider API keys w
 
 After signing in, open **Market data**, select a provider with a saved key, and enter one symbol and up to 31 calendar days covered by your plan. Use a Japanese trading day as the starting date for J-Quants. The result shows how many bars were received, saved, and already known, and how many provider requests were made. Open the symbol to view its daily candles and volume.
 
-Imports run only when the owner submits the form. Prices are saved in the private R2 history bucket. D1 records the provider, requested dates, observation time, and revisions. The analysis and signals workspace continues to use synthetic data. See the [provider guide](packages/providers/README.md) for the request limits and data semantics.
+For EODHD, enter a US-listed stock or ETF such as `AAPL.US`, or an index such as `SOX.INDX` or `GSPC.INDX`. Index levels are displayed in points. The import form shows remaining call allowances for the selected provider in UTC.
+
+Imports run only when the owner submits the form. Prices are saved in the private R2 history bucket. D1 records the provider, requested dates, observation time, and revisions. The symbol detail checks whether the stored history can be used as an offline analysis input or benchmark. The analysis and signals workspace continues to use synthetic data. See the [provider guide](packages/providers/README.md) for the request limits and data semantics.
+
+## Self-hosting and contributions
+
+See the [self-hosting guide](docs/self-hosting.md), [contribution guide](CONTRIBUTING.md), and [security policy](SECURITY.md).
 
 ## Development checks
 

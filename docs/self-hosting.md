@@ -1,0 +1,54 @@
+# Self-hosting Trendivis
+
+Trendivis runs as a single-owner SvelteKit application on Cloudflare Workers. The workbench uses synthetic analysis data. With passkey sign-in and a saved provider key, the owner can import daily bars into private storage. Review your provider's terms before using or sharing imported data. [Provider guide](../packages/providers/README.md)
+
+## Local installation with passkeys
+
+Use Node.js 24 or later, pnpm 10.34.9, and a browser with a WebAuthn authenticator. Generate a fresh setup key with `openssl rand -hex 32`. If you plan to use **Data connections**, also generate a vault key with `openssl rand -base64 32`. Save the values in `apps/web/.dev.vars`, which Git ignores.
+
+```dotenv
+AUTH_ORIGIN=http://localhost:5173
+AUTH_SETUP_KEY=<your generated setup key>
+MARKET_DATA_VAULT_KEY=<your generated vault key>
+```
+
+```sh
+pnpm install --frozen-lockfile
+pnpm db:migrate
+pnpm dev --port 5173 --strictPort
+```
+
+Open [http://localhost:5173](http://localhost:5173). The host and port must match `AUTH_ORIGIN` exactly. Enter the setup key on the first visit and register a passkey. In **Passkeys**, add a second credential on a separate authenticator before relying on the installation. After setup, you can remove `AUTH_SETUP_KEY` from `.dev.vars` and restart the server.
+
+## Private hosted Worker
+
+Choose an HTTPS hostname you control in Cloudflare. In your Cloudflare account, create a D1 database and a private R2 bucket for this installation. Keep the bucket's public access disabled. Use separate resources, secrets, and passkeys for other installations.
+
+Copy [the local Wrangler configuration](../apps/web/wrangler.jsonc) to `apps/web/wrangler.self-hosting.jsonc` and adjust the copy for your Cloudflare resources. Leave the checked-in configuration available for local fixtures.
+
+- Set `name` to the Worker name for this installation. Keep `workers_dev` and `preview_urls` disabled when using a custom domain. Add a custom domain route such as `"routes": [{ "pattern": "trendivis.example.com", "custom_domain": true }]`.
+- Keep the `ASSETS` binding, Worker entry path, compatibility date, and SvelteKit asset directory from the local configuration.
+- Set `vars.AUTH_ORIGIN` to the exact HTTPS origin, such as `https://trendivis.example.com`. Omit the trailing slash and any path. Keep `vars.FIXTURE_MODE` set to `enabled`, which makes the synthetic workbench available behind sign-in.
+- Under `d1_databases`, keep binding `DB` and `migrations_dir` set to `../../migrations`. Replace `database_name` and `database_id` with the values from your account.
+- Under `r2_buckets`, keep binding `HISTORY` and set `bucket_name` to the private bucket. Remove the local-only `remote: false` entries from the D1 and R2 bindings in this copy.
+
+[Wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/)
+
+Generate a fresh `AUTH_SETUP_KEY` for the hosted installation. If you want to import from providers, generate a distinct `MARKET_DATA_VAULT_KEY`. Put the values in the ignored file `apps/web/.env.self-hosting` for the initial deployment. Use the `AUTH_SETUP_KEY` and `MARKET_DATA_VAULT_KEY` names shown above, and leave `AUTH_ORIGIN` in Wrangler's `vars`.
+
+After signing in to Wrangler with the account that owns these resources, run the following from the repository root. The migration and deployment commands target the Cloudflare resources in `wrangler.self-hosting.jsonc`.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+pnpm --filter @trendivis/web exec wrangler d1 migrations apply DB --remote --config wrangler.self-hosting.jsonc
+pnpm --filter @trendivis/web exec wrangler deploy --config wrangler.self-hosting.jsonc --secrets-file .env.self-hosting
+```
+
+Visit the exact configured origin, enter the setup key, and register the owner and a backup passkey. Remove `AUTH_SETUP_KEY` from the Worker secrets once setup is complete. A later code deployment preserves existing Worker secrets, so use the Cloudflare dashboard or Wrangler secret deletion to remove the bootstrap key. After storing the vault key securely, remove the temporary secrets file. [Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/) · [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/)
+
+## Maintain the installation
+
+- Open **Data connections** after signing in to add a J-Quants or EODHD key. The vault key encrypts these saved provider keys. Keep a secure backup of the vault key separate from D1. If that vault key is lost or replaced, re-enter the provider keys after configuring a new vault key.
+- Keep the same D1 database and R2 bucket when updating the Worker. D1 contains passkeys and import metadata. R2 contains the underlying history. Back up both and keep the vault key separately before running a remote migration. Apply any new D1 migrations and deploy against the same configuration copy.
+- Passkeys are bound to the installation's hostname. Keep the hostname stable and verify that the backup credential works before removing a credential you still depend on.
