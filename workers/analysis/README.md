@@ -112,6 +112,20 @@ A requested date must have at least 300 scheduled fixture sessions, including th
 
 Open the [local analysis workspace](http://127.0.0.1:5173/analysis) to inspect rankings, run history, and saved screens. To process a run queued from the workspace, pass its market and session to the fixture command. The CLI claims the local run, supplies normalized bars and an aligned synthetic benchmark to Python in a network-disabled container, and submits feature snapshots and monthly Parquet partitions. The application computes market rankings, publishes complete runs, and makes the published snapshots available to the screener. D1 and R2 use local emulator bindings. The request gate checks loopback access and the enabled fixture mode. Research uses a local mock, and outcomes and backtests use the synthetic dataset.
 
+## Run private analysis on saved Japanese prices
+
+Build the local probe image with `pnpm analysis:build`. Configure a separate `ANALYSIS_WORKER_KEY` for the web Worker and the trusted runner. Use a randomly generated URL-safe secret of at least 32 characters. For local development, save the web Worker's value in its ignored `.dev.vars` and restart the server. Load the matching value into the runner's `ANALYSIS_WORKER_KEY` environment variable from your secret manager. The runner sends this value only to the configured installation's private worker API and excludes it from the Docker process environment.
+
+Sign in with a passkey and open **Market data**. Choose a Japanese stock or ETF whose selected session has 301 confirmed daily bars and verified split adjustments, then open its private analysis and queue the run. Copy the run ID and use it on the machine with the probe image.
+
+```sh
+pnpm analysis:private --run <run-id>
+```
+
+The default target is `http://localhost:5173`. Add `--url https://your-installation.example` for a deployment whose configured installation origin matches. The runner claims the single run, reads its frozen inputs, maintains the lease, computes in an offline Docker container, and returns the result to the same installation. Refresh the owner page to see completion and the signal summary. A verified JP/JPY benchmark is required for relative-strength scores. The owner API accepts an explicit benchmark if one is already available in private storage.
+
+The runner uses no market-data provider requests. Completed private runs, normalized partitions, and feature history belong to the passkey-protected installation. The synthetic workspace retains its own publication history.
+
 ## Synthetic batch benchmark
 
 From `workers/analysis`, build the ARM64 probe image using the command under **Reproduce**. Use the following commands to rerun the measurements with networking disabled and an existing local image.

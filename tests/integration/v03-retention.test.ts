@@ -27,7 +27,8 @@ before(async () => {
 		'002_analysis_batch.sql',
 		'003_analysis_research.sql',
 		'005_analysis_outcomes.sql',
-		'006_analysis_retention.sql'
+		'006_analysis_retention.sql',
+		'020_analysis_source.sql'
 	]) {
 		const migration = await readFile(new URL(`../../migrations/${file}`, import.meta.url), 'utf8');
 		await db.batch(
@@ -239,4 +240,34 @@ test('purges all pages of run-owned objects for a partial run', async () => {
 	assert.equal((await bucket.list({ prefix, limit: 100 })).truncated, true);
 	await store.purge(target.runKey, `PURGE ${target.runKey}`);
 	assert.equal((await bucket.list({ prefix })).objects.length, 0);
+});
+
+test('fixture purge preserves private snapshots and falls back only to fixture publications', async () => {
+	const fallback = await complete('2026-12-07');
+	const target = await complete('2026-12-09');
+	const scoped = new AnalysisBatchStore<{ candidates: string[] }>(db, bucket, {
+		source: 'private'
+	});
+	const live = await scoped.enqueue({
+		market: 'JP',
+		sessionDate: '2026-12-08',
+		inputManifestHash: inputHash,
+		featureVersion: 'feature-v1',
+		strategyVersion: 'strategy-v1',
+		eligibleInstrumentIds: ['010A'],
+		manifestKey: rawKey
+	});
+	const lease = await scoped.claim(live.runKey);
+	assert.ok(lease);
+	await scoped.finish(live.runKey, lease.leaseToken, {
+		completedInstrumentIds: ['010A'],
+		candidateCount: 1,
+		result: { candidates: ['010A'] }
+	});
+	assert.equal(await store.preview(live.runKey), null);
+	await assert.rejects(store.purge(live.runKey, `PURGE ${live.runKey}`), { code: 'run_not_found' });
+	await store.purge(target.runKey, `PURGE ${target.runKey}`);
+	assert.equal((await batch.getPublished('JP'))?.run.runKey, fallback.runKey);
+	assert.equal((await scoped.getPublished('JP'))?.run.runKey, live.runKey);
+	assert.deepEqual((await scoped.getResult(live.runKey))?.result, { candidates: ['010A'] });
 });

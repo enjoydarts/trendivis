@@ -1,12 +1,17 @@
 export interface AuthBindings {
 	AUTH_ORIGIN?: string;
 	AUTH_SETUP_KEY?: string;
+	ANALYSIS_WORKER_KEY?: string;
 	MARKET_DATA_VAULT_KEY?: string;
 }
 
-const setupKeyPattern = /^[a-zA-Z0-9_-]{32,128}$/;
-const publicAuthPosts = new Set([
-	'/preferences',
+const secretKeyPattern = /^[a-zA-Z0-9_-]{32,128}$/;
+const privateAnalysisWorkerRoute =
+	/^\/api\/v1\/private-analysis\/worker\/[0-9a-f]{64}\/(claim|input|heartbeat|finish|fail)$/;
+const privateAnalysisOwnerRoute = /^\/api\/v1\/private-analysis\/runs(?:\/[0-9a-f]{64})?$/;
+const privateAnalysisPageRoute = /^\/market-data\/([^/]+)\/analysis$/;
+const privateAnalysisPageInstrument = /^(?:jquants|eodhd):[a-zA-Z0-9.:_-]{1,70}$/;
+const passkeyEntryPosts = new Set([
 	'/api/v1/auth/setup-options',
 	'/api/v1/auth/setup-verify',
 	'/api/v1/auth/login-options',
@@ -27,9 +32,53 @@ export function configuredAuthOrigin(value: string): URL | null {
 
 export function isPublicAuthRequest(method: string, pathname: string) {
 	return (
-		((method === 'GET' || method === 'HEAD') && pathname === '/login') ||
-		(method === 'POST' && publicAuthPosts.has(pathname))
+		isPasskeyEntryRequest(method, pathname) || (method === 'POST' && pathname === '/preferences')
 	);
+}
+
+export function isPasskeyEntryRequest(method: string, pathname: string) {
+	return (
+		((method === 'GET' || method === 'HEAD') && pathname === '/login') ||
+		(method === 'POST' && passkeyEntryPosts.has(pathname))
+	);
+}
+
+export function isPrivateAnalysisOwnerPath(pathname: string) {
+	return privateAnalysisOwnerRoute.test(pathname) || isPrivateAnalysisPagePath(pathname);
+}
+
+function isPrivateAnalysisPagePath(pathname: string) {
+	const match = privateAnalysisPageRoute.exec(pathname);
+	if (!match) return false;
+	try {
+		return privateAnalysisPageInstrument.test(decodeURIComponent(match[1]));
+	} catch {
+		return false;
+	}
+}
+
+type PrivateAnalysisPageTarget = `/market-data/${string}/analysis${'' | `?${string}`}`;
+
+export function privateAnalysisPageTarget(value: string | null): PrivateAnalysisPageTarget | null {
+	if (!value?.startsWith('/') || value.startsWith('//') || value.includes('\\')) return null;
+	const base = 'https://trendivis.invalid';
+	try {
+		const target = new URL(value, base);
+		if (target.origin === base && isPrivateAnalysisPagePath(target.pathname)) {
+			return `${target.pathname}${target.search}` as PrivateAnalysisPageTarget;
+		}
+	} catch {
+		return null;
+	}
+	return null;
+}
+
+export function isPrivateAnalysisWorkerPath(pathname: string) {
+	return pathname.startsWith('/api/v1/private-analysis/worker/');
+}
+
+export function isPrivateAnalysisWorkerRequest(method: string, pathname: string) {
+	return method === 'POST' && privateAnalysisWorkerRoute.test(pathname);
 }
 
 export function authCookies(origin: URL) {
@@ -41,12 +90,12 @@ export function authCookies(origin: URL) {
 	};
 }
 
-export function hasSetupKey(configuredKey: unknown): configuredKey is string {
-	return typeof configuredKey === 'string' && setupKeyPattern.test(configuredKey);
+function isSecretKey(value: unknown): value is string {
+	return typeof value === 'string' && secretKeyPattern.test(value);
 }
 
-export async function matchesSetupKey(configuredKey: unknown, suppliedKey: unknown) {
-	if (!hasSetupKey(configuredKey) || !hasSetupKey(suppliedKey)) return false;
+async function matchesSecretKey(configuredKey: unknown, suppliedKey: unknown) {
+	if (!isSecretKey(configuredKey) || !isSecretKey(suppliedKey)) return false;
 	const encoder = new TextEncoder();
 	const [configured, supplied] = await Promise.all(
 		[configuredKey, suppliedKey].map(
@@ -58,4 +107,12 @@ export async function matchesSetupKey(configuredKey: unknown, suppliedKey: unkno
 		difference |= configured[index] ^ supplied[index];
 	}
 	return difference === 0;
+}
+
+export const hasSetupKey = isSecretKey;
+export const matchesSetupKey = matchesSecretKey;
+
+export function matchesAnalysisWorkerKey(configuredKey: unknown, authorization: string | null) {
+	const suppliedKey = /^Bearer ([a-zA-Z0-9_-]{32,128})$/i.exec(authorization ?? '')?.[1];
+	return matchesSecretKey(configuredKey, suppliedKey);
 }

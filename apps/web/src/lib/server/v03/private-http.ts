@@ -1,0 +1,155 @@
+import { json, type RequestEvent } from '@sveltejs/kit';
+import { apiError } from '../api.ts';
+import type { PasskeySession } from '../passkeys.ts';
+import type { AnalysisBucket } from './artifacts.ts';
+import { PrivateAnalysisInputError } from './private-input.ts';
+import { PrivateAnalysisWorkspace } from './private-workspace.ts';
+import { AnalysisRequestError, dateField, readBody, textField } from './workspace.ts';
+
+const maximumFinishSize = 12_000_000;
+
+type PrivateAnalysisEvent = Pick<RequestEvent, 'request' | 'params' | 'url'> & {
+	locals: {
+		authOrigin: URL | null;
+		passkeySession: PasskeySession | null;
+		privateAnalysisWorker: boolean;
+	};
+	platform?: { env: { DB?: D1Database; HISTORY?: AnalysisBucket } };
+};
+
+function workspace({ platform }: PrivateAnalysisEvent) {
+	const env = platform?.env;
+	if (!env?.DB || !env.HISTORY) {
+		throw new AnalysisRequestError(
+			503,
+			'private_analysis_storage_unavailable',
+			'Analysis storage is unavailable'
+		);
+	}
+	return new PrivateAnalysisWorkspace(env.DB, env.HISTORY);
+}
+
+async function respond(run: () => Promise<Response>) {
+	try {
+		return await run();
+	} catch (error) {
+		if (error instanceof PrivateAnalysisInputError && error.preparation) {
+			return json(
+				{
+					error: { code: error.code, message: error.message, requestId: crypto.randomUUID() },
+					preparation: error.preparation
+				},
+				{ status: error.status }
+			);
+		}
+		if (error instanceof AnalysisRequestError || error instanceof PrivateAnalysisInputError)
+			return apiError(error.status, error.code, error.message);
+		console.error('Private analysis request failed');
+		return apiError(503, 'private_analysis_storage_unavailable', 'Analysis storage is unavailable');
+	}
+}
+
+function assertOwner(event: PrivateAnalysisEvent) {
+	const origin = event.locals.authOrigin?.origin;
+	if (!origin || !event.locals.passkeySession) {
+		throw new AnalysisRequestError(401, 'authentication_required', 'Passkey sign-in required');
+	}
+	if (
+		event.url.origin !== origin ||
+		(event.request.method === 'POST' && event.request.headers.get('origin') !== origin)
+	) {
+		throw new AnalysisRequestError(403, 'invalid_origin', 'Request origin does not match');
+	}
+}
+
+function runKeyOf(value: string | undefined) {
+	if (!value || !/^[a-f0-9]{64}$/.test(value)) {
+		throw new AnalysisRequestError(404, 'private_analysis_run_not_found', 'Analysis run not found');
+	}
+	return value;
+}
+
+export function privateAnalysisRuns(event: PrivateAnalysisEvent) {
+	return respond(async () => {
+		assertOwner(event);
+		const service = workspace(event);
+		if (event.request.method !== 'POST') return json(await service.batch.listRuns());
+		const body = await readBody(event.request);
+		const instrumentId = textField(body.instrumentId, 'instrument ID', 80);
+		const session = dateField(body.session);
+		const benchmarkId =
+			body.benchmarkId === undefined ? undefined : textField(body.benchmarkId, 'benchmark ID', 80);
+		return json(
+			await service.enqueue(instrumentId, session, new Date().toISOString(), benchmarkId),
+			{
+				status: 202
+			}
+		);
+	});
+}
+
+export function privateAnalysisRun(event: PrivateAnalysisEvent) {
+	return respond(async () => {
+		assertOwner(event);
+		const runKey = runKeyOf(event.params.run);
+		const { batch } = workspace(event);
+		const run = await batch.getRun(runKey);
+		if (!run) return apiError(404, 'private_analysis_run_not_found', 'Analysis run not found');
+		if (event.request.method === 'POST') {
+			const retry = await batch.retry(runKey);
+			return retry
+				? json(retry, { status: 202 })
+				: apiError(409, 'not_retryable', 'Analysis run cannot be retried');
+		}
+		const publication = run.status === 'complete' ? await batch.getResult(runKey) : null;
+		return json({ run, result: publication?.result ?? null });
+	});
+}
+
+function invalidLease(): never {
+	throw new AnalysisRequestError(409, 'invalid_lease', 'Analysis lease is no longer active');
+}
+
+export function privateAnalysisWorker(event: PrivateAnalysisEvent) {
+	return respond(async () => {
+		if (!event.locals.privateAnalysisWorker) {
+			return apiError(
+				401,
+				'analysis_worker_authentication_required',
+				'Analysis worker authentication required'
+			);
+		}
+		const runKey = runKeyOf(event.params.run);
+		const { action } = event.params;
+		const service = workspace(event);
+		const body = await readBody(event.request, action === 'finish' ? maximumFinishSize : undefined);
+		if (action === 'claim') {
+			if (Object.keys(body).length > 0)
+				return apiError(400, 'invalid_request', 'Expected an empty JSON object');
+			const lease = await service.batch.claim(runKey);
+			return lease
+				? json(lease)
+				: apiError(409, 'not_claimable', 'Analysis run is not ready to claim');
+		}
+		const { leaseToken } = body;
+		if (typeof leaseToken !== 'string' || !leaseToken || leaseToken.length > 128) invalidLease();
+		switch (action) {
+			case 'input':
+				return json(await service.inputForLease(runKey, leaseToken));
+			case 'heartbeat': {
+				const leaseExpiresAt = await service.batch.heartbeat(runKey, leaseToken);
+				if (!leaseExpiresAt) invalidLease();
+				return json({ leaseExpiresAt });
+			}
+			case 'finish':
+				return json(await service.complete(runKey, leaseToken, body));
+			case 'fail': {
+				const failed = await service.batch.fail(runKey, leaseToken, 'worker_failed');
+				if (!failed) invalidLease();
+				return json(failed);
+			}
+			default:
+				return apiError(404, 'private_analysis_route_not_found', 'Analysis route not found');
+		}
+	});
+}

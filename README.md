@@ -55,6 +55,8 @@ Open **Watchlist** from **Market data** to add symbols in bulk and pause or remo
 
 Manual imports run when the owner submits the form. The separate scheduled Worker can import the US watchlist or collect Japan's dated market pages after the operator enables the provider. **Market data** lists manually imported symbols and symbols with prices in the latest successfully completed Japanese market scan. Search by code or name to open a chart. Each symbol's chart and offline analysis input combine its manually imported bars and completed scheduled history. Prices stay in a private R2 bucket, and D1 records observations and revisions. The analysis and signals workspace uses synthetic data. See the [provider guide](packages/providers/README.md) for request limits and data semantics.
 
+For a Japanese stock or ETF with enough confirmed history, the symbol detail can also queue a private run. A trusted local analysis process computes the result with the offline Python engine. See the [runner setup](workers/analysis/README.md#run-private-analysis-on-saved-japanese-prices) and [private analysis API](docs/private-analysis-api.md).
+
 ## Self-hosting and contributions
 
 See the [self-hosting guide](docs/self-hosting.md), [contribution guide](CONTRIBUTING.md), and [security policy](SECURITY.md).

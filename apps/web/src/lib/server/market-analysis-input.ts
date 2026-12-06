@@ -36,6 +36,11 @@ export interface MarketAnalysisInput {
 	benchmark_bars?: NormalizedBar[];
 }
 
+type PreparedMarketAnalysisInput = { preparation: MarketAnalysisPreparation } & (
+	| { input: MarketAnalysisInput; instrument: Instrument }
+	| { input?: undefined; instrument?: undefined }
+);
+
 function observationOpens(instrument: Instrument, session: Session): string {
 	// Publish buffers start at the actual exchange close, including shortened sessions.
 	// EODHD notes that some index feeds update as late as the next morning.
@@ -48,7 +53,7 @@ export async function prepareMarketAnalysisInput(
 	instrument: Instrument,
 	session: string,
 	asOf: string
-): Promise<{ preparation: MarketAnalysisPreparation; input?: MarketAnalysisInput }> {
+): Promise<PreparedMarketAnalysisInput> {
 	function preparation(state: PreparationState, confirmedSessions = 0) {
 		return { state, session, requiredSessions, confirmedSessions };
 	}
@@ -81,6 +86,7 @@ export async function prepareMarketAnalysisInput(
 	if (currentInstrument.asset === 'index') {
 		return {
 			preparation: preparation('benchmark_ready', requiredSessions),
+			instrument: currentInstrument,
 			input: {
 				as_of: observedAt,
 				calendar: wireCalendar,
@@ -93,6 +99,7 @@ export async function prepareMarketAnalysisInput(
 	if (!bars) return { preparation: preparation('adjustment_unverified', requiredSessions) };
 	return {
 		preparation: preparation('bars_ready', requiredSessions),
+		instrument: currentInstrument,
 		input: {
 			as_of: observedAt,
 			calendar: wireCalendar,

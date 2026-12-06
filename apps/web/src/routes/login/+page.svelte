@@ -52,7 +52,7 @@
 			} else {
 				await signInWithPasskey();
 			}
-			await goto(resolve('/'), { invalidateAll: true, replaceState: true });
+			await goto(resolve(data.returnTo ?? '/'), { invalidateAll: true, replaceState: true });
 		} catch (error) {
 			errorMessage = passkeyErrorMessage(error, data.locale);
 			await invalidateAll();

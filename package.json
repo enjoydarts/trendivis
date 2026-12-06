@@ -21,6 +21,7 @@
 		"test:e2e:auth": "pnpm build && playwright test --config playwright.auth.config.ts",
 		"analysis:build": "docker buildx build --target probe --load --tag trendivis-analysis-local workers/analysis",
 		"analysis:fixture": "node scripts/analysis-fixture.mjs",
+		"analysis:private": "node scripts/analysis-private.mjs",
 		"market:check": "node scripts/market-check.ts"
 	},
 	"devDependencies": {

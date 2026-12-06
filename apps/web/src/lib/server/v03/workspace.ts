@@ -1,4 +1,10 @@
-import type { FeatureSnapshot, Instrument, Market, SignalEvent } from '@trendivis/contracts';
+import type {
+	FeatureSnapshot,
+	Instrument,
+	Market,
+	PriceBasis,
+	SignalEvent
+} from '@trendivis/contracts';
 import {
 	analyzeV03Market,
 	previewV03Notifications,
@@ -7,6 +13,7 @@ import {
 	type V03NotificationPreview,
 	type V03RankedCandidate
 } from '@trendivis/core';
+import type { MarketAnalysisInput } from '../market-analysis-input.ts';
 import {
 	ANALYSIS_PREFIX,
 	readArtifact,
@@ -226,7 +233,8 @@ function isSnapshot(
 	value: unknown,
 	instrument: Instrument,
 	asOf: string,
-	sessions: Set<string>
+	sessions: ReadonlySet<string>,
+	basis: PriceBasis = 'raw'
 ): value is FeatureSnapshot {
 	if (!value || typeof value !== 'object') return false;
 	const snapshot = value as Partial<FeatureSnapshot>;
@@ -239,7 +247,7 @@ function isSnapshot(
 		Number.isFinite(Date.parse(snapshot.available_at)) &&
 		Date.parse(snapshot.available_at) <= Date.parse(asOf) &&
 		snapshot.feature_version === OFFLINE_FEATURE_VERSION &&
-		snapshot.price_basis === 'raw' &&
+		snapshot.price_basis === basis &&
 		typeof snapshot.input_revision === 'string' &&
 		/^sha256:[0-9a-f]{64}$/.test(snapshot.input_revision) &&
 		validFeatureMaps(snapshot) &&
@@ -297,11 +305,67 @@ export function acceptFeatures(
 	return { histories: history, failures: rejected };
 }
 
-async function persistPartitions(
+export function acceptPrivateFeatures(
+	instrument: Instrument,
+	wire: MarketAnalysisInput,
+	value: unknown,
+	failures: unknown
+): { histories: FeatureHistory; failures: Record<string, string> } {
+	const submitted = record(value);
+	const reported = record(failures ?? {});
+	const id = instrument.id;
+	if ([...Object.keys(submitted), ...Object.keys(reported)].some((key) => key !== id)) {
+		throw new AnalysisRequestError(
+			422,
+			'unexpected_instrument',
+			'Worker returned an unexpected instrument'
+		);
+	}
+	if (!Object.hasOwn(submitted, id) && reported[id] === 'feature_input_invalid') {
+		return { histories: {}, failures: { [id]: 'feature_input_invalid' } };
+	}
+	const rows: unknown = submitted[id];
+	const bars = wire.instruments[0]?.bars;
+	const sessions = new Set(wire.calendar.map(({ date }) => date));
+	if (Object.hasOwn(reported, id) || !bars || !Array.isArray(rows) || rows.length !== bars.length) {
+		throw new AnalysisRequestError(
+			422,
+			'invalid_features',
+			'Worker returned incomplete private features'
+		);
+	}
+	let expectedAt = 0;
+	for (const [index, bar] of bars.entries()) {
+		const row: unknown = rows[index];
+		const session = wire.calendar[index];
+		const comparison = wire.benchmark_bars?.[index];
+		expectedAt = Math.max(
+			expectedAt,
+			Date.parse(session.closes_at),
+			Date.parse(bar.available_at),
+			comparison ? Date.parse(comparison.available_at) : 0
+		);
+		if (
+			!isSnapshot(row, instrument, wire.as_of, sessions, bar.adjustment_policy) ||
+			row.session !== bar.session ||
+			Date.parse(row.available_at) !== expectedAt
+		) {
+			throw new AnalysisRequestError(
+				422,
+				'invalid_features',
+				'Features do not match the stored analysis input'
+			);
+		}
+	}
+	return { histories: { [id]: rows }, failures: {} };
+}
+
+export async function persistPartitions(
 	bucket: AnalysisBucket,
 	run: AnalysisRun,
 	histories: FeatureHistory,
-	parts: unknown
+	parts: unknown,
+	source: 'fixture' | 'private' = 'fixture'
 ): Promise<PartitionReference[]> {
 	const expected = new Map<string, number>();
 	for (const snapshots of Object.values(histories)) {
@@ -343,7 +407,8 @@ async function persistPartitions(
 			throw new AnalysisRequestError(422, 'invalid_parquet', 'Invalid Parquet header');
 		}
 		const hash = await sha256(bytes);
-		const key = `${ANALYSIS_PREFIX}normalized/${run.market}/${month.replace('-', '/')}/${hash}.parquet`;
+		const prefix = source === 'private' ? `${ANALYSIS_PREFIX}private/` : ANALYSIS_PREFIX;
+		const key = `${prefix}normalized/${run.market}/${month.replace('-', '/')}/${hash}.parquet`;
 		await bucket.put(key, bytes, {
 			onlyIf: { etagDoesNotMatch: '*' },
 			httpMetadata: { contentType: 'application/vnd.apache.parquet' },

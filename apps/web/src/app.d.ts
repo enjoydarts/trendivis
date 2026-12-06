@@ -12,6 +12,7 @@ declare global {
 			theme: Theme;
 			authOrigin: URL | null;
 			passkeySession: PasskeySession | null;
+			privateAnalysisWorker: boolean;
 		}
 
 		interface PageData {

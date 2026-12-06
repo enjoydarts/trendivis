@@ -1,0 +1,225 @@
+<script lang="ts">
+	import { resolve } from '$app/paths';
+	import { instrumentName } from '@trendivis/providers/names';
+	import { analysisMessages } from '$lib/analysis-messages';
+	import Icon from '$lib/components/Icon.svelte';
+	import { localDateTime, messages, number } from '$lib/ui';
+	import { marketDataMessages } from '../../messages';
+	import { privateAnalysisMessages } from './messages';
+	import type { PageProps } from './$types';
+
+	let { data, form }: PageProps = $props();
+	let locale = $derived(data.locale);
+	let t = $derived(privateAnalysisMessages[locale]);
+	let ui = $derived(messages[locale]);
+	let instrument = $derived(data.instrument);
+	let run = $derived(data.run);
+	let selectedSession = $derived(form?.session ?? data.session);
+	let command = $derived(run ? 'pnpm analysis:private --run ' + run.runKey : '');
+	let copyFeedback: 'copied' | 'copyManually' | null = $state(null);
+	let featureLabels = $derived({ sma_20: 'SMA 20', rsi_14: ui.rsi, macd_line: ui.macd });
+
+	async function copyCommand() {
+		try {
+			await navigator.clipboard.writeText(command);
+			copyFeedback = 'copied';
+		} catch {
+			copyFeedback = 'copyManually';
+		}
+	}
+</script>
+
+<svelte:head><title>{instrument.symbol} · {t.title} · Trendivis</title></svelte:head>
+
+<a class="text-link breadcrumb" href={resolve('/market-data/[id]', { id: instrument.id })}>
+	<Icon name="back" size={15} />
+	{instrument.symbol}
+</a>
+
+<div class="page-heading">
+	<div>
+		<h1>{t.title}</h1>
+		<p>{instrumentName(instrument, locale)} · {instrument.symbol}</p>
+	</div>
+</div>
+
+<div class="panel-stack">
+	<section class="panel" aria-labelledby="queue-analysis">
+		<div class="panel-head"><h2 id="queue-analysis">{t.queue}</h2></div>
+		<div class="panel-body">
+			<p>{t.description}</p>
+			<form method="post" action="?/queue" class="analysis-form">
+				<label>
+					{t.session}
+					<input name="session" type="date" value={selectedSession} required />
+				</label>
+				<button class="button" type="submit">{t.queue}</button>
+			</form>
+			{#if form?.queueError}
+				<div class="negative" role="alert">
+					<p>{t.queueError[form.queueError]}</p>
+					{#if form.preparation}
+						<p class="small">{marketDataMessages[locale].preparation[form.preparation.state]}</p>
+					{/if}
+				</div>
+			{/if}
+		</div>
+	</section>
+
+	{#if run}
+		<section class="panel" aria-labelledby="analysis-run">
+			<div class="panel-head">
+				<h2 id="analysis-run">{t.run}</h2>
+				<a
+					class="text-link"
+					href={resolve(
+						`/market-data/[id]/analysis?${new URLSearchParams({ session: data.session, run: run.runKey })}`,
+						{ id: instrument.id }
+					)}
+					data-sveltekit-reload>{t.refresh}</a
+				>
+			</div>
+			<div class="panel-body run-details">
+				<p role="status">{t.runStatus[run.status]}</p>
+				<dl class="analysis-metrics">
+					<div>
+						<dt>{t.runId}</dt>
+						<dd class="run-id"><code>{run.runKey}</code></dd>
+					</div>
+					<div>
+						<dt>{t.session}</dt>
+						<dd><time datetime={data.session}>{data.session}</time></dd>
+					</div>
+					<div>
+						<dt>{t.inputCutoff}</dt>
+						<dd>
+							<time datetime={run.inputCutoffAt}>
+								{localDateTime(run.inputCutoffAt, instrument.timezone, locale)}
+							</time>
+						</dd>
+					</div>
+					{#if run.status === 'queued' && run.retryAfterAt}
+						<div>
+							<dt>{t.workerStart}</dt>
+							<dd>
+								<time datetime={run.retryAfterAt}>
+									{localDateTime(run.retryAfterAt, instrument.timezone, locale)}
+								</time>
+							</dd>
+						</div>
+					{/if}
+				</dl>
+				{#if run.status === 'queued' || run.status === 'active'}
+					<div class="analysis-form">
+						<label class="command">
+							{t.command}
+							<input value={command} readonly spellcheck="false" />
+						</label>
+						<button class="button" type="button" onclick={copyCommand}>{t.copy}</button>
+					</div>
+					{#if copyFeedback}<p class="small muted" role="status">{t[copyFeedback]}</p>{/if}
+				{:else if (run.status === 'partial' || run.status === 'failed') && run.retryAfterAt}
+					<form
+						method="post"
+						action={`?/retry&${new URLSearchParams({ session: data.session, run: run.runKey })}`}
+					>
+						<button class="button" type="submit">{t.retry}</button>
+					</form>
+				{/if}
+			</div>
+		</section>
+	{/if}
+
+	{#if data.summary}
+		<div class="data-layout">
+			<section class="panel" aria-labelledby="analysis-indicators">
+				<div class="panel-head"><h2 id="analysis-indicators">{t.features}</h2></div>
+				<dl class="panel-body analysis-metrics">
+					{#each data.summary.features as feature (feature.key)}
+						<div>
+							<dt>{featureLabels[feature.key]}</dt>
+							<dd class="numeric">{number(feature.value, locale, 2)}</dd>
+						</div>
+					{/each}
+				</dl>
+			</section>
+			<section class="panel" aria-labelledby="analysis-scoring">
+				<div class="panel-head">
+					<h2 id="analysis-scoring">{t.scoring}</h2>
+					<span class="small muted">{run?.strategyVersion ?? ''}</span>
+				</div>
+				<div class="panel-body">
+					<p>{t[data.summary.eligibility]}</p>
+				</div>
+				<div class="table-wrap">
+					<table class="table">
+						<thead>
+							<tr>
+								<th scope="col">{ui.direction}</th>
+								<th scope="col">{ui.score}</th>
+								<th scope="col">{analysisMessages[locale].grade}</th>
+							</tr>
+						</thead>
+						<tbody>
+							{#each data.summary.scoring as row (row.direction)}
+								<tr>
+									<th scope="row">{row.direction === 'bull' ? ui.bullish : ui.bearish}</th>
+									<td class="numeric">{number(row.score, locale, 1)}</td>
+									<td>{row.grade ?? '—'}</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			</section>
+		</div>
+	{/if}
+</div>
+
+<style>
+	.analysis-form {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: end;
+		gap: 8px;
+	}
+	label {
+		display: grid;
+		gap: 4px;
+	}
+	input {
+		min-height: 38px;
+		min-width: 0;
+		padding: 4px 8px;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		background: var(--surface);
+		color: var(--text);
+	}
+	.command {
+		flex: 1 1 24rem;
+	}
+	code,
+	.command input {
+		font-family: ui-monospace, monospace;
+	}
+	.run-id {
+		overflow-wrap: anywhere;
+	}
+	.run-details,
+	.analysis-metrics {
+		display: grid;
+		gap: 12px;
+	}
+	.analysis-metrics {
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+		margin: 0;
+	}
+	dt {
+		color: var(--muted);
+		font-size: 12px;
+	}
+	dd {
+		margin: 2px 0 0;
+	}
+</style>

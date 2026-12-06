@@ -117,7 +117,7 @@ export class FixtureRetentionStore {
 			.prepare(
 				`SELECT ${runMetadata},
 			r.manifest_key IS (?2 || r.input_manifest_hash || '.json.gz') AS fixture
-			FROM analysis_runs AS r WHERE r.run_key = ?1`
+			FROM analysis_runs AS r WHERE r.run_key = ?1 AND r.source = 'fixture'`
 			)
 			.bind(runKey, rawPrefix);
 	}
@@ -160,7 +160,7 @@ export class FixtureRetentionStore {
 					`INSERT INTO analysis_retention (run_key, market, session_date, run_status,
 				was_published, snapshot_references, research_count, backtest_count, requested_at)
 				SELECT ${runMetadata}, ?3 FROM analysis_runs AS r
-				WHERE r.run_key = ?1 AND r.status IN ('complete', 'partial', 'failed')
+				WHERE r.run_key = ?1 AND r.source = 'fixture' AND r.status IN ('complete', 'partial', 'failed')
 					AND r.manifest_key = ?2 || r.input_manifest_hash || '.json.gz'
 				ON CONFLICT (run_key) DO NOTHING`
 				)
@@ -169,21 +169,23 @@ export class FixtureRetentionStore {
 				.prepare(
 					`WITH target AS (
 					SELECT r.sequence, r.market FROM analysis_runs AS r
-					JOIN analysis_retention AS t USING (run_key) WHERE r.run_key = ?
+					JOIN analysis_retention AS t USING (run_key)
+					WHERE r.run_key = ? AND r.source = 'fixture'
 				), fallback AS (
 					SELECT r.sequence FROM analysis_runs AS r JOIN target AS p USING (market)
-					WHERE r.sequence != p.sequence AND r.published_at IS NOT NULL
+					WHERE r.source = 'fixture' AND r.sequence != p.sequence AND r.published_at IS NOT NULL
 					ORDER BY r.session_date DESC, r.input_cutoff_at DESC, r.sequence DESC LIMIT 1
 				)
 				UPDATE analysis_publications SET run_sequence = (SELECT sequence FROM fallback)
-				WHERE run_sequence = (SELECT sequence FROM target) AND EXISTS (SELECT 1 FROM fallback)`
+				WHERE source = 'fixture' AND run_sequence = (SELECT sequence FROM target)
+					AND EXISTS (SELECT 1 FROM fallback)`
 				)
 				.bind(runKey),
 			this.db
 				.prepare(
-					`DELETE FROM analysis_publications WHERE run_sequence = (
+					`DELETE FROM analysis_publications WHERE source = 'fixture' AND run_sequence = (
 					SELECT r.sequence FROM analysis_runs AS r JOIN analysis_retention AS t USING (run_key)
-					WHERE r.run_key = ?
+					WHERE r.run_key = ? AND r.source = 'fixture'
 				)`
 				)
 				.bind(runKey),
@@ -203,7 +205,7 @@ export class FixtureRetentionStore {
 				.bind(runKey),
 			this.db
 				.prepare(
-					`DELETE FROM analysis_runs WHERE run_key = (
+					`DELETE FROM analysis_runs WHERE source = 'fixture' AND run_key = (
 					SELECT run_key FROM analysis_retention WHERE run_key = ?
 				)`
 				)

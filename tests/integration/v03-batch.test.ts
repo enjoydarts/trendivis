@@ -11,7 +11,7 @@ type Snapshot = { rankings: string[] };
 const runtime = new Miniflare({
 	modules: true,
 	script: 'export default { fetch() { return new Response(null); } }',
-	d1Databases: ['DB'],
+	d1Databases: ['DB', 'LEGACY_DB'],
 	r2Buckets: ['HISTORY']
 });
 let db: Awaited<ReturnType<typeof runtime.getD1Database>>;
@@ -19,19 +19,24 @@ let bucket: Awaited<ReturnType<typeof runtime.getR2Bucket>>;
 let store: AnalysisBatchStore<Snapshot>;
 let now = Date.parse('2026-12-01T00:00:00Z');
 
-before(async () => {
-	db = await runtime.getD1Database('DB');
-	bucket = await runtime.getR2Bucket('HISTORY');
+async function applyMigration(database: typeof db, filename: string) {
 	const migration = await readFile(
-		new URL('../../migrations/002_analysis_batch.sql', import.meta.url),
+		new URL(`../../migrations/${filename}`, import.meta.url),
 		'utf8'
 	);
-	await db.batch(
+	await database.batch(
 		migration
 			.split(';')
 			.filter((sql) => sql.trim())
-			.map((sql) => db.prepare(sql))
+			.map((sql) => database.prepare(sql))
 	);
+}
+
+before(async () => {
+	db = await runtime.getD1Database('DB');
+	bucket = await runtime.getR2Bucket('HISTORY');
+	await applyMigration(db, '002_analysis_batch.sql');
+	await applyMigration(db, '020_analysis_source.sql');
 	store = new AnalysisBatchStore(db, bucket, {
 		now: () => now,
 		leaseMs: 100,
@@ -314,4 +319,108 @@ test('a corrupted R2 result is rejected before decoding', async () => {
 	await bucket.put(objects.objects[0].key, '{"rankings":["corrupt"]}');
 	await assert.rejects(store.getPublished('JP'), /checksum/i);
 	await assert.rejects(store.getResult(run.runKey), /checksum/i);
+});
+
+test('fixture and private runs isolate identities, leases, staged snapshots, publications and staleness', async () => {
+	const scoped = new AnalysisBatchStore<Snapshot>(db, bucket, {
+		source: 'private',
+		now: () => now,
+		leaseMs: 100
+	});
+	const manifest = input('2026-12-10', 'a');
+	const [fixture, live] = await Promise.all([store.enqueue(manifest), scoped.enqueue(manifest)]);
+	assert.equal(fixture.runKey, '53e2c930fa964ebda8b69d741e8c012e879ef90fc79e1057d96e6d492f55231a');
+	assert.notEqual(fixture.runKey, live.runKey);
+	assert.equal(await store.getRun(live.runKey), null);
+	assert.equal(await scoped.getRun(fixture.runKey), null);
+	assert.deepEqual(
+		(await scoped.listRuns()).map((run) => run.runKey),
+		[live.runKey]
+	);
+	assert.equal(await store.claim(live.runKey), null);
+	const lease = await scoped.claim(live.runKey);
+	assert.ok(lease);
+	assert.equal(await store.getActiveLease(live.runKey, lease.leaseToken), null);
+	assert.equal(await scoped.getActiveLease(live.runKey, 'wrong-token'), null);
+	now += 10;
+	assert.deepEqual(await scoped.getActiveLease(live.runKey, lease.leaseToken), lease);
+	assert.equal(await store.heartbeat(live.runKey, lease.leaseToken), null);
+	assert.equal(await store.fail(live.runKey, lease.leaseToken, 'foreign worker'), null);
+	assert.equal(await store.finish(live.runKey, lease.leaseToken, snapshot()), null);
+	const completed = await scoped.finish(
+		live.runKey,
+		lease.leaseToken,
+		snapshot(undefined, ['0101'])
+	);
+	assert.equal(completed?.status, 'complete');
+	assert.equal(await scoped.getActiveLease(live.runKey, lease.leaseToken), null);
+	assert.deepEqual(await scoped.getCompletedAttempt(live.runKey, lease.leaseToken), completed);
+	assert.equal(await scoped.getCompletedAttempt(live.runKey, 'wrong-token'), null);
+	assert.equal(await store.getCompletedAttempt(live.runKey, lease.leaseToken), null);
+	assert.equal(await store.getResult(live.runKey), null);
+	assert.equal(await store.getPublished('JP', '2026-12-10'), null);
+	assert.equal((await scoped.getPublished('JP', '2026-12-10'))?.run.runKey, live.runKey);
+	assert.deepEqual((await scoped.getPublished('JP'))?.result, { rankings: ['0101'] });
+	assert.equal(
+		(await bucket.list({ prefix: `analysis/v1/private/staged/JP/2026-12-10/${live.runKey}/` }))
+			.objects.length,
+		1
+	);
+	assert.equal(
+		(await bucket.list({ prefix: `analysis/v1/staged/JP/2026-12-10/${live.runKey}/` })).objects
+			.length,
+		0
+	);
+
+	const fixtureLease = await store.claim(fixture.runKey);
+	assert.ok(fixtureLease);
+	await store.finish(fixture.runKey, fixtureLease.leaseToken, snapshot(undefined, ['100A']));
+	assert.deepEqual((await store.getPublished('JP'))?.result, { rankings: ['100A'] });
+	const next = await scoped.enqueue(input('2026-12-11', 'b'));
+	const nextLease = await scoped.claim(next.runKey);
+	assert.ok(nextLease);
+	const failed = await scoped.fail(next.runKey, nextLease.leaseToken, 'fixture cannot see this');
+	assert.equal(failed?.status, 'failed');
+	assert.equal(await store.retry(next.runKey), null);
+	assert.equal((await scoped.getPublished('JP'))?.stale, true);
+	assert.equal((await store.getPublished('JP'))?.stale, false);
+	assert.deepEqual(await scoped.getCompletedAttempt(next.runKey, nextLease.leaseToken), failed);
+	await scoped.retry(next.runKey);
+	assert.equal(await scoped.getCompletedAttempt(next.runKey, nextLease.leaseToken), null);
+});
+
+test('migration preserves a previous fixture pointer and enforces publication scope in D1', async () => {
+	const legacy = await runtime.getD1Database('LEGACY_DB');
+	await applyMigration(legacy, '002_analysis_batch.sql');
+	const runKey = '1'.repeat(64);
+	await legacy.batch([
+		legacy
+			.prepare(
+				`INSERT INTO analysis_runs
+			(sequence, run_key, market, session_date, input_manifest_hash, input_cutoff_at,
+			 feature_version, strategy_version, eligible_ids_json, eligible_count, status, created_at)
+			VALUES (1, ?, 'JP', '2026-01-06', ?, '2026-01-06T00:00:00.000000Z',
+			 'features/1', 'strategies/1', '[]', 0, 'complete', '2026-01-06T00:00:00.000Z')`
+			)
+			.bind(runKey, 'a'.repeat(64)),
+		legacy.prepare("INSERT INTO analysis_publications VALUES ('JP', 1)")
+	]);
+	await applyMigration(legacy, '020_analysis_source.sql');
+	const scoped = new AnalysisBatchStore<Snapshot>(legacy, bucket, { source: 'private' });
+	const fixture = new AnalysisBatchStore<Snapshot>(legacy, bucket);
+	assert.equal((await fixture.getRun(runKey))?.status, 'complete');
+	assert.equal(await scoped.getRun(runKey), null);
+	assert.deepEqual(
+		(await legacy.prepare('SELECT source, market, run_sequence FROM analysis_publications').all())
+			.results,
+		[{ source: 'fixture', market: 'JP', run_sequence: 1 }]
+	);
+	await assert.rejects(
+		legacy.prepare("INSERT INTO analysis_publications VALUES ('private', 'JP', 1)").run(),
+		/foreign key/i
+	);
+	await assert.rejects(
+		legacy.prepare("INSERT INTO analysis_publications VALUES ('fixture', 'US', 1)").run(),
+		/foreign key/i
+	);
 });

@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+	isPasskeyEntryRequest,
+	isPrivateAnalysisOwnerPath,
+	isPrivateAnalysisWorkerRequest,
+	matchesAnalysisWorkerKey,
+	privateAnalysisPageTarget
+} from '../../apps/web/src/lib/server/auth.ts';
+import {
+	privateAnalysisRun,
+	privateAnalysisRuns,
+	privateAnalysisWorker
+} from '../../apps/web/src/lib/server/v03/private-http.ts';
+
+const key = 'analysis-token-is-valid-and-only-for-this-worker';
+const url = '/api/v1/private-analysis/worker/' + 'a'.repeat(64);
+const origin = new URL('https://trendivis.example');
+
+function requestEvent(
+	path: string,
+	{
+		body,
+		owner = false,
+		worker = false,
+		requestOrigin,
+		params = {}
+	}: {
+		body?: Record<string, unknown>;
+		owner?: boolean;
+		worker?: boolean;
+		requestOrigin?: string;
+		params?: Record<string, string>;
+	} = {}
+) {
+	const url = new URL(path, origin);
+	const headers = new Headers();
+	if (body) headers.set('content-type', 'application/json');
+	if (requestOrigin) headers.set('origin', requestOrigin);
+	return {
+		request: new Request(url, {
+			method: body ? 'POST' : 'GET',
+			headers,
+			body: body ? JSON.stringify(body) : undefined
+		}),
+		locals: {
+			authOrigin: origin,
+			passkeySession: owner ? {} : null,
+			privateAnalysisWorker: worker
+		},
+		platform: { env: { DB: {}, HISTORY: {} } },
+		params,
+		url
+	} as unknown as Parameters<typeof privateAnalysisWorker>[0];
+}
+
+test('limits machine authentication to canonical run commands sent as POST', () => {
+	for (const action of ['claim', 'input', 'heartbeat', 'finish', 'fail']) {
+		assert.equal(isPrivateAnalysisWorkerRequest('POST', `${url}/${action}`), true);
+	}
+	for (const path of [
+		`${url}/retry`,
+		`${url}/claim/`,
+		`${url}/claim/extra`,
+		`${url.replace(/a{64}/, 'A'.repeat(64))}/claim`,
+		'/api/v1/private-analysis/runs',
+		'/api/v1/analysis/runs/fixture/claim'
+	]) {
+		assert.equal(isPrivateAnalysisWorkerRequest('POST', path), false);
+	}
+	assert.equal(isPrivateAnalysisWorkerRequest('GET', `${url}/input`), false);
+});
+
+test('requires a configured analysis key supplied only through the Bearer header', async () => {
+	assert.equal(await matchesAnalysisWorkerKey(key, `Bearer ${key}`), true);
+	assert.equal(await matchesAnalysisWorkerKey(undefined, `Bearer ${key}`), false);
+	assert.equal(await matchesAnalysisWorkerKey(key, `Bearer ${key}x`), false);
+	assert.equal(await matchesAnalysisWorkerKey(key, `Basic ${key}`), false);
+	assert.equal(await matchesAnalysisWorkerKey(key, key), false);
+	assert.equal(await matchesAnalysisWorkerKey(key, null), false);
+});
+
+test('keeps fixture and unrelated market routes outside the private owner scope', () => {
+	const ui = '/market-data/jquants%3A72030/analysis?session=2026-12-07';
+	assert.equal(isPrivateAnalysisOwnerPath(new URL(ui, origin).pathname), true);
+	assert.equal(privateAnalysisPageTarget(ui), ui);
+	assert.equal(isPrivateAnalysisOwnerPath('/api/v1/private-analysis/runs'), true);
+	assert.equal(isPrivateAnalysisOwnerPath('/market-data/jquants%3A72030/analysis-input'), false);
+	assert.equal(isPrivateAnalysisOwnerPath('/market-data/jquants%3A72030'), false);
+	assert.equal(isPrivateAnalysisOwnerPath('/api/v1/analysis/rankings'), false);
+	assert.equal(isPasskeyEntryRequest('POST', '/api/v1/auth/login-verify'), true);
+	assert.equal(isPasskeyEntryRequest('POST', '/preferences'), false);
+	for (const value of [
+		`https://example.net${ui}`,
+		`//example.net${ui}`,
+		`/\\example.net${ui}`,
+		'/market-data%2Fjquants%3A72030%2Fanalysis',
+		'/market-data/jquants%3A72030%2Ftest/analysis',
+		'/api/v1/private-analysis/runs'
+	]) {
+		assert.equal(privateAnalysisPageTarget(value), null);
+	}
+});
+
+test('handler identity fences keep an owner session and the worker identity separate', async () => {
+	const runs = '/api/v1/private-analysis/runs';
+	assert.equal((await privateAnalysisRuns(requestEvent(runs, { worker: true }))).status, 401);
+	assert.equal(
+		(await privateAnalysisRun(requestEvent(`${runs}/one`, { owner: true, params: { run: 'one' } })))
+			.status,
+		404
+	);
+	assert.equal(
+		(
+			await privateAnalysisRuns(
+				requestEvent(runs, { owner: true, requestOrigin: 'https://elsewhere.example', body: {} })
+			)
+		).status,
+		403
+	);
+	assert.equal(
+		(await privateAnalysisWorker(requestEvent(`${url}/claim`, { owner: true, body: {} }))).status,
+		401
+	);
+	const run = 'a'.repeat(64);
+	const badInput = await privateAnalysisWorker(
+		requestEvent(`${url}/input`, {
+			body: {},
+			worker: true,
+			params: { run, action: 'input' }
+		})
+	);
+	assert.equal(badInput.status, 409);
+	const failure = (await badInput.json()) as { error: { code: string } };
+	assert.equal(failure.error.code, 'invalid_lease');
+	const badClaim = await privateAnalysisWorker(
+		requestEvent(`${url}/claim`, {
+			body: { leaseToken: key },
+			worker: true,
+			params: { run, action: 'claim' }
+		})
+	);
+	assert.equal(badClaim.status, 400);
+});

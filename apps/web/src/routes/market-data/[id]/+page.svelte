@@ -6,6 +6,7 @@
 	import { localDateTime, messages, number } from '$lib/ui';
 	import { marketDataMessages, providerNames, type MarketImportProvider } from '../messages';
 	import SplitHistoryForm from './SplitHistoryForm.svelte';
+	import { privateAnalysisMessages } from './analysis/messages';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
@@ -132,6 +133,17 @@
 				)}
 			>
 				{t.downloadAnalysisInput}
+			</a>
+		{/if}
+		{#if preparation.state === 'bars_ready' && instrument.provider === 'jquants' && instrument.market === 'JP' && instrument.currency === 'JPY' && (instrument.asset === 'stock' || instrument.asset === 'etf')}
+			<a
+				class="text-link"
+				href={resolve(
+					`/market-data/[id]/analysis?${new URLSearchParams({ session: preparation.session })}`,
+					{ id: instrument.id }
+				)}
+			>
+				{privateAnalysisMessages[locale].title}
 			</a>
 		{/if}
 	</div>

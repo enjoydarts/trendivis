@@ -17,6 +17,7 @@ import {
 	type MarketImportSummary
 } from '../../apps/web/src/lib/server/market-import-store.ts';
 import { MarketJQuantsPageStore } from '../../apps/web/src/lib/server/market-jquants-page-store.ts';
+import { PrivateAnalysisWorkspace } from '../../apps/web/src/lib/server/v03/private-workspace.ts';
 
 const setupKey = 'local-playwright-test-fixture-token-00001';
 const api = '/api/v1/auth/';
@@ -40,6 +41,8 @@ let worker: ChildProcess | undefined;
 let port: number;
 let origin: string;
 let importedHistory: MarketImportSummary;
+let completedAnalysisRun: string;
+let failedAnalysisRun: string;
 
 async function seedScheduledHistory({ DB, HISTORY }: { DB: D1Database; HISTORY: R2Bucket }) {
 	const sourceObservedAt = lastSession + 'T08:10:00.000Z';
@@ -111,6 +114,84 @@ async function seedScheduledHistory({ DB, HISTORY }: { DB: D1Database; HISTORY: 
 	if (finished?.status !== 'complete') throw new Error('Synthetic JP scan did not complete');
 }
 
+async function seedCompletedAnalysis(
+	{ DB, HISTORY }: { DB: D1Database; HISTORY: R2Bucket },
+	instrument: Instrument
+) {
+	const { batch } = new PrivateAnalysisWorkspace(DB, HISTORY);
+	const featureVersion = 'browser-test';
+	const strategyVersion = 'browser-test';
+	const run = await batch.enqueue({
+		market: 'JP',
+		sessionDate: lastSession,
+		inputManifestHash: 'e'.repeat(64),
+		inputCutoffAt: observedAt,
+		eligibleInstrumentIds: [instrument.id],
+		featureVersion,
+		strategyVersion
+	});
+	const lease = await batch.claim(run.runKey);
+	if (!lease) throw new Error('Could not claim the synthetic private analysis');
+	const finished = await batch.finish(run.runKey, lease.leaseToken, {
+		completedInstrumentIds: [instrument.id],
+		candidateCount: 0,
+		result: {
+			instrument,
+			historyKey: 'synthetic-private-history',
+			partitions: [],
+			analysis: {
+				market: 'JP',
+				session: lastSession,
+				strategy_version: strategyVersion,
+				rankings: [],
+				events: [],
+				instruments: [
+					{
+						instrument_id: instrument.id,
+						eligibility: { status: 'eligible', reason: null, median_turnover: 150_000_000 },
+						snapshot: {
+							instrument_id: instrument.id,
+							market: 'JP',
+							session: lastSession,
+							available_at: observedAt,
+							feature_version: featureVersion,
+							input_revision: 'synthetic-private-revision',
+							price_basis: 'split_adjusted',
+							features: { sma_20: 97.32, rsi_14: 61.5, macd_line: 0.37 },
+							validity: { sma_20: true, rsi_14: true, macd_line: true },
+							unavailable_reasons: {},
+							quality_flags: []
+						},
+						scores: {
+							bull: {
+								status: 'scored',
+								score: 70,
+								grade: 'B',
+								groups: { trend: 20, momentum: 16, volume: 10, structure: 14, relative: 10 },
+								penalty: 0,
+								missing: []
+							},
+							bear: {
+								status: 'unscorable',
+								score: null,
+								grade: null,
+								groups: null,
+								penalty: null,
+								missing: ['rvol_20']
+							}
+						},
+						candidate: null,
+						ranks: { relative_strength_percentile: null, momentum_percentile: null }
+					}
+				]
+			}
+		}
+	});
+	if (finished?.status !== 'complete')
+		throw new Error('Synthetic private analysis did not complete');
+	return run.runKey;
+}
+
 async function seedImportedHistory(configPath: string, directory: string) {
 	const proxy = await getPlatformProxy<{ DB: D1Database; HISTORY: R2Bucket }>({
 		configPath,
@@ -161,18 +242,19 @@ async function seedImportedHistory(configPath: string, directory: string) {
 		});
 		const japan = exchangeSessions('JP', '2025-01-01', lastSession)?.slice(-301);
 		if (!japan?.length) throw new Error('Missing synthetic analysis schedule');
+		const jpStock: Instrument = {
+			id: 'jquants:99990',
+			provider: 'jquants',
+			symbol: '99990',
+			name: 'Synthetic JP Analysis',
+			market: 'JP',
+			mic: 'XTKS',
+			currency: 'JPY',
+			timezone: 'Asia/Tokyo',
+			asset: 'stock'
+		};
 		await store.save({
-			instrument: {
-				id: 'jquants:99990',
-				provider: 'jquants',
-				symbol: '99990',
-				name: 'Synthetic JP Analysis',
-				market: 'JP',
-				mic: 'XTKS',
-				currency: 'JPY',
-				timezone: 'Asia/Tokyo',
-				asset: 'stock'
-			},
+			instrument: jpStock,
 			bars: japan.map(({ date }, index) => {
 				const { open, high, low, close, volume } = bars[0];
 				const factor = index >= 251 ? 0.5 : 1;
@@ -192,6 +274,22 @@ async function seedImportedHistory(configPath: string, directory: string) {
 			requests: 2,
 			observedAt
 		});
+		completedAnalysisRun = await seedCompletedAnalysis(proxy.env, jpStock);
+		const { batch } = new PrivateAnalysisWorkspace(proxy.env.DB, proxy.env.HISTORY);
+		const offered = await batch.enqueue({
+			market: 'JP',
+			sessionDate: lastSession,
+			inputManifestHash: 'f'.repeat(64),
+			inputCutoffAt: observedAt,
+			eligibleInstrumentIds: [jpStock.id],
+			featureVersion: 'browser-test',
+			strategyVersion: 'browser-test'
+		});
+		const lease = await batch.claim(offered.runKey);
+		if (!lease) throw new Error('Could not claim the retry fixture');
+		const failed = await batch.fail(offered.runKey, lease.leaseToken, 'synthetic worker error');
+		if (!failed?.retryAfterAt) throw new Error('Synthetic analysis did not become retryable');
+		failedAnalysisRun = failed.runKey;
 		return await store.save({
 			instrument: stock,
 			bars,
@@ -531,6 +629,62 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(
 			page.getByRole('img', { name: 'Daily price chart' }).locator('canvas').first()
 		).toBeVisible();
+	});
+
+	await test.step('queue an offline analysis for the selected Japanese trading date', async () => {
+		await page.goto(origin + '/market-data/jquants:99990');
+		await page.getByRole('link', { name: 'Private offline analysis' }).click();
+		await expect(page.getByLabel('Trading date')).toHaveValue(lastSession);
+		await page.getByLabel('Trading date').fill(firstSession);
+		await page.getByRole('button', { name: 'Queue offline analysis' }).click();
+		await expect(page.getByRole('alert')).toContainText(
+			'Confirmed history is needed for this trading date.'
+		);
+		await expect(page.getByLabel('Trading date')).toHaveValue(firstSession);
+		await page.getByLabel('Trading date').fill(lastSession);
+		await page.getByRole('button', { name: 'Queue offline analysis' }).click();
+		await expect(page.getByRole('status')).toHaveText('Queued');
+		const runUrl = new URL(page.url());
+		const run = runUrl.searchParams.get('run');
+		expect(run).toMatch(/^[a-f0-9]{64}$/);
+		expect(runUrl.searchParams.get('session')).toBe(lastSession);
+		await expect(page.getByLabel('Local worker command')).toHaveValue(
+			'pnpm analysis:private --run ' + run
+		);
+		await page.getByRole('link', { name: 'Refresh status' }).click();
+		await expect(page.getByRole('status')).toHaveText('Queued');
+		const otherSymbol = await page.request.get(
+			origin + '/market-data/jquants:706A0/analysis?run=' + run
+		);
+		expect(otherSymbol.status()).toBe(404);
+	});
+
+	await test.step('review the published private indicators and scores', async () => {
+		const response = await page.goto(
+			origin + '/market-data/jquants:99990/analysis?run=' + completedAnalysisRun
+		);
+		expect(response?.headers()['cache-control']).toContain('no-store');
+		await expect(page.getByRole('status')).toHaveText('Complete');
+		const indicators = page.getByRole('region', { name: 'Indicators' });
+		await expect(indicators.getByText('61.5', { exact: true })).toBeVisible();
+		const scores = page.getByRole('region', { name: 'Scores' });
+		const bullish = scores.getByRole('row', { name: /Bullish/ });
+		await expect(bullish.getByRole('cell', { name: '70', exact: true })).toBeVisible();
+		await expect(bullish.getByRole('cell', { name: 'B', exact: true })).toBeVisible();
+		await expect(page.getByLabel('Local worker command')).toHaveCount(0);
+	});
+
+	await test.step('retry a failed private analysis from its owner page', async () => {
+		await page.goto(origin + '/market-data/jquants:99990/analysis?run=' + failedAnalysisRun);
+		await expect(page.getByRole('status')).toHaveText('Failed');
+		await expect(page.getByRole('button', { name: 'Retry analysis' })).toBeVisible();
+		await expect(page.getByLabel('Local worker command')).toHaveCount(0);
+		await page.getByRole('button', { name: 'Retry analysis' }).click();
+		await expect(page.getByRole('status')).toHaveText('Queued');
+		await expect(page.getByText('Worker may start at')).toBeVisible();
+		await expect(page.getByLabel('Local worker command')).toHaveValue(
+			'pnpm analysis:private --run ' + failedAnalysisRun
+		);
 	});
 
 	await test.step('import from a saved connection and open the stored daily chart', async () => {

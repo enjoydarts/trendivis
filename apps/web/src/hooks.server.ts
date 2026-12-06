@@ -1,6 +1,16 @@
 import type { Handle } from '@sveltejs/kit';
 import { apiError, isSameOrigin } from '$lib/server/api.ts';
-import { authCookies, configuredAuthOrigin, isPublicAuthRequest } from '$lib/server/auth.ts';
+import {
+	authCookies,
+	configuredAuthOrigin,
+	isPasskeyEntryRequest,
+	isPrivateAnalysisOwnerPath,
+	isPrivateAnalysisWorkerPath,
+	isPrivateAnalysisWorkerRequest,
+	isPublicAuthRequest,
+	matchesAnalysisWorkerKey,
+	privateAnalysisPageTarget
+} from '$lib/server/auth.ts';
 import { PasskeyStore } from '$lib/server/passkeys.ts';
 import { isLocale, isTheme, localeCookie, themeCookie } from '$lib/server/preferences.ts';
 import { createWorkbench, isFixtureRequest } from '$lib/server/workbench.ts';
@@ -33,10 +43,45 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const authOrigin = env?.AUTH_ORIGIN === undefined ? null : configuredAuthOrigin(env.AUTH_ORIGIN);
 	if (env?.AUTH_ORIGIN !== undefined && !authOrigin)
 		return deny(503, 'auth_configuration_invalid', 'Set a valid installation origin');
+	event.locals.privateAnalysisWorker = false;
+	if (isPrivateAnalysisWorkerPath(url.pathname)) {
+		if (!isPrivateAnalysisWorkerRequest(request.method, url.pathname))
+			return deny(404, 'private_analysis_route_not_found', 'Analysis route not found');
+		const origin = request.headers.get('origin');
+		if (
+			!authOrigin ||
+			authOrigin.origin !== url.origin ||
+			(origin !== null && origin !== authOrigin.origin)
+		)
+			return deny(403, 'invalid_origin', 'Use the configured installation URL');
+		if (
+			!(await matchesAnalysisWorkerKey(
+				env?.ANALYSIS_WORKER_KEY,
+				request.headers.get('authorization')
+			))
+		)
+			return deny(
+				401,
+				'analysis_worker_authentication_required',
+				'Analysis worker authentication required'
+			);
+		if (!env?.DB || !env.HISTORY)
+			return deny(503, 'private_analysis_storage_unavailable', 'Analysis storage is unavailable');
+		event.locals.authOrigin = authOrigin;
+		event.locals.passkeySession = null;
+		event.locals.privateAnalysisWorker = true;
+		return secureResponse(await resolve(event));
+	}
+	const privateAnalysisOwner = isPrivateAnalysisOwnerPath(url.pathname);
+	if (privateAnalysisOwner && !authOrigin)
+		return deny(403, 'authentication_required', 'Passkey sign-in required');
 	if (authOrigin) {
 		if (authOrigin.origin !== url.origin)
 			return deny(403, 'invalid_origin', 'Use the configured installation URL');
-		if (env?.FIXTURE_MODE !== 'enabled')
+		const passkeyRequest =
+			isPasskeyEntryRequest(request.method, url.pathname) ||
+			(request.method === 'POST' && url.pathname === '/api/v1/auth/logout');
+		if (!privateAnalysisOwner && !passkeyRequest && env?.FIXTURE_MODE !== 'enabled')
 			return deny(403, 'fixture_disabled', 'Fixture mode is unavailable');
 	} else if (!isFixtureRequest(url, env?.FIXTURE_MODE, event.getClientAddress())) {
 		return deny(
@@ -45,8 +90,13 @@ export const handle: Handle = async ({ event, resolve }) => {
 			'Unauthenticated fixture mode is available only on localhost'
 		);
 	}
-	if (!env?.DB || !env.HISTORY)
-		return deny(503, 'storage_unavailable', 'Fixture bindings are unavailable');
+	if (!env?.DB || !env.HISTORY) {
+		return deny(
+			503,
+			'storage_unavailable',
+			privateAnalysisOwner ? 'Analysis storage is unavailable' : 'Fixture bindings are unavailable'
+		);
+	}
 	if (!safeMethods.has(request.method)) {
 		const matches = authOrigin
 			? request.headers.get('origin') === authOrigin.origin
@@ -65,7 +115,11 @@ export const handle: Handle = async ({ event, resolve }) => {
 		}
 		if (!event.locals.passkeySession && !isPublicAuthRequest(request.method, url.pathname)) {
 			if (api) return deny(401, 'authentication_required', 'Sign in to continue');
-			return secureResponse(new Response(null, { status: 303, headers: { location: '/login' } }));
+			const target = privateAnalysisOwner
+				? privateAnalysisPageTarget(url.pathname + url.search)
+				: null;
+			const location = target ? `/login?${new URLSearchParams({ returnTo: target })}` : '/login';
+			return secureResponse(new Response(null, { status: 303, headers: { location } }));
 		}
 	}
 
