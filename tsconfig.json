@@ -4,6 +4,7 @@
 	"include": [
 		"packages/**/*.ts",
 		"tests/**/*.ts",
+		"scripts/**/*.ts",
 		"playwright.config.ts",
 		"playwright.auth.config.ts",
 		"apps/web/worker-configuration.d.ts"

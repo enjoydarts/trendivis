@@ -116,6 +116,8 @@ export function normalizeV03Bars(instrument: Instrument, bars: readonly Bar[]): 
 	const normalized = bars.map((bar): NormalizedBar => {
 		const quality_flags: string[] = [];
 		const volume = Number.isFinite(bar.volume) ? bar.volume : null;
+		const splitAdjustedVolume = bar.volumeBasis === 'split_adjusted';
+		if (splitAdjustedVolume) quality_flags.push('split_adjusted_volume');
 		if (volume === null) quality_flags.push('missing_volume');
 		if (bar.volume !== null && volume === null) quality_flags.push('non_finite_volume');
 		// Legacy adjusted series carry no corporate action provenance.
@@ -134,8 +136,7 @@ export function normalizeV03Bars(instrument: Instrument, bars: readonly Bar[]): 
 						open_raw: bar.open,
 						high_raw: bar.high,
 						low_raw: bar.low,
-						close_raw: bar.close,
-						volume_raw: volume
+						close_raw: bar.close
 					}
 				: {};
 		return {
@@ -153,6 +154,9 @@ export function normalizeV03Bars(instrument: Instrument, bars: readonly Bar[]): 
 			close: bar.close,
 			volume,
 			...raw,
+			...(bar.basis === 'raw' || splitAdjustedVolume
+				? { volume_raw: splitAdjustedVolume ? null : volume }
+				: {}),
 			quality_flags
 		};
 	});

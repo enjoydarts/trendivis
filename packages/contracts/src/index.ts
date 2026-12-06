@@ -32,6 +32,8 @@ export interface Bar {
 	low: number;
 	close: number;
 	volume: number | null;
+	/** Adjustment basis of volume when supplied independently of OHLC. */
+	volumeBasis?: 'raw' | 'split_adjusted';
 	adjustedClose: number | null;
 	availableAt: string;
 	basis: PriceBasis;

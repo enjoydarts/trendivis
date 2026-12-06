@@ -1,0 +1,248 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { Instrument } from '@trendivis/contracts';
+import { createJQuantsProvider, jQuantsIssueCode } from './jquants.ts';
+
+const date = '2026-05-12';
+const observation = new Date('2026-05-14T12:00:00.000Z');
+const baseCode = '706A0';
+const testKey = 'synthetic-jquants-key';
+
+function master(Code = baseCode, ProdCat = '011') {
+	return { Date: date, Code, ProdCat, CoName: '試験工業', CoNameEn: 'Example Industries' };
+}
+
+function price(Code = baseCode, Date = date) {
+	return { Date, Code, O: 125, H: 128, L: 122, C: 126, Vo: 800, Va: 100400, AdjC: 63 };
+}
+
+function provider(bodies: unknown[], maxCalls = 5) {
+	const requests: URL[] = [];
+	const fetch: typeof globalThis.fetch = async (input, options) => {
+		assert.equal(new Headers(options?.headers).get('x-api-key'), testKey);
+		const url = new URL(input.toString());
+		assert.equal(url.origin, 'https://api.jquants.com');
+		assert.equal(url.searchParams.has('api_key'), false);
+		requests.push(url);
+		assert.ok(requests.length <= bodies.length, 'unexpected vendor call');
+		const response = bodies[requests.length - 1];
+		return response instanceof Response ? response : Response.json(response);
+	};
+	return {
+		client: createJQuantsProvider({ apiKey: testKey, fetch, maxCalls, now: () => observation }),
+		requests
+	};
+}
+
+const instrument: Instrument = {
+	id: 'jquants:706A0',
+	provider: 'jquants',
+	symbol: '706A0',
+	name: 'Example Industries',
+	market: 'JP',
+	mic: 'XTKS',
+	currency: 'JPY',
+	timezone: 'Asia/Tokyo',
+	asset: 'stock'
+};
+
+test('master pages preserve names, listed stock classes, ETFs and alphanumeric codes', async () => {
+	const { client, requests } = provider([
+		{
+			data: [master(), master('83011', '011'), master('89730', '013')],
+			pagination_key: 'opaque+/='
+		},
+		{ data: [master('13060', '014'), { ...master('99990'), CoNameEn: '' }], pagination_key: '' }
+	]);
+	const first = await client.instruments();
+	assert.equal(first.cursor, 'opaque+/=');
+	assert.deepEqual(first.items[0], {
+		...instrument,
+		localizedNames: { en: 'Example Industries', ja: '試験工業' }
+	});
+	assert.deepEqual(
+		first.items.map(({ id }) => id),
+		['jquants:706A0', 'jquants:83011']
+	);
+	const second = await client.instruments(first.cursor);
+	assert.equal(second.cursor, undefined);
+	assert.equal(second.items[0].asset, 'etf');
+	assert.equal(second.items[1].name, '試験工業');
+	assert.deepEqual(second.items[1].localizedNames, { ja: '試験工業' });
+	assert.deepEqual(
+		requests.map((url) => [url.pathname, url.searchParams.get('pagination_key')]),
+		[
+			['/v2/equities/master', null],
+			['/v2/equities/master', 'opaque+/=']
+		]
+	);
+	await assert.rejects(client.instruments(''), { code: 'invalid_request' });
+	assert.equal(requests.length, 2);
+	assert.equal((await client.capabilities()).publicDisplay, false);
+	assert.equal(jQuantsIssueCode('706A'), '706A0');
+	assert.equal(jQuantsIssueCode('706A1'), '706A1');
+	assert.throws(() => jQuantsIssueCode('0706A0'), /issue code/i);
+});
+
+test('finds a historical listing by exact requested code and date across pages', async () => {
+	const { client, requests } = provider([
+		{ data: [], pagination_key: 'next' },
+		{ data: [master()], pagination_key: '' },
+		{ data: [master('706A1')] },
+		{ data: [], pagination_key: '' }
+	]);
+	assert.equal((await client.instrument('706A', date))?.id, 'jquants:706A0');
+	assert.equal((await client.instrument('706A1', date))?.id, 'jquants:706A1');
+	assert.equal(await client.instrument('99990', date), null);
+	assert.deepEqual(
+		requests.map((url) => [url.pathname, Object.fromEntries(url.searchParams)]),
+		[
+			['/v2/equities/master', { code: '706A0', date }],
+			['/v2/equities/master', { code: '706A0', date, pagination_key: 'next' }],
+			['/v2/equities/master', { code: '706A1', date }],
+			['/v2/equities/master', { code: '99990', date }]
+		]
+	);
+});
+
+test('rejects a substituted listing date or issue code and enforces the lookup request budget', async () => {
+	await assert.rejects(provider([{ data: [master('706A1')] }]).client.instrument('706A', date), {
+		code: 'invalid_response',
+		message: /issue code/i
+	});
+	await assert.rejects(
+		provider([{ data: [{ ...master(), Date: '2026-05-13' }] }]).client.instrument('706A', date),
+		{ code: 'invalid_response', message: /date/i }
+	);
+	const invalid = provider([]);
+	await assert.rejects(invalid.client.instrument('706A', '2026-02-30'), {
+		code: 'invalid_request'
+	});
+	assert.equal(invalid.requests.length, 0);
+	const bounded = provider([{ data: [], pagination_key: 'next' }], 1);
+	await assert.rejects(bounded.client.instrument('706A', date), { code: 'budget_exhausted' });
+	assert.equal(bounded.requests.length, 1);
+});
+
+test('history uses complete raw prices, recorded observation time and deterministic revisions', async () => {
+	const noTrade = {
+		...price(baseCode, '2026-05-11'),
+		O: null,
+		H: null,
+		L: null,
+		C: null,
+		Vo: null,
+		Va: null,
+		AdjC: null
+	};
+	const { client, requests } = provider([
+		{ data: [price(), noTrade], pagination_key: 'second' },
+		{ data: [price(baseCode, '2026-05-08')] },
+		{ data: [{ ...price(), AdjC: 64 }] },
+		{ data: [{ ...price(), C: 127 }] }
+	]);
+	const bars = await client.bars(instrument, '2026-05-08', date);
+	assert.deepEqual(
+		bars.map(({ session }) => session),
+		['2026-05-08', date]
+	);
+	assert.deepEqual(
+		{ ...bars[1], revision: undefined },
+		{
+			session: date,
+			open: 125,
+			high: 128,
+			low: 122,
+			close: 126,
+			volume: 800,
+			availableAt: observation.toISOString(),
+			adjustedClose: null,
+			basis: 'raw',
+			revision: undefined
+		}
+	);
+	assert.equal((await client.bars(instrument, date, date))[0].revision, bars[1].revision);
+	assert.notEqual((await client.bars(instrument, date, date))[0].revision, bars[1].revision);
+	assert.deepEqual(Object.fromEntries(requests[0].searchParams), {
+		code: baseCode,
+		from: '2026-05-08',
+		to: date
+	});
+	assert.equal(requests[0].pathname, '/v2/equities/bars/daily');
+	assert.equal(requests[1].searchParams.get('pagination_key'), 'second');
+	await assert.rejects(client.bars({ ...instrument, symbol: '706A1' }, date, date), /instrument/i);
+	await assert.rejects(
+		client.bars({ ...instrument, id: 'jquants:BAD', symbol: 'BAD' }, date, date),
+		/instrument/i
+	);
+	await assert.rejects(client.bars(instrument, '2026-02-30', date), /range/i);
+	await assert.rejects(client.bars(instrument, '2000-01-01', date), /range/i);
+	assert.equal(requests.length, 4);
+});
+
+test('daily pages join to the master from the requested session and reuse metadata', async () => {
+	const { client, requests } = provider([
+		{ data: [price()], pagination_key: 'more' },
+		{ data: [master()], pagination_key: 'master-more' },
+		{ data: [master('13060', '014'), master('89730', '013')] },
+		{ data: [price('13060'), price('89730')] }
+	]);
+	const first = await client.dailyBatch(date);
+	assert.equal(first.items[0].instrument.symbol, baseCode);
+	assert.equal(first.items[0].bar.session, date);
+	const second = await client.dailyBatch(date, first.cursor);
+	assert.deepEqual(
+		second.items.map(({ instrument }) => instrument.symbol),
+		['13060']
+	);
+	assert.deepEqual(
+		requests.map((url) => [
+			url.pathname,
+			url.searchParams.get('date'),
+			url.searchParams.get('pagination_key')
+		]),
+		[
+			['/v2/equities/bars/daily', date, null],
+			['/v2/equities/master', date, null],
+			['/v2/equities/master', date, 'master-more'],
+			['/v2/equities/bars/daily', date, 'more']
+		]
+	);
+});
+
+test('invalid data and repeated pagination fail without returning a partial history', async () => {
+	const cases = [
+		[{ data: [{ ...price(), C: null }] }, /ohlcv/i],
+		[{ data: [price('706A1')] }, /issue code/i],
+		[{ data: [price(baseCode, '2026-05-11')] }, /date range/i],
+		[{ data: [price(), price()] }, /duplicate/i],
+		[{ data: [], pagination_key: 1 }, /pagination/i]
+	] as const;
+	for (const [body, message] of cases) {
+		await assert.rejects(provider([body]).client.bars(instrument, date, date), message);
+	}
+	const { client, requests } = provider([
+		{ data: [price()], pagination_key: 'repeat' },
+		{ data: [], pagination_key: 'repeat' }
+	]);
+	await assert.rejects(client.bars(instrument, date, date), /pagination/i);
+	assert.equal(requests.length, 2);
+});
+
+test('empty daily responses avoid needless master requests and vendor call budgets bound pagination', async () => {
+	const empty = provider([{ data: [] }]);
+	assert.deepEqual(await empty.client.dailyBatch(date), { items: [] });
+	assert.equal(empty.requests.length, 1);
+
+	const bounded = provider([{ data: [price()], pagination_key: 'second' }], 1);
+	await assert.rejects(bounded.client.bars(instrument, date, date), /budget|limit/i);
+	assert.equal(bounded.requests.length, 1);
+
+	const limited = provider([new Response(testKey, { status: 429 })]);
+	await assert.rejects(limited.client.instruments(), (error: unknown) => {
+		assert.match(String(error), /429|rate.limit/i);
+		assert.ok(!String(error).includes(testKey));
+		return true;
+	});
+	assert.equal(limited.requests.length, 1);
+});

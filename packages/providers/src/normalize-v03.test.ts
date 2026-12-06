@@ -83,6 +83,17 @@ test('preserves raw OHLCV, zero volume and separate string instruments without u
 	}
 });
 
+test('keeps split-adjusted volume available for indicators without claiming raw volume', () => {
+	const [bar] = normalizeV03Bars(jp, [
+		{ ...source, volume: 500, volumeBasis: 'split_adjusted', adjustedClose: null }
+	]);
+	assert.equal(bar.adjustment_policy, 'raw');
+	assert.equal(bar.close_raw, source.close);
+	assert.equal(bar.volume, 500);
+	assert.equal(bar.volume_raw, null);
+	assert.deepEqual(bar.quality_flags, ['split_adjusted_volume']);
+});
+
 test('carries an already adjusted series without inventing raw prices or using isolated adjusted close', () => {
 	for (const basis of ['split_adjusted', 'total_return_adjusted'] as const) {
 		const [row] = normalizeV03Bars(jp, [{ ...source, basis }]);

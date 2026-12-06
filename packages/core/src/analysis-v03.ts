@@ -232,7 +232,9 @@ function turnover(bar: NormalizedBar | null, currency: string) {
 	if (!bar || bar.currency !== currency) return null;
 	const raw = bar.adjustment_policy === 'raw';
 	const close = bar.close_raw ?? (raw ? bar.close : null);
-	const volume = bar.volume_raw ?? (raw ? bar.volume : null);
+	const volume =
+		bar.volume_raw ??
+		(raw && !bar.quality_flags.includes('split_adjusted_volume') ? bar.volume : null);
 	if (!finiteV03(close) || close <= 0 || !finiteV03(volume) || volume < 0) return null;
 	const value = close * volume;
 	return Number.isFinite(value) ? value : null;

@@ -279,6 +279,22 @@ test('applies group and penalty caps without rescaling the surviving groups', ()
 	assert.equal(result.instruments[0].scores.bull.grade, 'B');
 });
 
+test('excludes split-adjusted volume from raw turnover but preserves the legacy raw fallback', () => {
+	const symbol = fixture();
+	for (const bar of symbol.bars) {
+		bar.adjustment_policy = 'raw';
+		bar.volume = bar.volume_raw!;
+		bar.volume_raw = null;
+	}
+	for (const snapshot of symbol.snapshots) snapshot.price_basis = 'raw';
+	const legacy = scan(index, [symbol]);
+	assert.equal(legacy.instruments[0].eligibility.median_turnover, 100_000_000);
+	for (const bar of symbol.bars) bar.quality_flags.push('split_adjusted_volume');
+	const adjusted = scan(index, [symbol]);
+	assert.equal(adjusted.instruments[0].eligibility.reason, 'raw_turnover_unavailable');
+	assert.deepEqual(adjusted.events, []);
+});
+
 test('rejects unavailable raw turnover, low liquidity and gaps in the supplied calendar', () => {
 	const symbol = fixture();
 	symbol.bars[index].volume_raw = null;

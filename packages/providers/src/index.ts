@@ -267,3 +267,8 @@ export async function collectDailyBatch(
 	} while (cursor !== undefined);
 	return { items, pages: cursors.size + 1 };
 }
+
+export { createEodhdProvider } from './eodhd.ts';
+export { createJQuantsProvider, jQuantsIssueCode } from './jquants.ts';
+export { ProviderError } from './live-http.ts';
+export { marketPreviewRequest, previewMarketHistory } from './provider-preview.ts';
