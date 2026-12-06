@@ -156,10 +156,47 @@ export class MarketImportStore {
 		this.bucket = bucket;
 	}
 
-	async save(input: MarketImport): Promise<MarketImportSummary> {
+	async save(input: MarketImport, { id }: { id?: string } = {}): Promise<MarketImportSummary> {
 		const observedAt = validateImport(input);
+		if (id === undefined) return this.insert(input, crypto.randomUUID(), observedAt);
+		if (!id) throw new Error('Invalid market import ID');
+		const previous = await this.findReplay(id, input);
+		if (previous) return previous;
+		try {
+			return await this.insert(input, id, observedAt);
+		} catch (error) {
+			// A conflicting ID aborts the D1 batch before any of its changes become visible.
+			const committed = await this.findReplay(id, input);
+			if (committed) return committed;
+			throw error;
+		}
+	}
+
+	async getImport(id: string): Promise<MarketImportSummary | null> {
+		const row = await this.db
+			.prepare('SELECT * FROM market_import_jobs WHERE id = ?')
+			.bind(id)
+			.first<JobRow>();
+		return row ? summarize(row) : null;
+	}
+
+	private async findReplay(id: string, input: MarketImport): Promise<MarketImportSummary | null> {
+		const job = await this.getImport(id);
+		if (
+			job &&
+			(job.instrument.id !== input.instrument.id || job.from !== input.from || job.to !== input.to)
+		) {
+			throw new Error('Market import ID identifies a different instrument or date range');
+		}
+		return job;
+	}
+
+	private async insert(
+		input: MarketImport,
+		id: string,
+		observedAt: string
+	): Promise<MarketImportSummary> {
 		const { instrument, bars, from, to, requests } = input;
-		const id = crypto.randomUUID();
 		const instrumentJson = JSON.stringify(instrument);
 		const novel = await this.novelBars(instrument.id, bars);
 		const artifactKey = novel.length ? await this.stage(instrument.id, novel) : null;

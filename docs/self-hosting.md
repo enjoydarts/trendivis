@@ -59,6 +59,8 @@ curl --fail --silent http://localhost:8787/cdn-cgi/local/scheduled
 
 Run the curl command in a third terminal while that Worker is running. Refresh the watchlist to see synthetic scan jobs. This mode exercises Cron, Queues, and D1 checkpoints with synthetic pages. It uses no provider credentials and writes no price records. The checked-in Worker configuration defaults to a disabled schedule handler. [Local Cron testing](https://developers.cloudflare.com/workers/configuration/cron-triggers/#test-cron-triggers-locally)
 
+For a private installation with confirmed EODHD API access, the separate scan Worker can be enabled by setting `MARKET_SCAN_MODE` to `eodhd`. Give it the same private `DB` and `HISTORY` bindings and `MARKET_DATA_VAULT_KEY` as the web app, plus its own Queue producer and consumer bindings. It schedules the latest ready US trading session at 16:00 UTC, freezes the enabled US watchlist, and shares the installation's provider budgets. Each symbol uses up to two EODHD requests. Turn the mode back to `disabled` to pause automatic acquisition. Review the remaining allowance before enabling the Worker for a large watchlist.
+
 ## Maintain the installation
 
 - Open **Data connections** after signing in to add a J-Quants or EODHD key. The vault key encrypts these saved provider keys. Keep a secure backup of the vault key separate from D1. If that vault key is lost or replaced, re-enter the provider keys after configuring a new vault key.

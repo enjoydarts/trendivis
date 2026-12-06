@@ -20,12 +20,13 @@ export async function runBudgetedMarketRequest<T>(
 	budget: MarketRequestBudget | null,
 	request: Pick<ReturnType<typeof marketPreviewRequest>, 'provider' | 'maxCalls'>,
 	fetchImpl: typeof fetch,
-	run: (meteredFetch: typeof fetch) => Promise<T>
+	run: (meteredFetch: typeof fetch) => Promise<T>,
+	now: () => Date = () => new Date()
 ): Promise<T | Response> {
 	if (!budget) return unavailable();
 	let reservation;
 	try {
-		reservation = await budget.reserve(request.provider, request.maxCalls);
+		reservation = await budget.reserve(request.provider, request.maxCalls, now());
 	} catch {
 		return unavailable();
 	}
@@ -34,7 +35,7 @@ export async function runBudgetedMarketRequest<T>(
 	let calls = 0;
 	let blocked = false;
 	const meteredFetch: typeof fetch = (input, init) => {
-		if (calls >= reservation.cap || new Date().toISOString().slice(0, 10) !== reservation.day) {
+		if (calls >= reservation.cap || now().toISOString().slice(0, 10) !== reservation.day) {
 			blocked = true;
 			throw new Error('The provider call has no active reservation');
 		}

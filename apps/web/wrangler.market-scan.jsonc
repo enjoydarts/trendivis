@@ -18,6 +18,7 @@
 			"remote": false
 		}
 	],
+	"r2_buckets": [{ "binding": "HISTORY", "bucket_name": "trendivis-fixtures", "remote": false }],
 	"queues": {
 		"producers": [{ "binding": "DAILY_SCANS", "queue": "trendivis-daily-scans-local" }],
 		"consumers": [

@@ -215,6 +215,33 @@ test('concurrent imports with the same prices share one immutable artifact', asy
 	});
 });
 
+test('a concurrent replay of an import ID keeps the committed metadata and observations', async () => {
+	const initial = bar('2026-08-21');
+	const id = 'daily/eodhd/job/AAPL';
+	const { paused, entered, resume } = pauseStage();
+	const changed = { ...instrument, name: 'Losing writer metadata' };
+	const pending = paused.save(
+		{
+			...input([bar('2026-08-21', 'corrected', 105, thirdObservation)], thirdObservation),
+			instrument: changed
+		},
+		{ id }
+	);
+	await entered;
+	const committed = await store.save(input([initial]), { id }).finally(resume);
+	assert.deepEqual(await pending, committed);
+	assert.deepEqual(await store.getImport(id), committed);
+	assert.deepEqual(await store.save(input([], fourthObservation), { id }), committed);
+	await assert.rejects(
+		store.save({ ...input([]), from: '2026-08-20' }, { id }),
+		/different instrument or date range/
+	);
+	assert.deepEqual(await store.listImports(), [committed]);
+	assert.deepEqual((await store.history(instrument.id))?.bars, [initial]);
+	assert.deepEqual(await store.getInstrument(instrument.id), instrument);
+	assert.equal(await store.getImport('missing-import'), null);
+});
+
 test('overlapping jobs use price-page times independently for each session', async () => {
 	const earlyPage = bar('2026-08-19');
 	const latePage = bar('2026-08-21', 'late', 106, thirdObservation);

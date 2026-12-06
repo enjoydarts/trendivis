@@ -57,7 +57,8 @@ export function marketPreviewRequest(
 export async function fetchMarketHistory(
 	request: MarketPreviewRequest,
 	apiKey: string,
-	fetchImpl: typeof fetch = globalThis.fetch
+	fetchImpl: typeof fetch = globalThis.fetch,
+	now: () => Date = () => new Date()
 ) {
 	const { provider, symbol, from, to, maxCalls } = marketPreviewRequest(
 		request.provider,
@@ -71,7 +72,7 @@ export async function fetchMarketHistory(
 		requests++;
 		return fetchImpl(input, init);
 	};
-	const config = { apiKey, maxCalls, fetch: countedFetch };
+	const config = { apiKey, maxCalls, fetch: countedFetch, now };
 	const source =
 		provider === 'jquants'
 			? { kind: 'jquants' as const, client: createJQuantsProvider(config) }

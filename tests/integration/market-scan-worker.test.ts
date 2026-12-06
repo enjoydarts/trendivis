@@ -212,6 +212,31 @@ test('fixture delivery advances two JP pages and duplicate job IDs leave complet
 	assert.equal(priceWrites, 0);
 });
 
+test('the explicit EODHD mode schedules US work and requires the shared vault', async () => {
+	const queue = fixtureQueue('eodhd');
+	await queue.schedule('2026-12-08T16:00:00Z');
+	const jobs = await store.listRecent();
+	assert.equal(jobs.length, 1);
+	assert.partialDeepStrictEqual(jobs[0], {
+		provider: 'eodhd',
+		exchange: 'US',
+		mode: 'live',
+		sessionDate: '2026-12-07'
+	});
+	const message = { jobId: jobs[0].id };
+	assert.deepEqual(queue.messages, [message]);
+	assert.deepEqual(await queue.deliver(message), { acknowledgements: [message], retries: [] });
+	assert.equal((await store.get(jobs[0].id))?.status, 'failed');
+	assert.partialDeepStrictEqual((await store.listSymbols(jobs[0].id))[0], {
+		status: 'failed',
+		errorCode: 'not_configured'
+	});
+	assert.equal(
+		await db.prepare('SELECT COUNT(*) AS count FROM market_import_jobs').first('count'),
+		0
+	);
+});
+
 function byJobId(left: ScanMessage, right: ScanMessage) {
 	return left.jobId.localeCompare(right.jobId);
 }
