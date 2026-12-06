@@ -270,5 +270,9 @@ export async function collectDailyBatch(
 
 export { createEodhdProvider } from './eodhd.ts';
 export { createJQuantsProvider, jQuantsIssueCode } from './jquants.ts';
-export { ProviderError } from './live-http.ts';
-export { marketPreviewRequest, previewMarketHistory } from './provider-preview.ts';
+export { isProviderSession, ProviderError } from './live-http.ts';
+export {
+	fetchMarketHistory,
+	marketPreviewRequest,
+	previewMarketHistory
+} from './provider-preview.ts';

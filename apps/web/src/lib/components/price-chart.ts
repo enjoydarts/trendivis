@@ -13,6 +13,7 @@ import {
 import type { Locale } from '$lib/ui';
 
 export const paneWeights = [5, 1.35, 1.7, 2.35];
+export const priceVolumePaneWeights = paneWeights.slice(0, 2);
 export const timeAxisHeight = 30;
 const priceScaleWidth = 68;
 const lineColors = {
@@ -39,7 +40,11 @@ function palette(host: HTMLElement) {
 	};
 }
 
-export function createPriceChart(host: HTMLElement, inspect: (index: number) => void) {
+export function createPriceChart(
+	host: HTMLElement,
+	inspect: (index: number) => void,
+	showIndicators = true
+) {
 	let colors = palette(host);
 	const chart = createChart(host, {
 		autoSize: true,
@@ -55,7 +60,8 @@ export function createPriceChart(host: HTMLElement, inspect: (index: number) => 
 		handleScroll: { mouseWheel: false, vertTouchDrag: false },
 		handleScale: { mouseWheel: false, axisPressedMouseMove: { price: false, time: true } }
 	});
-	for (const [index, weight] of paneWeights.entries()) {
+	const weights = showIndicators ? paneWeights : priceVolumePaneWeights;
+	for (const [index, weight] of weights.entries()) {
 		const pane = index === 0 ? chart.panes()[0] : chart.addPane();
 		pane?.setStretchFactor(weight);
 	}
@@ -66,12 +72,11 @@ export function createPriceChart(host: HTMLElement, inspect: (index: number) => 
 		{ priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false },
 		1
 	);
-	const histogram = chart.addSeries(
-		HistogramSeries,
-		{ lastValueVisible: false, priceLineVisible: false },
-		3
-	);
-	const priceLines = Object.entries(lineColors).map(([key, variable]) => ({
+	const histogram = showIndicators
+		? chart.addSeries(HistogramSeries, { lastValueVisible: false, priceLineVisible: false }, 3)
+		: undefined;
+	const indicatorColors = showIndicators ? Object.entries(lineColors) : [];
+	const priceLines = indicatorColors.map(([key, variable]) => ({
 		key: key as keyof typeof lineColors,
 		variable,
 		series: chart.addSeries(
@@ -89,27 +94,31 @@ export function createPriceChart(host: HTMLElement, inspect: (index: number) => 
 			key === 'rsi14' ? 2 : key.startsWith('macd') ? 3 : 0
 		)
 	}));
-	const rsi = priceLines.find(({ key }) => key === 'rsi14')!.series;
-	const referenceLines = [30, 70].map((price) =>
-		rsi.createPriceLine({
-			price,
-			lineStyle: LineStyle.Dashed,
-			lineWidth: 1,
-			axisLabelVisible: true
-		})
-	);
-	referenceLines.push(
-		histogram.createPriceLine({
-			price: 0,
-			lineStyle: LineStyle.Dashed,
-			lineWidth: 1,
-			axisLabelVisible: false
-		})
-	);
+	const rsi = priceLines.find(({ key }) => key === 'rsi14')?.series;
+	const referenceLines = rsi
+		? [30, 70].map((price) =>
+				rsi.createPriceLine({
+					price,
+					lineStyle: LineStyle.Dashed,
+					lineWidth: 1,
+					axisLabelVisible: true
+				})
+			)
+		: [];
+	if (histogram) {
+		referenceLines.push(
+			histogram.createPriceLine({
+				price: 0,
+				lineStyle: LineStyle.Dashed,
+				lineWidth: 1,
+				axisLabelVisible: false
+			})
+		);
+	}
 	candles.priceScale().applyOptions({ scaleMargins: { top: 0.1, bottom: 0.08 } });
 	volume.priceScale().applyOptions({ scaleMargins: { top: 0.36, bottom: 0 } });
-	rsi.priceScale().applyOptions({ scaleMargins: { top: 0.28, bottom: 0.03 } });
-	histogram.priceScale().applyOptions({ scaleMargins: { top: 0.43, bottom: 0.05 } });
+	rsi?.priceScale().applyOptions({ scaleMargins: { top: 0.28, bottom: 0.03 } });
+	histogram?.priceScale().applyOptions({ scaleMargins: { top: 0.43, bottom: 0.05 } });
 	const markers = createSeriesMarkers(candles, [], { autoScale: true });
 	let points: ChartPoint[] = [];
 	let markedSession: string | undefined;
@@ -123,7 +132,7 @@ export function createPriceChart(host: HTMLElement, inspect: (index: number) => 
 					: { time, value, color: (close >= open ? colors.up : colors.down) + '88' }
 			)
 		);
-		histogram.setData(
+		histogram?.setData(
 			points.map(({ session: time, macdHistogram: value }) =>
 				value === null
 					? { time }

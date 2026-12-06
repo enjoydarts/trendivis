@@ -45,6 +45,12 @@ Generate a 32-byte encryption key once per installation with `openssl rand -base
 
 Apply the D1 migrations before first use. Trendivis encrypts provider API keys with AES-256-GCM before writing to D1 and uses a fresh nonce per write. The settings page displays only whether a key is saved. Keep a secure backup of the encryption secret. If it is lost, re-enter the provider keys using a new encryption secret.
 
+## Import daily market prices
+
+After signing in, open **Market data**, select a provider with a saved key, and enter one symbol and up to 31 calendar days covered by your plan. Use a Japanese trading day as the starting date for J-Quants. The result shows how many bars were received, saved, and already known, and how many provider requests were made. Open the symbol to view its daily candles and volume.
+
+Imports run only when the owner submits the form. Prices are saved in the private R2 history bucket. D1 records the provider, requested dates, observation time, and revisions. The analysis and signals workspace continues to use synthetic data. See the [provider guide](packages/providers/README.md) for the request limits and data semantics.
+
 ## Development checks
 
 ```sh
@@ -63,9 +69,9 @@ Set `PLAYWRIGHT_CHANNEL=chrome` to use an existing Google Chrome installation. T
 
 - `apps/web` contains the SvelteKit interface and same-origin API for Cloudflare Workers.
 - `packages/core` calculates indicators, scores, and outcomes without I/O.
-- `packages/providers` contains the CSV parser and synthetic US and JP adapters.
+- `packages/providers` contains the CSV parser, synthetic adapters, and J-Quants and EODHD adapters.
 - `packages/contracts` defines the shared data types.
-- `migrations` contains the fixture metadata schema. Historical bars are stored through the R2 interface.
+- `migrations` contains the metadata, authentication, credentials, and market import schemas. Historical bars are stored through the R2 interface.
 - `workers/analysis` contains the offline Python feature engine, fixture batch runner, and benchmarks.
 
 ## License

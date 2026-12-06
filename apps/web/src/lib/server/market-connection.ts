@@ -30,7 +30,9 @@ function vaultUnavailable() {
 	return apiError(503, 'vault_unavailable', 'Provider API key storage is unavailable');
 }
 
-async function readConnectionBody(request: Request): Promise<Record<string, unknown> | null> {
+export async function readMarketRequestBody(
+	request: Request
+): Promise<Record<string, unknown> | null> {
 	if (
 		!request.body ||
 		request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json'
@@ -62,6 +64,14 @@ async function readConnectionBody(request: Request): Promise<Record<string, unkn
 	}
 }
 
+export function marketProviderErrorResponse(error: unknown, fallbackMessage: string): Response {
+	if (error instanceof ProviderError) {
+		const [status, message] = providerErrors[error.code];
+		return apiError(status, `provider_${error.code}`, message);
+	}
+	return apiError(502, 'provider_error', fallbackMessage);
+}
+
 async function runPreview(
 	previewRequest: ReturnType<typeof marketPreviewRequest>,
 	apiKey: string,
@@ -70,11 +80,7 @@ async function runPreview(
 	try {
 		return json(await previewMarketHistory(previewRequest, apiKey, fetchImpl));
 	} catch (error) {
-		if (error instanceof ProviderError) {
-			const [status, message] = providerErrors[error.code];
-			return apiError(status, `provider_${error.code}`, message);
-		}
-		return apiError(502, 'provider_error', 'The provider preview could not be completed');
+		return marketProviderErrorResponse(error, 'The provider preview could not be completed');
 	}
 }
 
@@ -89,7 +95,7 @@ export async function postMarketConnection(
 	if (!authOrigin || !passkeySession)
 		return apiError(401, 'authentication_required', 'Sign in to continue');
 
-	const body = await readConnectionBody(request);
+	const body = await readMarketRequestBody(request);
 	if (!body) return apiError(400, 'invalid_request', 'Use a valid market connection JSON request');
 	const { action, provider, symbol, from, to, apiKey, maxCalls } = body;
 	if (provider !== 'jquants' && provider !== 'eodhd')

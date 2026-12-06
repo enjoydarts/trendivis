@@ -54,7 +54,7 @@ export function marketPreviewRequest(
 	};
 }
 
-export async function previewMarketHistory(
+export async function fetchMarketHistory(
 	request: MarketPreviewRequest,
 	apiKey: string,
 	fetchImpl: typeof fetch = globalThis.fetch
@@ -87,7 +87,21 @@ export async function previewMarketHistory(
 			'Instrument was not found in the provider listing'
 		);
 	}
-	const bars = normalizeV03Bars(instrument, await source.client.bars(instrument, from, to));
+	const bars = await source.client.bars(instrument, from, to);
+	return { instrument, bars, requests };
+}
+
+export async function previewMarketHistory(
+	request: MarketPreviewRequest,
+	apiKey: string,
+	fetchImpl: typeof fetch = globalThis.fetch
+) {
+	const {
+		instrument,
+		bars: rawBars,
+		requests
+	} = await fetchMarketHistory(request, apiKey, fetchImpl);
+	const bars = normalizeV03Bars(instrument, rawBars);
 	const lastObservedAt = bars.reduce<string | null>(
 		(latest, bar) =>
 			latest === null || Date.parse(bar.available_at) > Date.parse(latest)
@@ -96,8 +110,8 @@ export async function previewMarketHistory(
 		null
 	);
 	return {
-		provider,
-		symbol,
+		provider: request.provider,
+		symbol: instrument.symbol,
 		currency: instrument.currency,
 		requests,
 		bars: bars.length,

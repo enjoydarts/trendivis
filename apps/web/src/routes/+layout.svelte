@@ -12,13 +12,15 @@
 	let menu = $state<HTMLDialogElement>();
 	let t = $derived(messages[data.locale]);
 	let returnTo = $derived(page.url.pathname + page.url.search);
-	const sections = new Map<string, 'signals' | 'analysis' | 'connections' | 'passkeys'>([
+	type Section = 'signals' | 'analysis' | 'marketData' | 'connections' | 'passkeys';
+	const sections = new Map<string, Section>([
 		['signals', 'signals'],
 		['analysis', 'analysis'],
+		['market-data', 'marketData'],
 		['connections', 'connections'],
 		['passkeys', 'passkeys']
 	]);
-	let route: 'overview' | 'signals' | 'analysis' | 'connections' | 'passkeys' = $derived(
+	let route: Section | 'overview' = $derived(
 		sections.get(page.url.pathname.split('/')[1]) ?? 'overview'
 	);
 	let nextTheme: 'light' | 'dark' = $derived(data.theme === 'dark' ? 'light' : 'dark');
@@ -46,6 +48,11 @@
 		<a href={resolve('/analysis')} aria-current={route === 'analysis' ? 'page' : undefined}
 			><Icon name="lab" /> {t.analysis}</a
 		>
+		{#if data.signedIn}
+			<a href={resolve('/market-data')} aria-current={route === 'marketData' ? 'page' : undefined}
+				><Icon name="calendar" /> {t.marketData}</a
+			>
+		{/if}
 		<a href={resolve('/connections')} aria-current={route === 'connections' ? 'page' : undefined}
 			><Icon name="plug" /> {t.connections}</a
 		>
@@ -138,7 +145,10 @@
 					<span class="context-slash" aria-hidden="true">/</span>
 					<span class="desktop-context current-context">{t[route]}</span>
 				</div>
-				<span class="fixture-label"><Icon name="lab" size={15} /> <span>{t.synthetic}</span></span>
+				{#if route !== 'marketData'}
+					<span class="fixture-label"><Icon name="lab" size={15} /> <span>{t.synthetic}</span></span
+					>
+				{/if}
 			</header>
 
 			<main id="main" class="main-content" tabindex="-1">

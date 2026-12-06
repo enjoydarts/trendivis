@@ -1,12 +1,14 @@
 # Market data providers
 
-Trendivis ships fixture adapters and optional, read-only HTTP adapters for J-Quants V2 and EODHD. The analysis workspace continues to use synthetic data. Use the one-instrument diagnostic to verify a configured provider and inspect metadata before wiring bulk ingestion.
+Trendivis ships fixture adapters and optional, read-only HTTP adapters for J-Quants V2 and EODHD. The analysis workspace uses synthetic data. Private market data pages support manual daily price imports.
 
 ## Check from the app
 
 Open **Data connections** after [enabling owner sign-in with passkeys](../../README.md#owner-sign-in-with-passkeys) and [setting up credential encryption](../../README.md#save-market-data-credentials). Register the provider API key in that page. Trendivis stores it encrypted and clears the input after saving. The key can be replaced or removed in the same page.
 
 To verify a saved key, choose the provider, a symbol, and a trading date. The result shows the call count and dates returned. The diagnostic does not persist the returned historical bars.
+
+To save daily prices, open **Market data** and submit one symbol and date range. Trendivis writes unique daily revisions to private R2 storage and records the source and observations in D1. Repeated prices use the existing revision. Open the chart from the import result to view the requested date range. The symbol list opens the latest stored history. Each chart reads up to 400 sessions and 20 R2 objects and shows when more history exists.
 
 ## Preview a request
 

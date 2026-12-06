@@ -2,23 +2,78 @@ import { expect, test, type Page } from '@playwright/test';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { getPlatformProxy } from '../../apps/web/node_modules/wrangler/wrangler-dist/cli.js';
+import {
+	MarketImportStore,
+	type MarketImportSummary
+} from '../../apps/web/src/lib/server/market-import-store.ts';
 
 const setupKey = 'local-playwright-test-fixture-token-00001';
 const api = '/api/v1/auth/';
 const protectedApi = '/api/v1/analysis/runs';
 const connectionApi = '/api/v1/market-connection';
+const importApi = '/api/v1/market-import';
+const importedSymbol = 'eodhd:US:AAPL';
+const chartPath = '/market-data/' + importedSymbol;
+const firstSession = '2026-08-19';
+const lastSession = '2026-08-20';
+const observedAt = '2026-08-21T00:00:00.000Z';
 const appDirectory = fileURLToPath(new URL('../../apps/web/', import.meta.url));
 const wrangler = join(appDirectory, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
+const migrationsDirectory = fileURLToPath(new URL('../../migrations/', import.meta.url));
 let state: string | undefined;
 let worker: ChildProcess | undefined;
 let port: number;
 let origin: string;
+let importedHistory: MarketImportSummary;
+
+async function seedImportedHistory(configPath: string, directory: string) {
+	const proxy = await getPlatformProxy<{ DB: D1Database; HISTORY: R2Bucket }>({
+		configPath,
+		envFiles: [],
+		persist: { path: join(directory, 'v3') },
+		remoteBindings: false
+	});
+	try {
+		return await new MarketImportStore(proxy.env.DB, proxy.env.HISTORY).save({
+			instrument: {
+				id: importedSymbol,
+				provider: 'eodhd',
+				symbol: 'AAPL',
+				name: 'Apple Inc.',
+				market: 'US',
+				mic: 'XNAS',
+				currency: 'USD',
+				timezone: 'America/New_York',
+				asset: 'stock'
+			},
+			bars: [firstSession, lastSession].map((session, index) => ({
+				session,
+				open: 100 + index,
+				high: 110 + index,
+				low: 98 + index,
+				close: index === 0 ? 101.24 : 107.51,
+				volume: 4_100 + index,
+				adjustedClose: null,
+				availableAt: observedAt,
+				basis: 'raw',
+				revision: 'browser-test-' + index
+			})),
+			from: firstSession,
+			to: lastSession,
+			requests: 2,
+			observedAt
+		});
+	} finally {
+		await proxy.dispose();
+	}
+}
 
 test.beforeAll(async () => {
 	test.setTimeout(90_000);
@@ -32,15 +87,38 @@ test.beforeAll(async () => {
 	listener.close();
 	await closed;
 	state = await mkdtemp(join(tmpdir(), 'trendivis-auth-e2e-'));
+	const configPath = join(state, 'wrangler.json');
+	const assets = join(appDirectory, '.svelte-kit', 'cloudflare');
+	await writeFile(
+		configPath,
+		JSON.stringify({
+			name: 'trendivis-auth-e2e',
+			main: join(assets, '_worker.js'),
+			compatibility_date: '2026-11-01',
+			send_metrics: false,
+			assets: { binding: 'ASSETS', directory: assets },
+			d1_databases: [
+				{
+					binding: 'DB',
+					database_name: 'trendivis-auth-e2e',
+					database_id: '00000000-0000-4000-8000-000000000001',
+					migrations_dir: migrationsDirectory,
+					remote: false
+				}
+			],
+			r2_buckets: [{ binding: 'HISTORY', bucket_name: 'trendivis-auth-e2e', remote: false }]
+		})
+	);
 	const options = {
-		cwd: appDirectory,
+		cwd: state,
 		env: { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false' }
 	};
-	const local = ['--local', '--persist-to', state];
+	const local = ['--config', configPath, '--local', '--persist-to', state];
 	execFileSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'DB', ...local], {
 		...options,
 		timeout: 60_000
 	});
+	importedHistory = await seedImportedHistory(configPath, state);
 	const child = spawn(
 		process.execPath,
 		[
@@ -122,6 +200,17 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		data: {}
 	});
 	expect(anonymousConnection.status()).toBe(401);
+	const anonymousImport = await page.request.post(origin + importApi, {
+		headers: { origin },
+		data: {}
+	});
+	expect(anonymousImport.status()).toBe(401);
+	for (const path of ['/market-data', chartPath]) {
+		const response = await page.request.get(origin + path, { maxRedirects: 0 });
+		expect(response.status()).toBe(303);
+		expect(response.headers()['location']).toBe('/login');
+		expect(response.headers()['cache-control']).toContain('no-store');
+	}
 	await page.goto(origin + '/connections');
 	await expect(page).toHaveURL(origin + '/login');
 	expect((await post(page, 'setup-options', {})).status).toBe(403);
@@ -266,6 +355,62 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	await expect(page.getByRole('heading', { name: 'Check result' })).toBeVisible();
 	await expect(apiKey).toHaveValue('');
 	await page.unroute(origin + connectionApi);
+
+	await test.step('import from a saved connection and open the stored daily chart', async () => {
+		const foreignImport = await page.request.post(origin + importApi, {
+			headers: { origin: 'http://untrusted.invalid' },
+			data: {}
+		});
+		expect(foreignImport.status()).toBe(403);
+		const invalidImport = await page.request.post(origin + importApi, {
+			headers: { origin },
+			data: {}
+		});
+		expect(invalidImport.status()).toBe(400);
+
+		await page.goto(origin + '/market-data');
+		await expect(page.getByRole('heading', { name: 'Market data' })).toBeVisible();
+		await expect(page.getByRole('link', { name: /AAPL.*Apple Inc\./ })).toBeVisible();
+		await page.getByLabel('Market and provider').selectOption('eodhd');
+		await page.getByRole('textbox', { name: 'Symbol', exact: true }).fill('AAPL.US');
+		await page.getByLabel('Start date').fill(firstSession);
+		await page.getByLabel('End date').fill(lastSession);
+		await page.route(origin + importApi, (route) => route.fulfill({ json: importedHistory }));
+		const [importRequest] = await Promise.all([
+			page.waitForRequest(origin + importApi),
+			page.getByRole('button', { name: 'Import daily prices' }).click()
+		]);
+		expect(importRequest.method()).toBe('POST');
+		expect(importRequest.postDataJSON()).toEqual({
+			provider: 'eodhd',
+			symbol: 'AAPL.US',
+			from: firstSession,
+			to: lastSession
+		});
+		await expect(page.getByRole('status')).toHaveText('Import complete.');
+		await page.unroute(origin + importApi);
+		await page.getByRole('link', { name: 'View chart' }).click();
+		await expect(page.getByRole('heading', { name: 'AAPL' })).toBeVisible();
+		expect(new URL(page.url()).searchParams.get('from')).toBe(firstSession);
+		expect(new URL(page.url()).searchParams.get('to')).toBe(lastSession);
+		await expect(page.getByText('Apple Inc. · United States · USD')).toBeVisible();
+		const chart = page.getByRole('img', { name: 'Daily price chart' });
+		await expect(chart.locator('canvas').first()).toBeVisible();
+		const sessionControl = page.getByRole('slider', { name: 'Inspect a chart session' });
+		await sessionControl.press('End');
+		await expect(page.getByText('107.51', { exact: true })).toBeVisible();
+		await sessionControl.press('Home');
+		await expect(page.getByText('101.24', { exact: true })).toBeVisible();
+		await expect(page.getByText('SMA 20', { exact: true })).toHaveCount(0);
+		await expect(page.getByText('MACD', { exact: true })).toHaveCount(0);
+		await page.getByRole('button', { name: '日本語' }).click();
+		await expect(page.getByRole('heading', { name: '価格履歴' })).toBeVisible();
+		await expect(page.getByText(/Apple Inc\./)).toBeVisible();
+		await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+		await page.getByRole('button', { name: 'ライトテーマ' }).click();
+		await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+		await expect(page.getByRole('img', { name: '日足価格チャート' })).toBeVisible();
+	});
 
 	const removed = await page.request.post(origin + connectionApi, {
 		headers: { origin },

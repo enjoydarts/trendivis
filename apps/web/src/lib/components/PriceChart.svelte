@@ -1,20 +1,27 @@
 <script lang="ts">
 	import type { ChartPoint } from '@trendivis/contracts';
 	import { messages, number, type Locale } from '$lib/ui';
-	import { createPriceChart, paneWeights, timeAxisHeight } from './price-chart';
+	import {
+		createPriceChart,
+		paneWeights,
+		priceVolumePaneWeights,
+		timeAxisHeight
+	} from './price-chart';
 
 	let {
 		daily,
 		weekly,
 		session,
 		currency,
-		locale
+		locale,
+		showIndicators = true
 	}: {
 		daily: ChartPoint[];
-		weekly: ChartPoint[];
+		weekly?: ChartPoint[];
 		session: string;
 		currency: string;
 		locale: Locale;
+		showIndicators?: boolean;
 	} = $props();
 
 	const labels = {
@@ -44,7 +51,8 @@
 	let controller: ReturnType<typeof createPriceChart> | undefined;
 	let t = $derived(messages[locale]);
 	let chartLabels = $derived(labels[locale]);
-	let points = $derived(timeframe === 'daily' ? daily : weekly);
+	let points = $derived(timeframe === 'daily' ? daily : (weekly ?? daily));
+	let weights = $derived(showIndicators ? paneWeights : priceVolumePaneWeights);
 	let selectedIndex = $derived(selection?.points === points ? selection.index : points.length - 1);
 	let bar = $derived(points[selectedIndex]);
 	let signalDate = $derived(points.find((point) => point.session === session)?.session);
@@ -56,9 +64,13 @@
 	}
 
 	function attachChart(host: HTMLElement) {
-		const instance = createPriceChart(host, (index) => {
-			selection = { points, index };
-		});
+		const instance = createPriceChart(
+			host,
+			(index) => {
+				selection = { points, index };
+			},
+			showIndicators
+		);
 		controller = instance;
 		$effect(() => instance.setData(points, signalDate, locale));
 		return () => {
@@ -72,16 +84,18 @@
 	<div class="panel-head">
 		<div>
 			<h2>{t.priceHistory}</h2>
-			<p class="small muted">{t.confirmed} · {currency}</p>
+			<p class="small muted">{showIndicators ? t.confirmed : t.daily} · {currency}</p>
 		</div>
-		<div class="segment" role="group" aria-label={t.priceHistory}>
-			<button aria-pressed={timeframe === 'daily'} onclick={() => setFrame('daily')}
-				>{t.daily}</button
-			>
-			<button aria-pressed={timeframe === 'weekly'} onclick={() => setFrame('weekly')}
-				>{t.weekly}</button
-			>
-		</div>
+		{#if weekly}
+			<div class="segment" role="group" aria-label={t.priceHistory}>
+				<button aria-pressed={timeframe === 'daily'} onclick={() => setFrame('daily')}
+					>{t.daily}</button
+				>
+				<button aria-pressed={timeframe === 'weekly'} onclick={() => setFrame('weekly')}
+					>{t.weekly}</button
+				>
+			</div>
+		{/if}
 	</div>
 
 	{#if bar}
@@ -105,20 +119,22 @@
 					<dd>{number(bar.close, locale, 2)}</dd>
 				</div>
 			</dl>
-			<dl class="values moving-averages">
-				{#each averages as average (average.key)}
-					<div class={average.color}>
-						<dt class="swatch">{average.label}</dt>
-						<dd>{number(bar[average.key], locale, 2)}</dd>
-					</div>
-				{/each}
-				{#if signalDate}
-					<div class="signal">
-						<dt class="dot">{t.signalMarker}</dt>
-						<dd><time class="numeric" datetime={signalDate}>{signalDate}</time></dd>
-					</div>
-				{/if}
-			</dl>
+			{#if showIndicators}
+				<dl class="values moving-averages">
+					{#each averages as average (average.key)}
+						<div class={average.color}>
+							<dt class="swatch">{average.label}</dt>
+							<dd>{number(bar[average.key], locale, 2)}</dd>
+						</div>
+					{/each}
+					{#if signalDate}
+						<div class="signal">
+							<dt class="dot">{t.signalMarker}</dt>
+							<dd><time class="numeric" datetime={signalDate}>{signalDate}</time></dd>
+						</div>
+					{/if}
+				</dl>
+			{/if}
 		</div>
 
 		<div class="plots">
@@ -130,7 +146,7 @@
 			></div>
 			<div
 				class="pane-readouts"
-				style:grid-template-rows={paneWeights.map((weight) => weight + 'fr').join(' ')}
+				style:grid-template-rows={weights.map((weight) => weight + 'fr').join(' ')}
 				style:bottom={timeAxisHeight + 'px'}
 			>
 				<dl class="values volume">
@@ -139,26 +155,28 @@
 						<dd>{number(bar.volume, locale)}</dd>
 					</div>
 				</dl>
-				<dl class="values rsi">
-					<div class="b">
-						<dt class="swatch">{t.rsi}</dt>
-						<dd>{number(bar.rsi14, locale, 1)}</dd>
-					</div>
-				</dl>
-				<dl class="values macd">
-					<div class="c">
-						<dt class="swatch">{t.macd}</dt>
-						<dd>{number(bar.macd, locale, 2)}</dd>
-					</div>
-					<div class="a">
-						<dt class="swatch">{chartLabels.macdSignal}</dt>
-						<dd>{number(bar.macdSignal, locale, 2)}</dd>
-					</div>
-					<div>
-						<dt class="blocks">{chartLabels.histogram}</dt>
-						<dd>{number(bar.macdHistogram, locale, 2)}</dd>
-					</div>
-				</dl>
+				{#if showIndicators}
+					<dl class="values rsi">
+						<div class="b">
+							<dt class="swatch">{t.rsi}</dt>
+							<dd>{number(bar.rsi14, locale, 1)}</dd>
+						</div>
+					</dl>
+					<dl class="values macd">
+						<div class="c">
+							<dt class="swatch">{t.macd}</dt>
+							<dd>{number(bar.macd, locale, 2)}</dd>
+						</div>
+						<div class="a">
+							<dt class="swatch">{chartLabels.macdSignal}</dt>
+							<dd>{number(bar.macdSignal, locale, 2)}</dd>
+						</div>
+						<div>
+							<dt class="blocks">{chartLabels.histogram}</dt>
+							<dd>{number(bar.macdHistogram, locale, 2)}</dd>
+						</div>
+					</dl>
+				{/if}
 			</div>
 		</div>
 
