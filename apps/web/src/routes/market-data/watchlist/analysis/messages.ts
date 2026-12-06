@@ -4,6 +4,23 @@ export const watchlistAnalysisMessages = {
 		description: 'Prepare confirmed prices for active Japanese watchlist symbols and TOPIX.',
 		watchlist: 'Watchlist',
 		session: 'Trading date',
+		schedule: 'Scheduled analysis',
+		scheduleStatus: {
+			waiting: 'Waiting to prepare',
+			preparing: 'Preparing inputs',
+			queued: 'Submitted for analysis',
+			blocked: 'Preparation stopped'
+		},
+		scheduleReasons: {
+			scan_unavailable: 'The indexed Japan market scan is unavailable.',
+			watchlist_empty: 'Enable a Japanese symbol on the watchlist.',
+			watchlist_limit: 'The enabled Japanese watchlist exceeds the preparation limit.',
+			watchlist_no_eligible_inputs: 'No watchlist symbols have confirmed history for this date.',
+			storage_unavailable: 'Stored market data is temporarily unavailable.',
+			private_analysis_instrument_not_found: 'TOPIX prices are needed for this trading date.'
+		},
+		scheduleNextCheck: 'Next check after',
+		openScheduledPreparation: 'Open scheduled preparation',
 		prepare: 'Prepare watchlist data',
 		preparation: 'Preparation',
 		advance: 'Advance preparation',
@@ -60,6 +77,23 @@ export const watchlistAnalysisMessages = {
 		description: 'ウォッチリストで有効な日本銘柄と TOPIX の確認済み価格を準備します。',
 		watchlist: 'ウォッチリスト',
 		session: '取引日',
+		schedule: '定期分析',
+		scheduleStatus: {
+			waiting: '準備待ち',
+			preparing: '入力を準備中',
+			queued: '分析ジョブを登録済み',
+			blocked: '準備を停止しました'
+		},
+		scheduleReasons: {
+			scan_unavailable: '日本市場スキャンの索引が利用できません。',
+			watchlist_empty: 'ウォッチリストの日本銘柄を有効にしてください。',
+			watchlist_limit: '有効な日本銘柄が準備上限を超えています。',
+			watchlist_no_eligible_inputs: 'この取引日の確認済みの価格履歴を持つ銘柄がありません。',
+			storage_unavailable: '保存済みの市場データを一時的に利用できません。',
+			private_analysis_instrument_not_found: 'この取引日のTOPIXの日足が必要です。'
+		},
+		scheduleNextCheck: '次回確認の目安',
+		openScheduledPreparation: '定期分析の準備を開く',
 		prepare: 'ウォッチリストのデータを準備',
 		preparation: '準備状況',
 		advance: '準備を進める',

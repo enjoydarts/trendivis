@@ -5,6 +5,7 @@ import {
 	privateWatchlistLimit,
 	WatchlistPreparationError
 } from '$lib/server/v03/watchlist-preparation.ts';
+import { PrivateWatchlistSchedule } from '$lib/server/v03/watchlist-schedule.ts';
 import { WatchlistAnalysisWorkspace } from '$lib/server/v03/watchlist-workspace.ts';
 import { AnalysisRequestError } from '$lib/server/v03/workspace.ts';
 import type { Actions, PageServerLoad } from './$types';
@@ -54,13 +55,14 @@ export const load: PageServerLoad = async (event) => {
 	const { env } = requireMarketData(event);
 	const selected = selection(event.url);
 	const workspace = new WatchlistAnalysisWorkspace(env.DB, env.HISTORY);
-	const [preparation, publication] = await Promise.all([
+	const [preparation, publication, scheduled] = await Promise.all([
 		selected.preparationId
 			? workspace.preparation.get(selected.preparationId)
 			: selected.runKey
 				? null
 				: workspace.preparation.latest(),
-		workspace.batch.getPublished('JP', selected.date ?? undefined)
+		workspace.batch.getPublished('JP', selected.date ?? undefined),
+		new PrivateWatchlistSchedule(env.DB, env.HISTORY).latest()
 	]).catch(() => error(503, 'Watchlist analysis storage is unavailable'));
 
 	if (
@@ -95,6 +97,7 @@ export const load: PageServerLoad = async (event) => {
 	return {
 		selected: { ...selected, preparationId: preparation?.id ?? null, runKey },
 		preparation,
+		scheduled,
 		limit: privateWatchlistLimit,
 		run: run
 			? {

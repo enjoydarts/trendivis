@@ -1,0 +1,37 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "trendivis-watchlist-analysis-local",
+	"main": "src/watchlist-analysis-worker.ts",
+	"compatibility_date": "2026-11-01",
+	"send_metrics": false,
+	"workers_dev": false,
+	"preview_urls": false,
+	"vars": { "WATCHLIST_ANALYSIS_MODE": "disabled" },
+	"triggers": { "crons": ["*/5 * * * *"] },
+	"observability": { "enabled": true, "traces": { "enabled": true } },
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "trendivis-fixtures",
+			"database_id": "00000000-0000-4000-8000-000000000001",
+			"migrations_dir": "../../migrations",
+			"remote": false
+		}
+	],
+	"r2_buckets": [{ "binding": "HISTORY", "bucket_name": "trendivis-fixtures", "remote": false }],
+	"queues": {
+		"producers": [
+			{ "binding": "WATCHLIST_ANALYSIS_JOBS", "queue": "trendivis-watchlist-analysis-local" }
+		],
+		"consumers": [
+			{
+				"queue": "trendivis-watchlist-analysis-local",
+				"max_batch_size": 1,
+				"max_batch_timeout": 1,
+				"max_concurrency": 1,
+				"max_retries": 2,
+				"retry_delay": 15
+			}
+		]
+	}
+}

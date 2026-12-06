@@ -17,6 +17,7 @@
 	let preparation = $derived(data.preparation);
 	let run = $derived(data.run);
 	let publication = $derived(data.publication);
+	let scheduled = $derived(data.scheduled);
 	let command = $derived(run ? 'pnpm analysis:private --run ' + run.runKey : '');
 	let copyFeedback: 'copied' | 'copyManually' | null = $state(null);
 	const timeZone = 'Asia/Tokyo';
@@ -48,6 +49,19 @@
 			return market.preparation[reason as keyof typeof market.preparation];
 		}
 		return t.exclusionFallback;
+	}
+
+	function scheduleReasonLabel(reason: string) {
+		return Object.hasOwn(t.scheduleReasons, reason)
+			? t.scheduleReasons[reason as keyof typeof t.scheduleReasons]
+			: reasonLabel(reason);
+	}
+
+	function scheduledPreparationParams(preparationId: string) {
+		const query = params();
+		query.set('preparation', preparationId);
+		query.delete('run');
+		return query;
 	}
 
 	function symbolOf(id: string) {
@@ -102,6 +116,47 @@
 {/snippet}
 
 <div class="panel-stack">
+	{#if scheduled}
+		<section class="panel" aria-labelledby="watchlist-schedule">
+			<div class="panel-head">
+				<h2 id="watchlist-schedule">{t.schedule}</h2>
+				<a
+					class="text-link"
+					href={resolve(`/market-data/watchlist/analysis?${params()}`)}
+					data-sveltekit-reload>{t.refresh}</a
+				>
+			</div>
+			<div class="panel-body controls">
+				<p role="status">{t.scheduleStatus[scheduled.status]}</p>
+				<dl class="metrics">
+					<div>
+						<dt>{t.session}</dt>
+						<dd><time datetime={scheduled.session}>{scheduled.session}</time></dd>
+					</div>
+					{#if scheduled.status === 'waiting' && scheduled.reason}
+						{@const nextCheck = new Date(scheduled.availableAt).toISOString()}
+						<div>
+							<dt>{t.scheduleNextCheck}</dt>
+							<dd>
+								<time datetime={nextCheck}>{localDateTime(nextCheck, timeZone, locale)}</time>
+							</dd>
+						</div>
+					{/if}
+				</dl>
+				{#if scheduled.reason}<p class="small muted">
+						{scheduleReasonLabel(scheduled.reason)}
+					</p>{/if}
+				{#if scheduled.preparationId && scheduled.preparationId !== preparation?.id}
+					<a
+						class="text-link"
+						href={resolve(
+							`/market-data/watchlist/analysis?${scheduledPreparationParams(scheduled.preparationId)}`
+						)}>{t.openScheduledPreparation}</a
+					>
+				{/if}
+			</div>
+		</section>
+	{/if}
 	<section class="panel" aria-labelledby="watchlist-preparation">
 		<div class="panel-head">
 			<h2 id="watchlist-preparation">{t.preparation}</h2>

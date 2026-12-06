@@ -18,6 +18,7 @@ import {
 } from '../../apps/web/src/lib/server/market-import-store.ts';
 import { MarketJQuantsPageStore } from '../../apps/web/src/lib/server/market-jquants-page-store.ts';
 import { PrivateAnalysisWorkspace } from '../../apps/web/src/lib/server/v03/private-workspace.ts';
+import { PrivateWatchlistSchedule } from '../../apps/web/src/lib/server/v03/watchlist-schedule.ts';
 import { WatchlistAnalysisWorkspace } from '../../apps/web/src/lib/server/v03/watchlist-workspace.ts';
 
 const setupKey = 'local-playwright-test-fixture-token-00001';
@@ -115,6 +116,8 @@ async function seedScheduledHistory({ DB, HISTORY }: { DB: D1Database; HISTORY: 
 	});
 	const finished = await scans.checkpoint(job.id, leaseToken, prices, null);
 	if (finished?.status !== 'complete') throw new Error('Synthetic JP scan did not complete');
+	const schedule = await new PrivateWatchlistSchedule(DB, HISTORY, { now }).ensure(lastSession);
+	if (schedule?.status !== 'waiting') throw new Error('Synthetic analysis schedule did not start');
 }
 
 async function seedCompletedAnalysis(
@@ -744,6 +747,9 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await page.getByRole('button', { name: 'Add symbols' }).click();
 		await expect(page.getByRole('status')).toHaveText('Added 3 symbols.');
 		await page.getByRole('link', { name: 'Private watchlist analysis' }).click();
+		const schedule = page.getByRole('region', { name: 'Scheduled analysis' });
+		await expect(schedule.getByRole('status')).toHaveText('Waiting to prepare');
+		await expect(schedule.getByText(lastSession, { exact: true })).toBeVisible();
 		const preparation = page.getByRole('region', { name: 'Preparation' });
 		await preparation.getByLabel('Trading date', { exact: true }).fill(lastSession);
 		await preparation.getByRole('button', { name: 'Prepare watchlist data' }).click();

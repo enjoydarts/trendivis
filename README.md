@@ -59,6 +59,8 @@ For a Japanese stock or ETF with enough confirmed history, the symbol detail can
 
 Open the private analysis from **Market data → Watchlist** to rank up to five enabled Japanese symbols against TOPIX. Preparation fixes the symbols, trading date, and data cutoff. The completed run stores the ranking and its coverage, including the symbols excluded for missing or unverified data.
 
+An optional Cloudflare Worker prepares and queues the watchlist after a completed, indexed Japan scan and confirmed TOPIX history are available. The trusted Python runner can pick up the queued run. [Scheduled watchlist setup](docs/self-hosting.md#prepare-the-private-watchlist-on-a-schedule)
+
 ## Self-hosting and contributions
 
 See the [self-hosting guide](docs/self-hosting.md), [contribution guide](CONTRIBUTING.md), and [security policy](SECURITY.md).

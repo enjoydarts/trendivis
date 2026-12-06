@@ -19,6 +19,16 @@ export const privateWatchlistLimit = 5;
 const topixId = 'jquants:TOPIX';
 const idPattern = /^[a-f0-9]{64}$/;
 const utcTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/;
+const membershipSql = `SELECT symbol FROM market_watchlist
+	WHERE provider = 'jquants' AND enabled = 1 AND symbol <> 'TOPIX'
+	ORDER BY symbol LIMIT ${privateWatchlistLimit + 1}`;
+const scheduledPreparationLease = `EXISTS (
+	SELECT 1 FROM private_watchlist_schedule AS schedule
+	JOIN market_jquants_completed_scans AS scan ON scan.id = schedule.scan_id AND scan.session_date = schedule.session_date
+	WHERE schedule.scan_id = ?1 AND schedule.lease_token = ?2 AND schedule.available_at > ?3
+		AND schedule.session_date = ?4 AND schedule.status = 'waiting' AND schedule.preparation_id IS NULL
+		AND scan.completed_at <= ?5
+) AND (SELECT json_group_array('jquants:' || symbol) FROM (${membershipSql})) = ?6`;
 
 type PartStatus = 'pending' | 'active' | 'ready' | 'excluded';
 type PreparationErrorCode = 'invalid_session' | 'watchlist_empty' | 'watchlist_limit';
@@ -134,7 +144,7 @@ export class PrivateWatchlistPreparationStore {
 		}
 	}
 
-	async create(session: string, asOf: string): Promise<WatchlistPreparation> {
+	private async selectMembership(session: string, asOf: string, scheduleId?: string) {
 		const cutoff = Date.parse(asOf);
 		if (
 			!isProviderSession(session) ||
@@ -145,14 +155,7 @@ export class PrivateWatchlistPreparationStore {
 		) {
 			throw new WatchlistPreparationError(400, 'invalid_session', 'Select a Japanese trading date');
 		}
-		const { results } = await this.db
-			.prepare(
-				`SELECT symbol FROM market_watchlist
-			WHERE provider = 'jquants' AND enabled = 1 AND symbol <> 'TOPIX'
-			ORDER BY symbol LIMIT ?`
-			)
-			.bind(privateWatchlistLimit + 1)
-			.all<{ symbol: string }>();
+		const { results } = await this.db.prepare(membershipSql).all<{ symbol: string }>();
 		if (results.length === 0) {
 			throw new WatchlistPreparationError(
 				409,
@@ -169,9 +172,14 @@ export class PrivateWatchlistPreparationStore {
 		}
 		const instrumentIds = results.map(({ symbol }) => `jquants:${symbol}`);
 		const frozenCutoff = new Date(cutoff).toISOString();
-		const id = await sha256(
-			new TextEncoder().encode(JSON.stringify([1, session, frozenCutoff, topixId, instrumentIds]))
-		);
+		const identity = [1, session, frozenCutoff, topixId, instrumentIds];
+		if (scheduleId !== undefined) identity.push(scheduleId);
+		const id = await sha256(new TextEncoder().encode(JSON.stringify(identity)));
+		return { id, asOf: frozenCutoff, instrumentIds };
+	}
+
+	async create(session: string, asOf: string): Promise<WatchlistPreparation> {
+		const { id, asOf: frozenCutoff, instrumentIds } = await this.selectMembership(session, asOf);
 		await this.db.batch([
 			this.db
 				.prepare(
@@ -190,6 +198,51 @@ export class PrivateWatchlistPreparationStore {
 		const preparation = await this.get(id);
 		if (!preparation) throw new Error('Watchlist preparation was not stored');
 		return preparation;
+	}
+
+	async freezeScheduled(
+		lease: { id: string; token: string; session: string },
+		asOf: string
+	): Promise<boolean> {
+		const benchmark = await this.prepareBenchmark(lease.session, asOf);
+		const selection = await this.selectMembership(lease.session, asOf, lease.id);
+		const { hash } = await writeArtifact(this.bucket, artifactPrefix(selection.id, 0), benchmark);
+		const fence = [
+			lease.id,
+			lease.token,
+			this.now(),
+			lease.session,
+			selection.asOf,
+			JSON.stringify(selection.instrumentIds)
+		] as const;
+		const [, , attachment] = await this.db.batch([
+			this.db
+				.prepare(
+					`INSERT INTO private_watchlist_preparations (id, session_date, input_cutoff_at)
+				SELECT ?7, ?4, ?5 WHERE ${scheduledPreparationLease}
+				ON CONFLICT (id) DO NOTHING`
+				)
+				.bind(...fence, selection.id),
+			this.db
+				.prepare(
+					`INSERT INTO private_watchlist_preparation_parts
+				(preparation_id, position, instrument_id, status, artifact_hash)
+				SELECT ?7, key, value, CASE WHEN key = 0 THEN 'ready' ELSE 'pending' END,
+					CASE WHEN key = 0 THEN ?9 END FROM json_each(?8)
+				WHERE ${scheduledPreparationLease}
+				ON CONFLICT (preparation_id, position) DO NOTHING`
+				)
+				.bind(...fence, selection.id, JSON.stringify([topixId, ...selection.instrumentIds]), hash),
+			this.db
+				.prepare(
+					`UPDATE private_watchlist_schedule SET preparation_id = ?7, status = 'preparing',
+				available_at = ?3, lease_token = NULL, attempts = 0, reason = NULL
+				WHERE scan_id = ?1 AND ${scheduledPreparationLease}
+				RETURNING scan_id`
+				)
+				.bind(...fence, selection.id)
+		]);
+		return attachment.results.length > 0;
 	}
 
 	private async parts(id: string | null): Promise<PreparationRow[]> {

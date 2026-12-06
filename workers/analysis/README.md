@@ -136,6 +136,8 @@ When preparation completes, review the exclusions and queue the eligible symbols
 
 To pick up queued watchlist work from a trusted machine without copying a run ID, use `pnpm analysis:private --next-watchlist`. Each invocation claims and processes at most one ready watchlist run. It exits successfully without starting Docker when the queue is idle.
 
+The optional scheduled preparation Worker can queue that work once the indexed JP scan and confirmed TOPIX are stored. The preparation Worker handles Cron and Queue messages. The trusted runner continues to execute the offline Python calculation. [Scheduled watchlist setup](../../docs/self-hosting.md#prepare-the-private-watchlist-on-a-schedule)
+
 A local Docker and Miniflare probe used five synthetic stocks and TOPIX with 301 sessions and variable prices and volumes. It produced 1,505 feature snapshots and 16 monthly partitions. The completion JSON was 4.09 MB, and the largest base64 partition was 18.45 kB. The Python calculation and partition encoding took 210 ms. These measurements cover the bounded private runner on the test machine. Hosted request timing and storage costs require measurements in the deployment environment.
 
 ## Synthetic batch benchmark

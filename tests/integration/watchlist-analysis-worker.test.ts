@@ -1,0 +1,431 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test, type TestContext } from 'node:test';
+import type { Bar, Instrument } from '@trendivis/contracts';
+import { exchangeSessions } from '@trendivis/providers';
+import { Miniflare } from 'miniflare';
+import { MarketDailyScanStore } from '../../apps/web/src/lib/server/market-daily-scans.ts';
+import type { MarketAnalysisInput } from '../../apps/web/src/lib/server/market-analysis-input.ts';
+import { MarketImportStore } from '../../apps/web/src/lib/server/market-import-store.ts';
+import { MarketJQuantsPageStore } from '../../apps/web/src/lib/server/market-jquants-page-store.ts';
+import { MarketWatchlistStore } from '../../apps/web/src/lib/server/market-watchlist.ts';
+import type { AnalysisLease } from '../../apps/web/src/lib/server/v03/batch.ts';
+import {
+	privateAnalysisWorker,
+	privateAnalysisWorkerClaimNext
+} from '../../apps/web/src/lib/server/v03/private-http.ts';
+import { WatchlistAnalysisWorkspace } from '../../apps/web/src/lib/server/v03/watchlist-workspace.ts';
+import { createWatchlistAnalysisWorker } from '../../apps/web/src/watchlist-analysis-worker.ts';
+
+const session = '2026-08-20';
+const observation = `${session}T08:05:00.000Z`;
+const completion = `${session}T08:10:00.000Z`;
+const firstCron = `${session}T08:15:00.000Z`;
+const stock: Instrument = {
+	id: 'jquants:72030',
+	provider: 'jquants',
+	symbol: '72030',
+	name: 'Synthetic Japan Stock',
+	market: 'JP',
+	mic: 'XTKS',
+	currency: 'JPY',
+	timezone: 'Asia/Tokyo',
+	asset: 'stock'
+};
+const topix: Instrument = {
+	...stock,
+	id: 'jquants:TOPIX',
+	symbol: 'TOPIX',
+	name: 'TOPIX',
+	asset: 'index'
+};
+type JobMessage = { jobId: string };
+type WorkerEnv = Parameters<ReturnType<typeof createWatchlistAnalysisWorker>['scheduled']>[1];
+type ScheduleState = { status: string; availableAt: number; preparationId: string | null };
+
+function bar(date: string, observedAt: string, close: number): Bar {
+	return {
+		session: date,
+		open: close,
+		high: close + 2,
+		low: close - 2,
+		close,
+		volume: 1_000_000,
+		volumeBasis: 'raw',
+		adjustedClose: null,
+		adjustment: { kind: 'none', factor: 1 },
+		availableAt: observedAt,
+		basis: 'raw',
+		revision: `synthetic-${close}`
+	};
+}
+
+async function createFixture(t: TestContext, mode = 'enabled') {
+	const runtime = new Miniflare({
+		modules: true,
+		script: 'export default { fetch() { return new Response(null); } }',
+		d1Databases: ['DB'],
+		r2Buckets: ['HISTORY']
+	});
+	t.after(() => runtime.dispose());
+	const { DB: db, HISTORY: bucket } = await runtime.getBindings<{
+		DB: D1Database;
+		HISTORY: R2Bucket;
+	}>();
+	for (const filename of [
+		'002_analysis_batch',
+		'010_market_import',
+		'012_market_watchlist',
+		'014_market_daily_scans',
+		'015_market_history_archives',
+		'016_market_jquants_pages',
+		'018_market_jquants_symbol_index',
+		'019_market_combined_history',
+		'020_analysis_source',
+		'021_analysis_scope',
+		'022_private_watchlist_preparation',
+		'023_private_watchlist_schedule'
+	]) {
+		const sql = await readFile(
+			new URL(`../../migrations/${filename}.sql`, import.meta.url),
+			'utf8'
+		);
+		await db.batch(
+			sql
+				.split(';')
+				.filter((statement) => statement.trim())
+				.map((statement) => db.prepare(statement))
+		);
+	}
+
+	let now = Date.parse(observation);
+	const clock = () => now;
+	const worker = createWatchlistAnalysisWorker({ now: clock });
+	const sent: JobMessage[] = [];
+	const metrics = { backlogCount: 0, backlogBytes: 0 };
+	const response = { metadata: { metrics } };
+	let failSend = false;
+	function publish(bodies: JobMessage[]) {
+		if (failSend) {
+			failSend = false;
+			throw new Error('Synthetic queue publication failure');
+		}
+		sent.push(...bodies);
+		return response;
+	}
+	const env: WorkerEnv = {
+		DB: db,
+		HISTORY: bucket,
+		WATCHLIST_ANALYSIS_MODE: mode,
+		WATCHLIST_ANALYSIS_JOBS: {
+			metrics: async () => metrics,
+			send: async (body) => publish([body]),
+			sendBatch: async (batch) => publish(Array.from(batch, ({ body }) => body))
+		}
+	};
+
+	return {
+		db,
+		bucket,
+		sent,
+		failNextSend() {
+			failSend = true;
+		},
+		async completeJpScan() {
+			now = Date.parse(observation);
+			const scans = new MarketDailyScanStore(db, { now: clock, leaseMs: 60 * 60_000 });
+			const pages = new MarketJQuantsPageStore(db, bucket, { now: clock });
+			const job = await scans.ensure({ provider: 'jquants', exchange: 'JP', sessionDate: session });
+			const lease = await scans.claim(job.id);
+			assert.ok(lease);
+			const { leaseToken } = lease;
+			const scope = {
+				jobId: job.id,
+				sessionDate: session,
+				leaseToken,
+				observedAt: observation,
+				cursor: null,
+				nextCursor: null
+			};
+			const master = await scans.next(job.id, leaseToken);
+			assert.equal(master?.symbol, '@master');
+			await pages.savePage({
+				...scope,
+				phase: 'master',
+				items: [{ code: stock.symbol, instrument: stock }]
+			});
+			await scans.checkpoint(job.id, leaseToken, master, null);
+			const prices = await scans.next(job.id, leaseToken);
+			assert.equal(prices?.symbol, '@prices');
+			await pages.savePage({
+				...scope,
+				phase: 'prices',
+				skipped: 0,
+				items: [{ code: stock.symbol, bar: bar(session, observation, 111) }]
+			});
+			now = Date.parse(completion);
+			assert.equal((await scans.checkpoint(job.id, leaseToken, prices, null))?.status, 'complete');
+			return job.id;
+		},
+		async schedule(at = firstCron) {
+			now = Date.parse(at);
+			await worker.scheduled({ scheduledTime: now, cron: '*/5 * * * *', noRetry() {} }, env);
+		},
+		async deliver(...bodies: JobMessage[]) {
+			const acked: JobMessage[] = [];
+			const retried: JobMessage[] = [];
+			await worker.queue(
+				{
+					queue: 'trendivis-watchlist-analysis-local',
+					metadata: { metrics },
+					messages: bodies.map((body) => ({
+						id: crypto.randomUUID(),
+						timestamp: new Date(now),
+						attempts: 1,
+						body,
+						ack() {
+							acked.push(body);
+						},
+						retry() {
+							retried.push(body);
+						}
+					})),
+					ackAll() {
+						acked.push(...bodies);
+					},
+					retryAll() {
+						retried.push(...bodies);
+					}
+				},
+				env
+			);
+			return { acked, retried };
+		},
+		countSchedules() {
+			return db
+				.prepare('SELECT COUNT(*) AS count FROM private_watchlist_schedule')
+				.first<number>('count');
+		},
+		scheduleState() {
+			return db
+				.prepare(
+					'SELECT status, available_at AS availableAt, preparation_id AS preparationId FROM private_watchlist_schedule'
+				)
+				.first<ScheduleState>();
+		}
+	};
+}
+
+test('disabled watchlist handlers leave an eligible JP scan and its storage alone', async (t) => {
+	const fixture = await createFixture(t, 'disabled');
+	const jobId = await fixture.completeJpScan();
+	const before = (await fixture.bucket.list()).objects.map(({ key }) => key);
+
+	await fixture.schedule();
+	assert.deepEqual(await fixture.deliver({ jobId }), { acked: [{ jobId }], retried: [] });
+	assert.deepEqual(fixture.sent, []);
+	assert.equal(await fixture.countSchedules(), 0);
+	assert.deepEqual(
+		(await fixture.bucket.list()).objects.map(({ key }) => key),
+		before
+	);
+});
+
+test('Cron discovers only a completed live JP scan whose entire page chain is indexed', async (t) => {
+	const fixture = await createFixture(t);
+	const { db } = fixture;
+	const jobId = await fixture.completeJpScan();
+	await db
+		.prepare(
+			`INSERT INTO market_daily_scans
+			(id, mode, provider, exchange, session_date, status, available_at)
+			VALUES ('synthetic-us', 'live', 'eodhd', 'US', ?, 'complete', ?)`
+		)
+		.bind(session, Date.parse(completion))
+		.run();
+	await db.prepare("UPDATE market_daily_scans SET mode = 'fixture' WHERE id = ?").bind(jobId).run();
+	await fixture.schedule();
+	assert.equal(await fixture.countSchedules(), 0);
+	assert.deepEqual(fixture.sent, []);
+	const malformed = { jobId: 'not-a-scan-uuid' };
+	const missing = { jobId: crypto.randomUUID() };
+	assert.deepEqual(await fixture.deliver(malformed, missing), {
+		acked: [malformed, missing],
+		retried: []
+	});
+	assert.equal(await fixture.countSchedules(), 0);
+
+	await db
+		.prepare("UPDATE market_daily_scans SET mode = 'live', status = 'partial' WHERE id = ?")
+		.bind(jobId)
+		.run();
+	await fixture.schedule();
+	assert.equal(await fixture.countSchedules(), 0);
+	assert.deepEqual(fixture.sent, []);
+
+	await db.batch([
+		db.prepare("UPDATE market_daily_scans SET status = 'complete' WHERE id = ?").bind(jobId),
+		db
+			.prepare(
+				"UPDATE market_jquants_pages SET symbols_indexed = 0 WHERE job_id = ? AND phase = 'prices'"
+			)
+			.bind(jobId)
+	]);
+	await fixture.schedule();
+	assert.equal(await fixture.countSchedules(), 0);
+	assert.deepEqual(fixture.sent, []);
+
+	await db
+		.prepare(
+			"UPDATE market_jquants_pages SET symbols_indexed = 1 WHERE job_id = ? AND phase = 'prices'"
+		)
+		.bind(jobId)
+		.run();
+	await fixture.schedule();
+	assert.equal(await fixture.countSchedules(), 1);
+	assert.deepEqual(fixture.sent, [{ jobId }]);
+});
+
+function workerRequest(
+	db: D1Database,
+	bucket: R2Bucket,
+	path: string,
+	params: Record<string, string> = {},
+	body: Record<string, unknown> = {}
+) {
+	const url = new URL('/api/v1/private-analysis/worker/' + path, 'https://trendivis.example');
+	return {
+		url,
+		request: new Request(url, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(body)
+		}),
+		params,
+		locals: { authOrigin: new URL(url.origin), passkeySession: null, privateAnalysisWorker: true },
+		platform: { env: { DB: db, HISTORY: bucket } }
+	};
+}
+
+test('lost dispatch and failed follow-up recover into one watchlist run at its frozen cutoff', async (t) => {
+	const fixture = await createFixture(t);
+	const { db, bucket, sent } = fixture;
+	const history = new MarketImportStore(db, bucket);
+	const watchlist = new MarketWatchlistStore(db);
+	const workspace = new WatchlistAnalysisWorkspace(db, bucket);
+	const calendar = exchangeSessions('JP', '2025-01-01', session)?.slice(-301);
+	assert.equal(calendar?.length, 301);
+	const previous = calendar.slice(0, -1);
+	await history.save({
+		instrument: stock,
+		bars: previous.map(({ date }) => bar(date, observation, 100)),
+		from: previous[0].date,
+		to: previous[previous.length - 1].date,
+		requests: 1,
+		observedAt: observation
+	});
+	await watchlist.add('jquants', '7203 9984');
+	await watchlist.add('eodhd', 'AAPL');
+	const jobId = await fixture.completeJpScan();
+	const message = { jobId };
+	await fixture.schedule();
+	assert.deepEqual(sent.splice(0), [message]);
+	// Cron rediscovers durable due work after the first dispatch is lost.
+	await fixture.schedule();
+	assert.equal(await fixture.countSchedules(), 1);
+	assert.deepEqual(sent.splice(0), [message]);
+	assert.deepEqual(await fixture.deliver(message), { acked: [message], retried: [] });
+	const waiting = await fixture.scheduleState();
+	assert.ok(waiting);
+	assert.equal(waiting.status, 'waiting');
+	assert.equal(waiting.preparationId, null);
+	assert.ok(waiting.availableAt > Date.parse(firstCron));
+	await fixture.schedule();
+	assert.deepEqual(sent, []);
+
+	const topixAt = `${session}T08:16:00.000Z`;
+	await history.save({
+		instrument: topix,
+		bars: calendar.map(({ date }) => ({ ...bar(date, topixAt, 1000), volume: null })),
+		from: calendar[0].date,
+		to: session,
+		requests: 1,
+		observedAt: topixAt
+	});
+	const qualifiedAt = new Date(Math.max(waiting.availableAt, Date.parse(topixAt))).toISOString();
+	await fixture.schedule(qualifiedAt);
+	assert.deepEqual(sent.splice(0), [message]);
+	fixture.failNextSend();
+	assert.deepEqual(await fixture.deliver(message), { acked: [], retried: [message] });
+	assert.deepEqual(sent, []);
+	const frozen = await fixture.scheduleState();
+	assert.equal(frozen?.status, 'preparing');
+	assert.ok(frozen.preparationId);
+	const preparationId = frozen.preparationId;
+	const initial = await workspace.preparation.get(preparationId);
+	assert.equal(initial?.asOf, qualifiedAt);
+	assert.deepEqual(initial.instrumentIds, [stock.id, 'jquants:99840']);
+	assert.equal(initial.benchmarkStatus, 'ready');
+	assert.equal(initial.remaining, 2);
+	assert.equal(initial.ready, 0);
+
+	// Changing the watchlist and correcting a bar after freezing must not change this run.
+	await watchlist.setEnabled('jquants', '9984', false);
+	await watchlist.add('jquants', '8306');
+	const correctionAt = new Date(Date.parse(qualifiedAt) + 60_000).toISOString();
+	await history.save({
+		instrument: stock,
+		bars: [bar(session, correctionAt, 140)],
+		from: session,
+		to: session,
+		requests: 1,
+		observedAt: correctionAt
+	});
+	await fixture.schedule(correctionAt);
+	assert.deepEqual(sent.splice(0), [message]);
+	assert.deepEqual(await fixture.deliver(message), { acked: [message], retried: [] });
+	const first = await workspace.preparation.get(preparationId);
+	assert.equal(first?.ready, 1);
+	assert.equal(first.remaining, 1);
+	assert.deepEqual(sent.splice(0), [message]);
+	assert.deepEqual(await fixture.deliver(message), { acked: [message], retried: [] });
+	const prepared = await workspace.preparation.get(preparationId);
+	assert.equal(prepared?.status, 'ready');
+	assert.equal(prepared.remaining, 0);
+	assert.equal(prepared.exclusions[0]?.instrumentId, 'jquants:99840');
+	assert.deepEqual(await workspace.batch.listRuns('JP'), []);
+	assert.deepEqual(sent.splice(0), [message]);
+	assert.deepEqual(await fixture.deliver(message, message), {
+		acked: [message, message],
+		retried: []
+	});
+	assert.equal((await fixture.scheduleState())?.status, 'queued');
+	assert.equal(await fixture.countSchedules(), 1);
+	assert.deepEqual(sent, []);
+	await fixture.schedule(correctionAt);
+	assert.deepEqual(sent, []);
+
+	const claim = await privateAnalysisWorkerClaimNext(workerRequest(db, bucket, 'claim-next'));
+	assert.equal(claim.status, 200);
+	const { run, leaseToken } = (await claim.json()) as AnalysisLease;
+	assert.deepEqual(run.eligibleInstrumentIds, [stock.id]);
+	assert.equal((await workspace.preparation.get(preparationId))?.runKey, run.runKey);
+	const input = await privateAnalysisWorker(
+		workerRequest(
+			db,
+			bucket,
+			run.runKey + '/input',
+			{ run: run.runKey, action: 'input' },
+			{ leaseToken }
+		)
+	);
+	assert.equal(input.status, 200);
+	const { input: wire } = (await input.json()) as { input: MarketAnalysisInput };
+	assert.equal(wire.calendar.length, 301);
+	assert.equal(wire.instruments[0].bars.at(-1)?.close, 111);
+	assert.equal(wire.benchmark_bars?.at(-1)?.close, 1000);
+	assert.equal(
+		(await privateAnalysisWorkerClaimNext(workerRequest(db, bucket, 'claim-next'))).status,
+		204
+	);
+});

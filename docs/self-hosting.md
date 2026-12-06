@@ -67,6 +67,21 @@ After upgrading an installation with previously completed scans, open **Market d
 
 When stored history is spread over too many R2 objects for an analysis input, open the symbol detail and consolidate its saved bars by month. This rewrites the read index and preserves the original objects and their observation records. It uses no provider requests.
 
+## Prepare the private watchlist on a schedule
+
+The optional watchlist analysis Worker uses its own Cron trigger and Queue. It checks every five minutes for a completed, indexed J-Quants scan for the latest ready JP trading session. The schedule waits for confirmed TOPIX already in private storage. It then fixes the watchlist and data cutoff, prepares one stored input at a time, and queues the private analysis. Its progress appears in **Market data → Watchlist → Private watchlist analysis**. The Worker uses the same private D1 and R2 bindings as the app. Its preparation uses stored data and has no provider credentials.
+
+The checked-in `wrangler.watchlist-analysis.jsonc` sets `WATCHLIST_ANALYSIS_MODE` to `disabled`. To exercise it on local data, first run `pnpm db:migrate` and then run the following against the same local bindings. A completed indexed JP scan and confirmed TOPIX are needed to produce a run. [Local Cron testing](https://developers.cloudflare.com/workers/configuration/cron-triggers/#test-cron-triggers-locally)
+
+```sh
+pnpm --filter @trendivis/web exec wrangler dev --local \
+  --config wrangler.watchlist-analysis.jsonc --test-scheduled --port 8790 \
+  --var WATCHLIST_ANALYSIS_MODE:enabled
+curl --fail --silent http://localhost:8790/cdn-cgi/local/scheduled
+```
+
+Run the curl command in another terminal. D1 checkpoints preparation, and subsequent Cron invocations recover work after a lost Queue dispatch. Set the mode to `disabled` to pause future steps. The trusted Python host can use `pnpm analysis:private --next-watchlist` to process the queued run. [Private runner setup](../workers/analysis/README.md#run-private-analysis-on-saved-japanese-prices)
+
 ## Maintain the installation
 
 - Open **Data connections** after signing in to add a J-Quants or EODHD key. The vault key encrypts these saved provider keys. Keep a secure backup of the vault key separate from D1. If that vault key is lost or replaced, re-enter the provider keys after configuring a new vault key.
