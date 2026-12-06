@@ -12,8 +12,12 @@ import {
 } from 'lightweight-charts';
 import type { Locale } from '$lib/ui';
 
-export const paneWeights = [5, 1.35, 1.7, 2.35];
-export const priceVolumePaneWeights = paneWeights.slice(0, 2);
+export function priceChartPaneWeights(showIndicators: boolean, showVolume: boolean) {
+	const weights = [5];
+	if (showVolume) weights.push(1.35);
+	if (showIndicators) weights.push(1.7, 2.35);
+	return weights;
+}
 export const timeAxisHeight = 30;
 const priceScaleWidth = 68;
 const lineColors = {
@@ -43,7 +47,8 @@ function palette(host: HTMLElement) {
 export function createPriceChart(
 	host: HTMLElement,
 	inspect: (index: number) => void,
-	showIndicators = true
+	showIndicators = true,
+	showVolume = true
 ) {
 	let colors = palette(host);
 	const chart = createChart(host, {
@@ -60,20 +65,28 @@ export function createPriceChart(
 		handleScroll: { mouseWheel: false, vertTouchDrag: false },
 		handleScale: { mouseWheel: false, axisPressedMouseMove: { price: false, time: true } }
 	});
-	const weights = showIndicators ? paneWeights : priceVolumePaneWeights;
+	const weights = priceChartPaneWeights(showIndicators, showVolume);
 	for (const [index, weight] of weights.entries()) {
 		const pane = index === 0 ? chart.panes()[0] : chart.addPane();
 		pane?.setStretchFactor(weight);
 	}
 
 	const candles = chart.addSeries(CandlestickSeries, { borderVisible: false });
-	const volume = chart.addSeries(
-		HistogramSeries,
-		{ priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false },
-		1
-	);
+	const volume = showVolume
+		? chart.addSeries(
+				HistogramSeries,
+				{ priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false },
+				1
+			)
+		: undefined;
+	const rsiPane = showVolume ? 2 : 1;
+	const macdPane = rsiPane + 1;
 	const histogram = showIndicators
-		? chart.addSeries(HistogramSeries, { lastValueVisible: false, priceLineVisible: false }, 3)
+		? chart.addSeries(
+				HistogramSeries,
+				{ lastValueVisible: false, priceLineVisible: false },
+				macdPane
+			)
 		: undefined;
 	const indicatorColors = showIndicators ? Object.entries(lineColors) : [];
 	const priceLines = indicatorColors.map(([key, variable]) => ({
@@ -91,7 +104,7 @@ export function createPriceChart(
 					autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } })
 				})
 			},
-			key === 'rsi14' ? 2 : key.startsWith('macd') ? 3 : 0
+			key === 'rsi14' ? rsiPane : key.startsWith('macd') ? macdPane : 0
 		)
 	}));
 	const rsi = priceLines.find(({ key }) => key === 'rsi14')?.series;
@@ -116,7 +129,7 @@ export function createPriceChart(
 		);
 	}
 	candles.priceScale().applyOptions({ scaleMargins: { top: 0.1, bottom: 0.08 } });
-	volume.priceScale().applyOptions({ scaleMargins: { top: 0.36, bottom: 0 } });
+	volume?.priceScale().applyOptions({ scaleMargins: { top: 0.36, bottom: 0 } });
 	rsi?.priceScale().applyOptions({ scaleMargins: { top: 0.28, bottom: 0.03 } });
 	histogram?.priceScale().applyOptions({ scaleMargins: { top: 0.43, bottom: 0.05 } });
 	const markers = createSeriesMarkers(candles, [], { autoScale: true });
@@ -125,7 +138,7 @@ export function createPriceChart(
 	let crosshairFrame = 0;
 
 	function updateBars() {
-		volume.setData(
+		volume?.setData(
 			points.map(({ session: time, close, open, volume: value }) =>
 				value === null
 					? { time }

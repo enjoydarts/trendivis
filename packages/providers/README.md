@@ -23,11 +23,15 @@ Run the provider check from the app using a date within your account's data cove
 
 The date range may contain up to 31 calendar days. The default maximum is five requests for J-Quants and two for EODHD, including the listing lookup and any pages. The CLI's `--max-calls` option lets you preview other limits from two to five without contacting a provider. Providers return errors without automatic retries.
 
+The hosted form and connection check reserve a request allowance before fetching and charge the actual outbound calls. The app defaults are 100 calls per UTC day and 3,000 per UTC month for J-Quants, and 20 per day and 600 per month for EODHD. These limits apply to this installation. The vendor account may be shared with other applications. Override the limits with `MARKET_JQUANTS_DAILY_CALL_LIMIT`, `MARKET_JQUANTS_MONTHLY_CALL_LIMIT`, `MARKET_EODHD_DAILY_CALL_LIMIT`, and `MARKET_EODHD_MONTHLY_CALL_LIMIT` in the Worker environment. Zero pauses requests for that period.
+
 ## Data boundaries
 
 - J-Quants keeps full listing codes and the Japanese and English names. When a four-character code is provided, it selects the ordinary line with a trailing zero. Raw daily OHLCV is kept separate from upstream adjustments.
 - EODHD checks the venue and currency against the US listing. Its split-adjusted volume is preserved as supplied and is excluded from raw turnover calculations. Its adjusted close is kept separate from unadjusted OHLC.
+- EODHD supports the PHLX Semiconductor and S&P 500 indices through `SOX.INDX` and `GSPC.INDX`. The index and US listing namespaces stay distinct. Index observations carry `null` volume.
 - Both adapters timestamp bars when the response was observed. The fetch time records availability for this run. Historical data does not establish the original publication time.
+- Offline analysis inputs select revisions available by the run cutoff, after the exchange close and a provider-specific delivery buffer. The supplied JPX and US cash-equity calendars cover 2025–2027. Eligible J-Quants histories require an explicit adjustment type and factor for every session. Older data imported without those fields can be re-imported to capture them. EODHD price indices can supply benchmark inputs. EODHD stock split-adjusted OHLC input requires separately verified split history.
 - Keep real market data in the private environment and within the provider's terms. Automated ingestion, point-in-time calendars, and live publication are separate work.
 
 [J-Quants listing reference](https://jpx-jquants.com/ja/spec/eq-master) · [J-Quants daily reference](https://jpx-jquants.com/ja/spec/eq-bars-daily) · [EODHD listing reference](https://eodhd.com/financial-apis/exchanges-api-list-of-tickers-and-trading-hours) · [EODHD daily reference](https://eodhd.com/financial-apis/api-for-historical-data-and-volumes)

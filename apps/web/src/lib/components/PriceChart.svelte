@@ -1,12 +1,7 @@
 <script lang="ts">
 	import type { ChartPoint } from '@trendivis/contracts';
 	import { messages, number, type Locale } from '$lib/ui';
-	import {
-		createPriceChart,
-		paneWeights,
-		priceVolumePaneWeights,
-		timeAxisHeight
-	} from './price-chart';
+	import { createPriceChart, priceChartPaneWeights, timeAxisHeight } from './price-chart';
 
 	let {
 		daily,
@@ -14,7 +9,8 @@
 		session,
 		currency,
 		locale,
-		showIndicators = true
+		showIndicators = true,
+		showVolume = true
 	}: {
 		daily: ChartPoint[];
 		weekly?: ChartPoint[];
@@ -22,6 +18,7 @@
 		currency: string;
 		locale: Locale;
 		showIndicators?: boolean;
+		showVolume?: boolean;
 	} = $props();
 
 	const labels = {
@@ -52,7 +49,7 @@
 	let t = $derived(messages[locale]);
 	let chartLabels = $derived(labels[locale]);
 	let points = $derived(timeframe === 'daily' ? daily : (weekly ?? daily));
-	let weights = $derived(showIndicators ? paneWeights : priceVolumePaneWeights);
+	let weights = $derived(priceChartPaneWeights(showIndicators, showVolume));
 	let selectedIndex = $derived(selection?.points === points ? selection.index : points.length - 1);
 	let bar = $derived(points[selectedIndex]);
 	let signalDate = $derived(points.find((point) => point.session === session)?.session);
@@ -69,7 +66,8 @@
 			(index) => {
 				selection = { points, index };
 			},
-			showIndicators
+			showIndicators,
+			showVolume
 		);
 		controller = instance;
 		$effect(() => instance.setData(points, signalDate, locale));
@@ -149,20 +147,22 @@
 				style:grid-template-rows={weights.map((weight) => weight + 'fr').join(' ')}
 				style:bottom={timeAxisHeight + 'px'}
 			>
-				<dl class="values volume">
-					<div>
-						<dt>{t.volume}</dt>
-						<dd>{number(bar.volume, locale)}</dd>
-					</div>
-				</dl>
+				{#if showVolume}
+					<dl class="values" style:grid-row={2}>
+						<div>
+							<dt>{t.volume}</dt>
+							<dd>{number(bar.volume, locale)}</dd>
+						</div>
+					</dl>
+				{/if}
 				{#if showIndicators}
-					<dl class="values rsi">
+					<dl class="values" style:grid-row={showVolume ? 3 : 2}>
 						<div class="b">
 							<dt class="swatch">{t.rsi}</dt>
 							<dd>{number(bar.rsi14, locale, 1)}</dd>
 						</div>
 					</dl>
-					<dl class="values macd">
+					<dl class="values" style:grid-row={showVolume ? 4 : 3}>
 						<div class="c">
 							<dt class="swatch">{t.macd}</dt>
 							<dd>{number(bar.macd, locale, 2)}</dd>
@@ -313,15 +313,6 @@
 		padding: 2px 6px;
 		border-radius: 4px;
 		background: var(--surface);
-	}
-	.volume {
-		grid-row: 2;
-	}
-	.rsi {
-		grid-row: 3;
-	}
-	.macd {
-		grid-row: 4;
 	}
 	.chart-foot {
 		display: flex;

@@ -18,6 +18,11 @@ const mappedCategories: Readonly<Record<string, Asset>> = {
 	'024': 'stock'
 };
 const excludedCategories = new Set(['012', '013', '022']);
+const adjustmentKinds = new Map<string, NonNullable<Bar['adjustment']>['kind']>([
+	['1', 'split'],
+	['2', 'reverse_split'],
+	['3', 'rights_issue']
+]);
 const capabilities: Capability = {
 	history: true,
 	bulk: true,
@@ -52,7 +57,7 @@ interface MasterEntry {
 interface PriceEntry {
 	code: string;
 	session: string;
-	prices: Pick<Bar, 'open' | 'high' | 'low' | 'close' | 'volume'> | null;
+	prices: Pick<Bar, 'open' | 'high' | 'low' | 'close' | 'volume' | 'adjustment'> | null;
 }
 
 type PageRequest = (cursor?: string) => Promise<{ cursor?: string }>;
@@ -151,6 +156,14 @@ function positiveNumber(value: unknown): value is number {
 	return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
+function parseAdjustment(factor: unknown, eventType: unknown): Bar['adjustment'] {
+	if (factor == null) return undefined;
+	if (!positiveNumber(factor)) throw invalidResponse('Invalid J-Quants adjustment factor');
+	if (factor === 1 && eventType == null) return { factor, kind: 'none' };
+	const knownKind = typeof eventType === 'string' ? adjustmentKinds.get(eventType) : undefined;
+	return { factor, kind: knownKind ?? 'unknown' };
+}
+
 function parsePrice(value: unknown): PriceEntry {
 	const {
 		Date: session,
@@ -160,10 +173,13 @@ function parsePrice(value: unknown): PriceEntry {
 		L: low,
 		C: close,
 		Vo: volume,
-		Va: turnover
+		Va: turnover,
+		AdjFactor,
+		ExRT
 	} = object(value);
 	const code = requireIssueCode(Code);
 	if (!isProviderSession(session)) throw invalidResponse('Invalid J-Quants bar session');
+	const adjustment = parseAdjustment(AdjFactor, ExRT);
 	if ([open, high, low, close, volume, turnover].every((value) => value === null)) {
 		// The vendor includes listed issues without executions. There is no OHLC bar to emit.
 		return { code, session, prices: null };
@@ -180,7 +196,11 @@ function parsePrice(value: unknown): PriceEntry {
 	) {
 		throw invalidResponse('Invalid J-Quants OHLCV');
 	}
-	return { code, session, prices: { open, high, low, close, volume } };
+	return {
+		code,
+		session,
+		prices: { open, high, low, close, volume, ...(adjustment === undefined ? {} : { adjustment }) }
+	};
 }
 
 async function toBar(
@@ -188,9 +208,12 @@ async function toBar(
 	availableAt: string
 ): Promise<Bar | null> {
 	if (prices === null) return null;
-	const { open, high, low, close, volume } = prices;
+	const { open, high, low, close, volume, adjustment } = prices;
+	const rawSource = [code, session, open, high, low, close, volume];
 	const source = new TextEncoder().encode(
-		JSON.stringify([code, session, open, high, low, close, volume])
+		JSON.stringify(
+			adjustment === undefined ? rawSource : [...rawSource, [adjustment.factor, adjustment.kind]]
+		)
 	);
 	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', source));
 	const revision = Array.from(digest, (value) => value.toString(16).padStart(2, '0')).join('');

@@ -10,6 +10,19 @@ const owner: Parameters<typeof postMarketImport>[1] = {
 	authOrigin,
 	passkeySession: { tokenHash: 'synthetic-token-hash', issuedAt: Date.now() },
 	vault: { read: async () => apiKey },
+	budget: {
+		reserve: async (provider, cap) => {
+			const date = new Date().toISOString();
+			return {
+				id: 'synthetic-reservation',
+				provider,
+				cap,
+				day: date.slice(0, 10),
+				month: date.slice(0, 7)
+			};
+		},
+		settle: async () => undefined
+	},
 	store: { save: async () => assert.fail('Unexpected import write') }
 };
 

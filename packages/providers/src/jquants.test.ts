@@ -161,6 +161,10 @@ test('history uses complete raw prices, recorded observation time and determinis
 			revision: undefined
 		}
 	);
+	assert.equal(
+		bars[1].revision,
+		'jquants-v2-dcaa48a5e9515172895a6da83eb820cf594d1fbe4fef4cb74e7829899fdce0e5'
+	);
 	assert.equal((await client.bars(instrument, date, date))[0].revision, bars[1].revision);
 	assert.notEqual((await client.bars(instrument, date, date))[0].revision, bars[1].revision);
 	assert.deepEqual(Object.fromEntries(requests[0].searchParams), {
@@ -180,9 +184,65 @@ test('history uses complete raw prices, recorded observation time and determinis
 	assert.equal(requests.length, 4);
 });
 
+test('tracks adjustment corrections separately from raw OHLCV and retroactive vendor prices', async () => {
+	const split = {
+		...price(),
+		AdjFactor: 0.5,
+		ExRT: '1',
+		AdjO: 62.5,
+		AdjH: 64,
+		AdjL: 61,
+		AdjVo: 1600
+	};
+	const { client } = provider([
+		{ data: [split] },
+		{ data: [{ ...split, AdjC: 64, AdjVo: 1700 }] },
+		{ data: [{ ...split, AdjFactor: 0.25 }] },
+		{ data: [{ ...split, ExRT: '3' }] }
+	]);
+	const [initial] = await client.bars(instrument, date, date);
+	const [recalculated] = await client.bars(instrument, date, date);
+	const [correctedFactor] = await client.bars(instrument, date, date);
+	const [correctedType] = await client.bars(instrument, date, date);
+	assert.deepEqual(initial.adjustment, { factor: 0.5, kind: 'split' });
+	assert.deepEqual(initial, recalculated);
+	assert.notEqual(initial.revision, correctedFactor.revision);
+	assert.notEqual(initial.revision, correctedType.revision);
+	assert.deepEqual(correctedType.adjustment, { factor: 0.5, kind: 'rights_issue' });
+	const { open, high, low, close, volume, basis, adjustedClose } = initial;
+	assert.deepEqual(
+		{ open, high, low, close, volume, basis, adjustedClose },
+		{
+			open: 125,
+			high: 128,
+			low: 122,
+			close: 126,
+			volume: 800,
+			basis: 'raw',
+			adjustedClose: null
+		}
+	);
+});
+
+test('does not infer a corporate-action type or synthesize a missing adjustment factor', async () => {
+	for (const [AdjFactor, ExRT, adjustment] of [
+		[1, null, { factor: 1, kind: 'none' }],
+		[1, undefined, { factor: 1, kind: 'none' }],
+		[2, '2', { factor: 2, kind: 'reverse_split' }],
+		[0.8, null, { factor: 0.8, kind: 'unknown' }],
+		[0.8, '4', { factor: 0.8, kind: 'unknown' }],
+		[1, 'invalid', { factor: 1, kind: 'unknown' }],
+		[null, '3', undefined]
+	] as const) {
+		const { client } = provider([{ data: [{ ...price(), AdjFactor, ExRT }] }]);
+		const [bar] = await client.bars(instrument, date, date);
+		assert.deepEqual(bar.adjustment, adjustment);
+	}
+});
+
 test('daily pages join to the master from the requested session and reuse metadata', async () => {
 	const { client, requests } = provider([
-		{ data: [price()], pagination_key: 'more' },
+		{ data: [{ ...price(), AdjFactor: 0.9, ExRT: '3' }], pagination_key: 'more' },
 		{ data: [master()], pagination_key: 'master-more' },
 		{ data: [master('13060', '014'), master('89730', '013')] },
 		{ data: [price('13060'), price('89730')] }
@@ -190,6 +250,7 @@ test('daily pages join to the master from the requested session and reuse metada
 	const first = await client.dailyBatch(date);
 	assert.equal(first.items[0].instrument.symbol, baseCode);
 	assert.equal(first.items[0].bar.session, date);
+	assert.deepEqual(first.items[0].bar.adjustment, { factor: 0.9, kind: 'rights_issue' });
 	const second = await client.dailyBatch(date, first.cursor);
 	assert.deepEqual(
 		second.items.map(({ instrument }) => instrument.symbol),
@@ -213,6 +274,8 @@ test('daily pages join to the master from the requested session and reuse metada
 test('invalid data and repeated pagination fail without returning a partial history', async () => {
 	const cases = [
 		[{ data: [{ ...price(), C: null }] }, /ohlcv/i],
+		[{ data: [{ ...price(), AdjFactor: 0 }] }, /adjustment factor/i],
+		[{ data: [{ ...price(), AdjFactor: '0.5' }] }, /adjustment factor/i],
 		[{ data: [price('706A1')] }, /issue code/i],
 		[{ data: [price(baseCode, '2026-05-11')] }, /date range/i],
 		[{ data: [price(), price()] }, /duplicate/i],

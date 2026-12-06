@@ -12,6 +12,9 @@
 	let ui = $derived(messages[locale]);
 	let t = $derived(marketDataMessages[locale]);
 	let instrument = $derived(data.instrument);
+	let preparation = $derived(data.preparation);
+	let isIndex = $derived(instrument.asset === 'index');
+	let showVolume = $derived(!isIndex || data.daily.some(({ volume }) => volume !== null));
 	let provider = $derived(
 		providerNames[instrument.provider as MarketImportProvider] ?? instrument.provider
 	);
@@ -27,7 +30,10 @@
 <div class="page-heading">
 	<div>
 		<h1>{instrument.symbol}</h1>
-		<p>{instrumentName(instrument, locale)} · {ui[instrument.market]} · {instrument.currency}</p>
+		<p>
+			{instrumentName(instrument, locale)} · {ui[instrument.market]} ·
+			{isIndex ? `${t.indexLabel} · ` : ''}{instrument.currency}
+		</p>
 	</div>
 </div>
 
@@ -66,7 +72,7 @@
 		{#if data.limited}
 			<p class="limited muted small">{t.limited(number(data.daily.length, locale))}</p>
 		{/if}
-		{#if instrument.provider === 'eodhd'}
+		{#if instrument.provider === 'eodhd' && !isIndex}
 			<p class="limited muted small">{t.eodhdBasis}</p>
 		{/if}
 	</div>
@@ -75,10 +81,44 @@
 <PriceChart
 	daily={data.daily}
 	session=""
-	currency={instrument.currency}
+	currency={isIndex ? t.indexPoints : instrument.currency}
 	{locale}
 	showIndicators={false}
+	{showVolume}
 />
+
+<section class="panel analysis-input" aria-labelledby="market-analysis-input">
+	<div class="panel-head">
+		<h2 id="market-analysis-input">{t.analysisInputs}</h2>
+	</div>
+	<div class="panel-body">
+		<p class="small muted">
+			{t.analysisSession}
+			<time datetime={preparation.session}>{preparation.session}</time>
+		</p>
+		<p>{t.preparation[preparation.state]}</p>
+		{#if preparation.state === 'confirmed_history_short'}
+			<p class="small muted">
+				{t.confirmedProgress(
+					number(preparation.confirmedSessions, locale),
+					number(preparation.requiredSessions, locale)
+				)}
+			</p>
+		{/if}
+		{#if preparation.state === 'bars_ready' || preparation.state === 'benchmark_ready'}
+			<a
+				class="text-link"
+				download
+				href={resolve(
+					`/market-data/[id]/analysis-input?${new URLSearchParams({ session: preparation.session })}`,
+					{ id: instrument.id }
+				)}
+			>
+				{t.downloadAnalysisInput}
+			</a>
+		{/if}
+	</div>
+</section>
 
 <style>
 	.market-metadata {
@@ -100,5 +140,13 @@
 	}
 	.limited {
 		margin-block-start: 12px;
+	}
+	.analysis-input {
+		margin-block-start: 16px;
+	}
+	.analysis-input .panel-body {
+		display: grid;
+		gap: 6px;
+		justify-items: start;
 	}
 </style>

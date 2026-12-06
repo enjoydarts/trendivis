@@ -1,0 +1,172 @@
+import type { MarketVaultProvider } from './market-vault.ts';
+
+export interface MarketBudgetConfig {
+	MARKET_JQUANTS_DAILY_CALL_LIMIT?: string | number;
+	MARKET_JQUANTS_MONTHLY_CALL_LIMIT?: string | number;
+	MARKET_EODHD_DAILY_CALL_LIMIT?: string | number;
+	MARKET_EODHD_MONTHLY_CALL_LIMIT?: string | number;
+}
+
+type MarketBudgetLimits = Record<MarketVaultProvider, { daily: number; monthly: number }>;
+
+export interface MarketBudgetReservation {
+	id: string;
+	provider: MarketVaultProvider;
+	cap: number;
+	day: string;
+	month: string;
+}
+
+interface MarketBudgetPeriod {
+	limit: number;
+	committed: number;
+	reserved: number;
+	remaining: number;
+	resetsAt: string;
+}
+
+export interface MarketBudgetStatus {
+	provider: MarketVaultProvider;
+	day: MarketBudgetPeriod;
+	month: MarketBudgetPeriod;
+}
+
+function configuredLimit(value: string | number | undefined, fallback: number): number {
+	if (value === undefined) return fallback;
+	const limit = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+	return typeof limit === 'number' && Number.isSafeInteger(limit) && limit >= 0 ? limit : 0;
+}
+
+/** Manual-use defaults. Zero and invalid overrides block reservations for that period. */
+export function marketBudgetLimits(config: MarketBudgetConfig = {}): MarketBudgetLimits {
+	return {
+		jquants: {
+			daily: configuredLimit(config.MARKET_JQUANTS_DAILY_CALL_LIMIT, 100),
+			monthly: configuredLimit(config.MARKET_JQUANTS_MONTHLY_CALL_LIMIT, 3000)
+		},
+		eodhd: {
+			daily: configuredLimit(config.MARKET_EODHD_DAILY_CALL_LIMIT, 20),
+			monthly: configuredLimit(config.MARKET_EODHD_MONTHLY_CALL_LIMIT, 600)
+		}
+	};
+}
+
+function utcPeriods(now: Date) {
+	const date = now.toISOString();
+	const reset = new Date(now);
+	reset.setUTCHours(0, 0, 0, 0);
+	reset.setUTCDate(reset.getUTCDate() + 1);
+	const dayResetsAt = reset.toISOString();
+	reset.setTime(now.getTime());
+	reset.setUTCHours(0, 0, 0, 0);
+	reset.setUTCMonth(reset.getUTCMonth() + 1, 1);
+	return {
+		day: date.slice(0, 10),
+		month: date.slice(0, 7),
+		dayResetsAt,
+		monthResetsAt: reset.toISOString()
+	};
+}
+
+function budgetPeriod(
+	limit: number,
+	committed: number,
+	reserved: number,
+	resetsAt: string
+): MarketBudgetPeriod {
+	return {
+		limit,
+		committed,
+		reserved,
+		remaining: Math.max(0, limit - committed - reserved),
+		resetsAt
+	};
+}
+
+interface Usage {
+	day_committed: number;
+	day_reserved: number;
+	month_committed: number;
+	month_reserved: number;
+}
+
+export class MarketBudget {
+	readonly db: D1Database;
+	readonly limits: MarketBudgetLimits;
+
+	constructor(db: D1Database, limits = marketBudgetLimits()) {
+		this.db = db;
+		this.limits = limits;
+	}
+
+	async reserve(
+		provider: MarketVaultProvider,
+		calls: number,
+		now = new Date()
+	): Promise<MarketBudgetReservation | null> {
+		if (!Number.isSafeInteger(calls) || calls <= 0)
+			throw new RangeError('Invalid call reservation');
+		const limits = this.limits[provider];
+		if (calls > limits.daily || calls > limits.monthly) return null;
+		const { day, month } = utcPeriods(now);
+		const id = crypto.randomUUID();
+		// D1 checks usage and charges the reservation in the same write statement.
+		const row = await this.db
+			.prepare(
+				`INSERT INTO market_budget_reservations (id, provider, utc_day, utc_month, reserved_calls)
+				 SELECT ?1, ?2, ?3, ?4, ?5
+				 FROM (
+				     SELECT COALESCE(SUM(CASE WHEN utc_day = ?3 THEN COALESCE(actual_calls, reserved_calls) END), 0) AS day_used,
+				            COALESCE(SUM(COALESCE(actual_calls, reserved_calls)), 0) AS month_used
+				     FROM market_budget_reservations WHERE provider = ?2 AND utc_month = ?4
+				 )
+				 WHERE day_used <= ?6 AND month_used <= ?7
+				 RETURNING id`
+			)
+			.bind(id, provider, day, month, calls, limits.daily - calls, limits.monthly - calls)
+			.first<{ id: string }>();
+		return row ? { id, provider, cap: calls, day, month } : null;
+	}
+
+	async settle(reservation: MarketBudgetReservation, actualCalls: number): Promise<void> {
+		if (!Number.isSafeInteger(actualCalls) || actualCalls < 0 || actualCalls > reservation.cap)
+			throw new RangeError('Actual calls must be within the reservation');
+		const { id, provider, day, month, cap } = reservation;
+		const row = await this.db
+			.prepare(
+				`UPDATE market_budget_reservations SET actual_calls = ?1
+				 WHERE id = ?2 AND provider = ?3 AND utc_day = ?4 AND utc_month = ?5 AND reserved_calls = ?6
+				   AND (actual_calls IS NULL OR actual_calls = ?1)
+				 RETURNING id`
+			)
+			.bind(actualCalls, id, provider, day, month, cap)
+			.first<{ id: string }>();
+		if (!row) throw new Error('Call reservation is missing or settled with a different count');
+	}
+
+	async status(provider: MarketVaultProvider, now = new Date()): Promise<MarketBudgetStatus> {
+		const { day, month, dayResetsAt, monthResetsAt } = utcPeriods(now);
+		const limits = this.limits[provider];
+		const usage = await this.db
+			.prepare(
+				`SELECT COALESCE(SUM(CASE WHEN utc_day = ?1 THEN actual_calls END), 0) AS day_committed,
+				        COALESCE(SUM(CASE WHEN utc_day = ?1 AND actual_calls IS NULL THEN reserved_calls END), 0) AS day_reserved,
+				        COALESCE(SUM(actual_calls), 0) AS month_committed,
+				        COALESCE(SUM(CASE WHEN actual_calls IS NULL THEN reserved_calls END), 0) AS month_reserved
+				 FROM market_budget_reservations WHERE provider = ?2 AND utc_month = ?3`
+			)
+			.bind(day, provider, month)
+			.first<Usage>();
+		if (!usage) throw new Error('Could not read provider call usage');
+		return {
+			provider,
+			day: budgetPeriod(limits.daily, usage.day_committed, usage.day_reserved, dayResetsAt),
+			month: budgetPeriod(
+				limits.monthly,
+				usage.month_committed,
+				usage.month_reserved,
+				monthResetsAt
+			)
+		};
+	}
+}

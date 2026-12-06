@@ -1,6 +1,7 @@
 import { error } from '@sveltejs/kit';
 import type { ChartPoint } from '@trendivis/contracts';
 import { isProviderSession } from '@trendivis/providers';
+import { prepareMarketAnalysisInput } from '$lib/server/market-analysis-input.ts';
 import type { ImportedMarketHistory } from '$lib/server/market-import-store.ts';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
 import type { PageServerLoad } from './$types';
@@ -35,6 +36,18 @@ export const load: PageServerLoad = async (event) => {
 	const last = history?.bars.at(-1);
 	if (!history || !first || !last) error(404, 'Instrument not found');
 
+	let preparation;
+	try {
+		({ preparation } = await prepareMarketAnalysisInput(
+			store,
+			history.instrument,
+			last.session,
+			new Date().toISOString()
+		));
+	} catch {
+		error(503, 'Market data storage is unavailable');
+	}
+
 	const daily: ChartPoint[] = history.bars.map(({ session, open, high, low, close, volume }) => ({
 		session,
 		open,
@@ -57,6 +70,7 @@ export const load: PageServerLoad = async (event) => {
 		firstSession: first.session,
 		lastSession: last.session,
 		lastObservedAt: history.lastObservedAt,
-		limited: history.limited
+		limited: history.limited,
+		preparation
 	};
 };

@@ -45,6 +45,16 @@ export interface ImportedMarketHistory {
 	lastObservedAt: string;
 }
 
+export interface MarketObservationWindow {
+	session: string;
+	notBefore: string;
+}
+
+interface HistorySelection {
+	sessions: readonly MarketObservationWindow[];
+	asOf: string;
+}
+
 type InstrumentRow = { instrument_json: string };
 type JobRow = InstrumentRow & {
 	id: string;
@@ -300,26 +310,58 @@ export class MarketImportStore {
 		limit = 400,
 		range?: { from: string; to: string }
 	): Promise<ImportedMarketHistory | null> {
+		return this.readHistory(id, limit, range);
+	}
+
+	async historyAt(
+		id: string,
+		sessions: readonly MarketObservationWindow[],
+		asOf: string
+	): Promise<ImportedMarketHistory | null> {
+		const from = sessions[0]?.session;
+		const to = sessions.at(-1)?.session;
+		if (!from || !to) return null;
+		return this.readHistory(id, sessions.length, { from, to }, { sessions, asOf });
+	}
+
+	private async readHistory(
+		id: string,
+		limit: number,
+		range?: { from: string; to: string },
+		selection?: HistorySelection
+	): Promise<ImportedMarketHistory | null> {
+		const windows = selection?.sessions.map(({ session, notBefore }) => [session, notBefore]);
 		const { results: latest } = await this.db
 			.prepare(
 				`
-				WITH ranked AS (
-					SELECT observation.instrument_id, observation.session, observation.revision, observation.available_at,
+				WITH windows AS (
+					SELECT json_extract(value, '$[0]') AS session, json_extract(value, '$[1]') AS not_before
+					FROM json_each(?)
+				), ranked AS (
+					SELECT observation.instrument_id, observation.session, observation.revision,
+						observation.available_at, observation_job.observed_at, observation_job.instrument_json,
 						ROW_NUMBER() OVER (
 							PARTITION BY observation.session
 							ORDER BY observation.available_at DESC, observation.job_order DESC, observation.response_offset DESC
 						) AS position
 					FROM market_bar_observations AS observation
+					JOIN market_import_jobs AS observation_job ON observation_job.job_order = observation.job_order
+					LEFT JOIN windows ON windows.session = observation.session
 					WHERE observation.instrument_id = ?
 						AND observation.session BETWEEN ? AND ?
+						AND (? IS NULL OR (
+							observation.available_at BETWEEN windows.not_before AND ? AND observation_job.observed_at <= ?
+						))
 				), selected AS (
 					SELECT *, COUNT(*) OVER () AS total_sessions
 					FROM ranked
 					WHERE position = 1
 					ORDER BY session DESC LIMIT ?
 				)
-				SELECT selected.session, selected.revision, selected.available_at, selected.total_sessions,
-					bar.bar_offset, bar.first_available_at, artifact_job.artifact_key, instrument.instrument_json
+				SELECT selected.session, selected.revision, selected.total_sessions,
+					CASE WHEN ? THEN max(selected.available_at, selected.observed_at) ELSE selected.available_at END AS available_at,
+					bar.bar_offset, bar.first_available_at, artifact_job.artifact_key,
+					CASE WHEN ? THEN selected.instrument_json ELSE instrument.instrument_json END AS instrument_json
 				FROM selected
 				JOIN market_bar_revisions AS bar ON bar.instrument_id = selected.instrument_id
 					AND bar.session = selected.session AND bar.revision = selected.revision
@@ -329,10 +371,16 @@ export class MarketImportStore {
 			`
 			)
 			.bind(
+				JSON.stringify(windows ?? []),
 				id,
 				range?.from ?? '0000-01-01',
 				range?.to ?? '9999-12-31',
-				boundLimit(limit, 400, 1000)
+				selection?.asOf ?? null,
+				selection?.asOf ?? null,
+				selection?.asOf ?? null,
+				boundLimit(limit, 400, 1000),
+				selection ? 1 : 0,
+				selection ? 1 : 0
 			)
 			.all<HistoryRow>();
 		const newest = latest[0];
@@ -361,7 +409,7 @@ export class MarketImportStore {
 			if (bar?.session !== row.session || bar.revision !== row.revision) {
 				throw new Error('Market artifact does not match its index');
 			}
-			return { ...bar, availableAt: row.first_available_at };
+			return { ...bar, availableAt: selection ? row.available_at : row.first_available_at };
 		});
 		return {
 			instrument: parseInstrument(newest),
@@ -407,6 +455,7 @@ export class MarketImportStore {
 				volume,
 				volumeBasis,
 				adjustedClose,
+				adjustment,
 				basis,
 				revision
 			}) => ({
@@ -418,6 +467,7 @@ export class MarketImportStore {
 				volume,
 				volumeBasis,
 				adjustedClose,
+				adjustment,
 				basis,
 				revision
 			})

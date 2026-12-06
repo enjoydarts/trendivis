@@ -230,6 +230,45 @@ test('overlapping jobs use price-page times independently for each session', asy
 	assert.equal((await store.history(instrument.id))?.lastObservedAt, thirdObservation);
 });
 
+test('historyAt requires a post-close price page from an import completed by the cutoff', async () => {
+	const session = '2026-08-21';
+	const windows = [{ session, notBefore: '2026-08-21T23:00:00.000Z' }];
+	const early = bar(session, 'original', 103, '2026-08-21T22:59:59.999Z');
+	await store.save(input([early], firstObservation));
+	assert.equal(await store.historyAt(instrument.id, windows, firstObservation), null);
+
+	const confirmedInstrument = { ...instrument, name: 'Name at confirmation' };
+	const confirmed = { ...early, availableAt: '2026-08-23T12:00:00.000Z' };
+	const repeated = await store.save({
+		...input([confirmed], secondObservation),
+		instrument: confirmedInstrument
+	});
+	assert.deepEqual([repeated.stored, repeated.duplicates], [0, 1]);
+	assert.equal(await store.historyAt(instrument.id, windows, confirmed.availableAt), null);
+
+	const corrected = bar(session, 'correction', 105, '2026-08-24T12:00:00.000Z');
+	const correctedInstrument = { ...instrument, name: 'Name after correction' };
+	await store.save({
+		...input([corrected], thirdObservation),
+		instrument: correctedInstrument
+	});
+	assert.deepEqual(await store.historyAt(instrument.id, windows, corrected.availableAt), {
+		instrument: confirmedInstrument,
+		bars: [{ ...confirmed, availableAt: secondObservation }],
+		totalSessions: 1,
+		limited: false,
+		lastObservedAt: secondObservation
+	});
+	assert.deepEqual(await store.historyAt(instrument.id, windows, thirdObservation), {
+		instrument: correctedInstrument,
+		bars: [{ ...corrected, availableAt: thirdObservation }],
+		totalSessions: 1,
+		limited: false,
+		lastObservedAt: thirdObservation
+	});
+	assert.deepEqual((await store.history(instrument.id))?.bars, [corrected]);
+});
+
 test('latest imports include every instrument with bars and disregard empty jobs', async () => {
 	const another = { ...instrument, id: 'eodhd:US:MSFT', symbol: 'MSFT', name: 'Microsoft Corp.' };
 	const daily = [bar('2026-08-21')];

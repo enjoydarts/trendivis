@@ -18,6 +18,7 @@ const errors = {
 		provider_transport_error: 'The provider could not be reached. Try again later.',
 		provider_rate_limited: 'The provider rate limit was reached. Try again later.',
 		provider_budget_exhausted: 'The request limit was reached. Try a shorter date range.',
+		market_budget_exhausted: 'This import needs more requests than remain in the Trendivis budget.',
 		no_bars: 'The provider returned no daily prices for this symbol and date range.',
 		import_failed: 'The import could not be completed. Try again.'
 	},
@@ -41,6 +42,7 @@ const errors = {
 		provider_rate_limited:
 			'プロバイダーのリクエスト上限に達しました。時間をおいて再試行してください。',
 		provider_budget_exhausted: 'リクエスト上限に達しました。日付範囲を短くして再試行してください。',
+		market_budget_exhausted: '取り込みに必要なリクエスト数が、Trendivis の残り枠を超えています。',
 		no_bars: '指定した銘柄と期間の日足データを取得できませんでした。',
 		import_failed: '取り込みを完了できませんでした。再試行してください。'
 	}
@@ -56,7 +58,13 @@ export const marketDataMessages = {
 		credentials: 'Data connections',
 		connect: 'Save an API key in Data connections to enable imports for this provider.',
 		provider: 'Market and provider',
+		importBudget: (day: string, month: string) =>
+			`Trendivis import budget (UTC) · ${day} left today · ${month} left this month`,
 		symbol: 'Symbol',
+		eodhdExamples:
+			'Enter AAPL.US for a stock or SOX.INDX for an index. Supported U.S. indices are shown in points.',
+		indexLabel: 'Index',
+		indexPoints: 'Index points',
 		from: 'Start date',
 		to: 'End date',
 		range: 'Choose up to 31 calendar days within your provider plan’s coverage.',
@@ -77,6 +85,24 @@ export const marketDataMessages = {
 		limited: (count: string) => 'The chart shows the latest ' + count + ' trading sessions.',
 		eodhdBasis: 'EODHD supplies unadjusted candle prices and split-adjusted volume.',
 		detail: 'Real market data',
+		analysisInputs: 'Analysis inputs',
+		analysisSession: 'Trading date',
+		confirmedProgress: (confirmed: string, required: string) =>
+			`${confirmed} of ${required} required trading sessions have confirmed daily bars.`,
+		downloadAnalysisInput: 'Download analysis input (JSON)',
+		preparation: {
+			calendar_unavailable: 'This date falls outside the available exchange calendar.',
+			session_closed: 'The exchange was closed on this date.',
+			waiting_for_close: 'The daily publication window is still open. Check again later.',
+			calendar_history_short: 'The exchange calendar covers too few prior sessions for this date.',
+			confirmed_history_short:
+				'Import missing dates or reimport bars saved before the daily publication window ended.',
+			history_read_limit: 'The stored history exceeds the limit for preparing an analysis input.',
+			adjustment_unverified: 'Split adjustments need verification across the required sessions.',
+			bars_ready: 'Confirmed daily bars are ready for the local analysis worker.',
+			benchmark_ready:
+				'Download this benchmark series to use alongside instrument data in the local analysis worker.'
+		},
 		errors: errors.en
 	},
 	ja: {
@@ -88,7 +114,13 @@ export const marketDataMessages = {
 		credentials: 'データ接続',
 		connect: 'このプロバイダーのデータを取り込むには、「データ接続」でAPIキーを保存してください。',
 		provider: '市場とプロバイダー',
+		importBudget: (day: string, month: string) =>
+			`Trendivis の取り込みリクエスト残数（UTC） · 本日${day}件 · 今月${month}件`,
 		symbol: '銘柄コード',
+		eodhdExamples:
+			'入力例は株式なら AAPL.US、指数なら SOX.INDX です。対応する米国の指数はポイントで表示します。',
+		indexLabel: '指数',
+		indexPoints: '指数ポイント',
 		from: '開始日',
 		to: '終了日',
 		range: '契約プランで取得可能な期間内で、最長31日間を指定できます。',
@@ -109,6 +141,24 @@ export const marketDataMessages = {
 		limited: (count: string) => 'チャートには直近' + count + '取引日を表示しています。',
 		eodhdBasis: 'EODHD のローソク足は調整前の価格、出来高は株式分割調整済みの値です。',
 		detail: '市場の実データ',
+		analysisInputs: '分析用の日足',
+		analysisSession: '対象取引日',
+		confirmedProgress: (confirmed: string, required: string) =>
+			`必要な${required}取引日のうち、${confirmed}取引日分の日足が確認済みです。`,
+		downloadAnalysisInput: '分析用データをダウンロード（JSON）',
+		preparation: {
+			calendar_unavailable: 'この日付は取引カレンダーの対象期間外です。',
+			session_closed: 'この日は取引所の休場日です。',
+			waiting_for_close: '日足データの公表待ちです。時間をおいて再度確認してください。',
+			calendar_history_short: '取引カレンダーに、分析に必要な過去の取引日が足りません。',
+			confirmed_history_short:
+				'不足している日足や、データの公表が完了する前に保存した日足を取り込んでください。',
+			history_read_limit: '保存済みデータが分析用の日足を準備する際の読み込み上限を超えています。',
+			adjustment_unverified: '必要な取引日について、株式分割の調整内容を確認する必要があります。',
+			bars_ready: 'ローカルの分析ワーカーで使用できる日足がそろっています。',
+			benchmark_ready:
+				'この指数データをダウンロードすると、ローカルの分析ワーカーで銘柄データの比較に使えます。'
+		},
 		errors: errors.ja
 	}
 };

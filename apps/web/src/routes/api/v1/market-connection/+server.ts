@@ -1,3 +1,4 @@
+import { MarketBudget, marketBudgetLimits } from '$lib/server/market-budget.ts';
 import { postMarketConnection } from '$lib/server/market-connection.ts';
 import { loadMarketVaultKey, MarketVault } from '$lib/server/market-vault.ts';
 import type { RequestHandler } from './$types';
@@ -10,5 +11,6 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 			? await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY)
 			: null;
 	const vault = key && env?.DB ? new MarketVault(env.DB, key) : null;
-	return postMarketConnection(request, { authOrigin, passkeySession, vault });
+	const budget = env?.DB ? new MarketBudget(env.DB, marketBudgetLimits(env)) : null;
+	return postMarketConnection(request, { authOrigin, passkeySession, vault, budget });
 };

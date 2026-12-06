@@ -35,6 +35,11 @@ export interface Bar {
 	/** Adjustment basis of volume when supplied independently of OHLC. */
 	volumeBasis?: 'raw' | 'split_adjusted';
 	adjustedClose: number | null;
+	/** Price adjustment factor effective on this session, independent of historical adjusted close. */
+	adjustment?: {
+		factor: number;
+		kind: 'none' | 'split' | 'reverse_split' | 'rights_issue' | 'unknown';
+	};
 	availableAt: string;
 	basis: PriceBasis;
 	revision: string;

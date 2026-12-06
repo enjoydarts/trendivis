@@ -4,12 +4,26 @@ import { isProviderSession, marketDataRequest, ProviderError } from './live-http
 const origin = 'https://eodhd.com';
 const provider = 'eodhd';
 const symbolPattern = /^[A-Z0-9]+(?:[.-][A-Z0-9]+)*$/;
+// INDX includes benchmarks from many countries, including non-US indexes in USD.
+const usIndexCodes = new Set(['SOX', 'GSPC']);
+type EodhdExchange = 'US' | 'INDX';
 
 export function eodhdTicker(value: string): string {
-	const ticker = value.trim().toUpperCase().replace(/\.US$/, '');
-	if (ticker.length > 16 || !symbolPattern.test(ticker))
+	const ticker = value.trim().toUpperCase();
+	const code = ticker.replace(/\.(US|INDX)$/, '');
+	if (
+		code.length > 16 ||
+		!symbolPattern.test(code) ||
+		(ticker.endsWith('.US') && code.endsWith('.INDX'))
+	) {
 		throw new ProviderError(provider, 'invalid_request', 'Use a valid EODHD ticker');
-	return ticker;
+	}
+	if (ticker.endsWith('.INDX')) {
+		if (!usIndexCodes.has(code))
+			throw new ProviderError(provider, 'invalid_request', 'Use a supported EODHD US index');
+		return ticker;
+	}
+	return code;
 }
 
 const venues = new Map([
@@ -40,30 +54,39 @@ function rowObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function instrumentId(symbol: string): string {
-	return `eodhd:US:${symbol}`;
+function instrumentId(exchange: EodhdExchange, code: string): string {
+	return `eodhd:${exchange}:${code}`;
 }
 
-function mapListings(payload: unknown, symbols: ReadonlySet<string>): Map<string, Instrument> {
+function mapListings(
+	payload: unknown,
+	exchange: EodhdExchange,
+	codes: ReadonlySet<string>
+): Map<string, Instrument> {
 	if (!Array.isArray(payload))
 		throw new ProviderError(provider, 'invalid_response', 'Invalid EODHD listing response');
+	const isIndex = exchange === 'INDX';
 	const listings = new Map<string, Instrument>();
 	for (const row of payload) {
 		if (!rowObject(row))
 			throw new ProviderError(provider, 'invalid_response', 'Invalid EODHD listing row');
-		const { Code, Name, Exchange, Currency, Type } = row;
-		const mic =
-			typeof Exchange === 'string' ? venues.get(Exchange.trim().toUpperCase()) : undefined;
-		const asset = typeof Type === 'string' ? assetTypes.get(Type.trim().toUpperCase()) : undefined;
+		const { Code, Name, Exchange, Currency, Country, Type } = row;
+		const venue = typeof Exchange === 'string' ? Exchange.trim().toUpperCase() : '';
+		const kind = typeof Type === 'string' ? Type.trim().toUpperCase() : '';
+		// XXXX is the MIC for instruments without a trading venue.
+		const mic = isIndex ? 'XXXX' : venues.get(venue);
+		const asset = isIndex ? (kind === 'INDEX' ? 'index' : undefined) : assetTypes.get(kind);
+		const country = typeof Country === 'string' ? Country.trim().toUpperCase() : Country;
 		if (
 			typeof Code !== 'string' ||
-			!symbols.has(Code) ||
+			!codes.has(Code) ||
 			listings.has(Code) ||
 			typeof Name !== 'string' ||
 			!Name.trim() ||
 			Currency !== 'USD' ||
 			!mic ||
-			!asset
+			!asset ||
+			(isIndex && country != null && country !== '' && country !== 'UNKNOWN' && country !== 'USA')
 		) {
 			throw new ProviderError(
 				provider,
@@ -73,9 +96,9 @@ function mapListings(payload: unknown, symbols: ReadonlySet<string>): Map<string
 		}
 		const name = Name.trim();
 		listings.set(Code, {
-			id: instrumentId(Code),
+			id: instrumentId(exchange, Code),
 			provider,
-			symbol: Code,
+			symbol: isIndex ? `${Code}.INDX` : Code,
 			name,
 			localizedNames: { en: name },
 			market: 'US',
@@ -85,7 +108,7 @@ function mapListings(payload: unknown, symbols: ReadonlySet<string>): Map<string
 			asset
 		});
 	}
-	if (listings.size !== symbols.size)
+	if (listings.size !== codes.size)
 		throw new ProviderError(provider, 'invalid_response', 'Incomplete EODHD listing response');
 	return listings;
 }
@@ -97,6 +120,7 @@ function isPositiveNumber(value: unknown): value is number {
 async function mapPrices(
 	payload: unknown,
 	symbol: string,
+	isIndex: boolean,
 	from: string,
 	to: string,
 	availableAt: string
@@ -108,7 +132,9 @@ async function mapPrices(
 		payload.map(async (row): Promise<Bar> => {
 			if (!rowObject(row))
 				throw new ProviderError(provider, 'invalid_response', 'Invalid EODHD price row');
-			const { date, open, high, low, close, volume, adjusted_close } = row;
+			const { date, open, high, low, close, adjusted_close } = row;
+			// Populated index volume does not count trades in the index.
+			const volume = isIndex ? null : row.volume;
 			if (
 				!isProviderSession(date) ||
 				date < from ||
@@ -149,7 +175,7 @@ async function mapPrices(
 				low,
 				close,
 				volume,
-				volumeBasis: 'split_adjusted',
+				...(isIndex ? {} : { volumeBasis: 'split_adjusted' as const }),
 				adjustedClose: adjusted_close,
 				availableAt,
 				basis: 'raw',
@@ -164,13 +190,22 @@ export function createEodhdProvider(config: EodhdConfig): MarketDataProvider {
 	if (!config.apiKey.trim())
 		throw new ProviderError(provider, 'invalid_request', 'Missing EODHD API key');
 	const symbols = config.symbols.map(eodhdTicker);
-	const symbolSet = new Set(symbols);
-	if (!symbols.length || symbolSet.size !== symbols.length) {
+	const configured = new Map<string, { exchange: EodhdExchange; code: string }>();
+	const codesByExchange = new Map<EodhdExchange, Set<string>>();
+	for (const symbol of symbols) {
+		const exchange = symbol.endsWith('.INDX') ? 'INDX' : 'US';
+		const code = exchange === 'INDX' ? symbol.slice(0, -5) : symbol;
+		configured.set(symbol, { exchange, code });
+		const codes = codesByExchange.get(exchange) ?? new Set();
+		codes.add(code);
+		codesByExchange.set(exchange, codes);
+	}
+	if (!symbols.length || configured.size !== symbols.length) {
 		throw new ProviderError(provider, 'invalid_request', 'Invalid EODHD symbol list');
 	}
 	const request = marketDataRequest(provider, origin, config.maxCalls ?? 20, config.fetch);
 	const now = config.now ?? (() => new Date());
-	let cachedListings: Promise<Map<string, Instrument>> | undefined;
+	const cachedListings = new Map<EodhdExchange, Promise<Map<string, Instrument>>>();
 
 	function endpoint(path: string): URL {
 		const url = new URL(path, origin);
@@ -179,17 +214,20 @@ export function createEodhdProvider(config: EodhdConfig): MarketDataProvider {
 		return url;
 	}
 
-	function getListings(): Promise<Map<string, Instrument>> {
-		if (cachedListings) return cachedListings;
-		const url = endpoint('/api/exchange-symbol-list/US');
-		url.searchParams.set('symbols', symbols.join(','));
-		cachedListings = request(url)
-			.then((payload) => mapListings(payload, symbolSet))
+	function getListings(exchange: EodhdExchange): Promise<Map<string, Instrument>> {
+		const cached = cachedListings.get(exchange);
+		if (cached) return cached;
+		const codes = codesByExchange.get(exchange)!;
+		const url = endpoint(`/api/exchange-symbol-list/${exchange}`);
+		url.searchParams.set('symbols', [...codes].join(','));
+		const listings = request(url)
+			.then((payload) => mapListings(payload, exchange, codes))
 			.catch((error: unknown) => {
-				cachedListings = undefined;
+				cachedListings.delete(exchange);
 				throw error;
 			});
-		return cachedListings;
+		cachedListings.set(exchange, listings);
+		return listings;
 	}
 
 	return {
@@ -205,12 +243,13 @@ export function createEodhdProvider(config: EodhdConfig): MarketDataProvider {
 		async instruments(cursor) {
 			if (cursor !== undefined)
 				throw new ProviderError(provider, 'invalid_request', 'Invalid EODHD listing cursor');
-			const listings = await getListings();
 			return {
-				items: symbols.map((symbol) => {
-					const instrument = listings.get(symbol)!;
-					return { ...instrument, localizedNames: { ...instrument.localizedNames } };
-				})
+				items: await Promise.all(
+					[...configured.values()].map(async ({ exchange, code }) => {
+						const instrument = (await getListings(exchange)).get(code)!;
+						return { ...instrument, localizedNames: { ...instrument.localizedNames } };
+					})
+				)
 			};
 		},
 		async bars(instrument, from, to) {
@@ -218,14 +257,16 @@ export function createEodhdProvider(config: EodhdConfig): MarketDataProvider {
 				throw new ProviderError(provider, 'invalid_request', 'Invalid EODHD date range');
 			}
 			const { symbol } = instrument;
+			const ticker = configured.get(symbol);
 			if (
-				!symbolSet.has(symbol) ||
+				!ticker ||
 				instrument.provider !== provider ||
-				instrument.id !== instrumentId(symbol)
+				instrument.id !== instrumentId(ticker.exchange, ticker.code)
 			) {
 				throw new ProviderError(provider, 'invalid_request', 'Unknown EODHD instrument');
 			}
-			const listing = (await getListings()).get(symbol)!;
+			const { exchange, code } = ticker;
+			const listing = (await getListings(exchange)).get(code)!;
 			if (
 				instrument.market !== listing.market ||
 				instrument.mic !== listing.mic ||
@@ -239,7 +280,7 @@ export function createEodhdProvider(config: EodhdConfig): MarketDataProvider {
 					'Mismatched EODHD instrument metadata'
 				);
 			}
-			const url = endpoint(`/api/eod/${encodeURIComponent(symbol)}.US`);
+			const url = endpoint(`/api/eod/${encodeURIComponent(code)}.${exchange}`);
 			url.searchParams.set('period', 'd');
 			url.searchParams.set('from', from);
 			url.searchParams.set('to', to);
@@ -248,12 +289,12 @@ export function createEodhdProvider(config: EodhdConfig): MarketDataProvider {
 			if (!Number.isFinite(observed.getTime())) {
 				throw new ProviderError(provider, 'invalid_request', 'Invalid EODHD observation clock');
 			}
-			return mapPrices(payload, symbol, from, to, observed.toISOString());
+			return mapPrices(payload, symbol, exchange === 'INDX', from, to, observed.toISOString());
 		},
 		estimateCalls(operation, count) {
-			if (operation === 'instruments') return 1;
-			// A cold history call needs one listing request before the per-symbol requests.
-			if (operation === 'bars' && count > 0) return count + 1;
+			if (operation === 'instruments') return codesByExchange.size;
+			// A cold history call may need to verify a listing in each requested namespace.
+			if (operation === 'bars' && count > 0) return count + Math.min(count, codesByExchange.size);
 			return 0;
 		}
 	};

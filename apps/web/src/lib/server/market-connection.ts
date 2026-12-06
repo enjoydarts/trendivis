@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { marketPreviewRequest, previewMarketHistory, ProviderError } from '@trendivis/providers';
 import { apiError } from './api.ts';
+import { runBudgetedMarketRequest, type MarketRequestBudget } from './market-budget-request.ts';
 import { MarketVaultError, type MarketVault } from './market-vault.ts';
 import { PASSKEY_FRESH_MAX_AGE, type PasskeySession } from './passkeys.ts';
 
@@ -20,6 +21,7 @@ interface MarketConnectionContext {
 	authOrigin: URL | null;
 	passkeySession: PasskeySession | null;
 	vault: Pick<MarketVault, 'read' | 'save' | 'remove'> | null;
+	budget: MarketRequestBudget | null;
 }
 
 function freshPasskeyRequired() {
@@ -75,10 +77,17 @@ export function marketProviderErrorResponse(error: unknown, fallbackMessage: str
 async function runPreview(
 	previewRequest: ReturnType<typeof marketPreviewRequest>,
 	apiKey: string,
+	budget: MarketRequestBudget | null,
 	fetchImpl: typeof fetch
 ): Promise<Response> {
 	try {
-		return json(await previewMarketHistory(previewRequest, apiKey, fetchImpl));
+		const result = await runBudgetedMarketRequest(
+			budget,
+			previewRequest,
+			fetchImpl,
+			(meteredFetch) => previewMarketHistory(previewRequest, apiKey, meteredFetch)
+		);
+		return result instanceof Response ? result : json(result);
 	} catch (error) {
 		return marketProviderErrorResponse(error, 'The provider preview could not be completed');
 	}
@@ -86,7 +95,7 @@ async function runPreview(
 
 export async function postMarketConnection(
 	request: Request,
-	{ authOrigin, passkeySession, vault }: MarketConnectionContext,
+	{ authOrigin, passkeySession, vault, budget }: MarketConnectionContext,
 	fetchImpl: typeof fetch = globalThis.fetch
 ): Promise<Response> {
 	const { origin } = new URL(request.url);
@@ -143,5 +152,5 @@ export async function postMarketConnection(
 		return vaultUnavailable();
 	}
 	if (!savedKey) return apiError(409, 'provider_not_configured', 'Save a provider API key first');
-	return runPreview(previewRequest, savedKey, fetchImpl);
+	return runPreview(previewRequest, savedKey, budget, fetchImpl);
 }

@@ -7,12 +7,25 @@ const apiKey = 'synthetic-market-connection-test-key';
 const owner = {
 	authOrigin,
 	passkeySession: { tokenHash: 'synthetic-session-hash', issuedAt: Date.now() },
+	budget: {
+		reserve: async (provider, cap) => {
+			const date = new Date().toISOString();
+			return {
+				id: 'synthetic-reservation',
+				provider,
+				cap,
+				day: date.slice(0, 10),
+				month: date.slice(0, 7)
+			};
+		},
+		settle: async () => undefined
+	},
 	vault: {
 		read: async () => apiKey,
 		save: async () => assert.fail('Unexpected vault write'),
 		remove: async () => assert.fail('Unexpected vault removal')
 	}
-};
+} satisfies Parameters<typeof postMarketConnection>[1];
 const day = '2026-08-19';
 const payload = { action: 'check', provider: 'jquants', symbol: '706a', from: day, to: day };
 const unavailableFetch: typeof fetch = async () => {

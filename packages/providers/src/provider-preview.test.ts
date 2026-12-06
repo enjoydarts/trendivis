@@ -73,3 +73,45 @@ test('revalidates preview requests before fetching and accepts the EODHD market 
 		/budget from 2 to 5/
 	);
 });
+
+test('previews EODHD index history within two calls and reports no share volume', async () => {
+	const day = '2026-08-19';
+	const request = marketPreviewRequest('eodhd', ' gspc.indx ', day, '2026-08-21');
+	assert.equal(request.symbol, 'GSPC.INDX');
+	const paths: string[] = [];
+	const preview = await previewMarketHistory(request, 'synthetic-preview-key', async (input) => {
+		const { pathname, searchParams } = new URL(String(input));
+		paths.push(pathname);
+		if (pathname === '/api/exchange-symbol-list/INDX') {
+			assert.equal(searchParams.get('symbols'), 'GSPC');
+			return Response.json([
+				{
+					Code: 'GSPC',
+					Name: 'S&P 500 Index',
+					Country: 'USA',
+					Exchange: 'INDX',
+					Currency: 'USD',
+					Type: 'INDEX',
+					Isin: 'US78378X1072'
+				}
+			]);
+		}
+		return Response.json([
+			{ date: day, open: 100, high: 103, low: 97, close: 102, adjusted_close: 102 },
+			{
+				date: '2026-08-20',
+				open: 102,
+				high: 104,
+				low: 99,
+				close: 103,
+				adjusted_close: 103,
+				volume: 120_000_000
+			}
+		]);
+	});
+	assert.deepEqual(paths, ['/api/exchange-symbol-list/INDX', '/api/eod/GSPC.INDX']);
+	assert.equal(preview.symbol, 'GSPC.INDX');
+	assert.equal(preview.requests, 2);
+	assert.equal(preview.bars, 2);
+	assert.equal(preview.rawVolumeBars, 0);
+});

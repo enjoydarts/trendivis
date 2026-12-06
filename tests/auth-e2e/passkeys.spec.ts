@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
+import type { Bar, Instrument } from '@trendivis/contracts';
+import { exchangeSessions } from '@trendivis/providers';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -21,6 +23,8 @@ const connectionApi = '/api/v1/market-connection';
 const importApi = '/api/v1/market-import';
 const importedSymbol = 'eodhd:US:AAPL';
 const chartPath = '/market-data/' + importedSymbol;
+const indexPath = '/market-data/eodhd:INDX:SOX';
+const analysisPath = '/market-data/jquants:99990/analysis-input?session=2026-08-20';
 const firstSession = '2026-08-19';
 const lastSession = '2026-08-20';
 const observedAt = '2026-08-21T00:00:00.000Z';
@@ -41,30 +45,81 @@ async function seedImportedHistory(configPath: string, directory: string) {
 		remoteBindings: false
 	});
 	try {
-		return await new MarketImportStore(proxy.env.DB, proxy.env.HISTORY).save({
+		const store = new MarketImportStore(proxy.env.DB, proxy.env.HISTORY);
+		const stock: Instrument = {
+			id: importedSymbol,
+			provider: 'eodhd',
+			symbol: 'AAPL',
+			name: 'Apple Inc.',
+			market: 'US',
+			mic: 'XNAS',
+			currency: 'USD',
+			timezone: 'America/New_York',
+			asset: 'stock'
+		};
+		const bars: Bar[] = [firstSession, lastSession].map((session, index) => ({
+			session,
+			open: 100 + index,
+			high: 110 + index,
+			low: 98 + index,
+			close: index === 0 ? 101.24 : 107.51,
+			volume: 4_100 + index,
+			adjustedClose: null,
+			availableAt: observedAt,
+			basis: 'raw',
+			revision: 'browser-test-' + index
+		}));
+		await store.save({
 			instrument: {
-				id: importedSymbol,
-				provider: 'eodhd',
-				symbol: 'AAPL',
-				name: 'Apple Inc.',
-				market: 'US',
-				mic: 'XNAS',
-				currency: 'USD',
-				timezone: 'America/New_York',
+				...stock,
+				id: 'eodhd:INDX:SOX',
+				symbol: 'SOX.INDX',
+				name: 'PHLX Semiconductor',
+				mic: 'XXXX',
+				asset: 'index'
+			},
+			bars: bars.map((bar) => ({ ...bar, volume: null })),
+			from: firstSession,
+			to: lastSession,
+			requests: 2,
+			observedAt
+		});
+		const japan = exchangeSessions('JP', '2025-01-01', lastSession)?.slice(-301);
+		if (!japan?.length) throw new Error('Missing synthetic analysis schedule');
+		await store.save({
+			instrument: {
+				id: 'jquants:99990',
+				provider: 'jquants',
+				symbol: '99990',
+				name: 'Synthetic JP Analysis',
+				market: 'JP',
+				mic: 'XTKS',
+				currency: 'JPY',
+				timezone: 'Asia/Tokyo',
 				asset: 'stock'
 			},
-			bars: [firstSession, lastSession].map((session, index) => ({
-				session,
-				open: 100 + index,
-				high: 110 + index,
-				low: 98 + index,
-				close: index === 0 ? 101.24 : 107.51,
-				volume: 4_100 + index,
-				adjustedClose: null,
-				availableAt: observedAt,
-				basis: 'raw',
-				revision: 'browser-test-' + index
-			})),
+			bars: japan.map(({ date }, index) => {
+				const { open, high, low, close, volume } = bars[0];
+				const factor = index >= 251 ? 0.5 : 1;
+				return {
+					...bars[0],
+					session: date,
+					open: open * factor,
+					high: high * factor,
+					low: low * factor,
+					close: close * factor,
+					volume: volume === null ? null : volume / factor,
+					adjustment: index === 251 ? { factor: 0.5, kind: 'split' } : { factor: 1, kind: 'none' }
+				};
+			}),
+			from: japan[0].date,
+			to: lastSession,
+			requests: 2,
+			observedAt
+		});
+		return await store.save({
+			instrument: stock,
+			bars,
 			from: firstSession,
 			to: lastSession,
 			requests: 2,
@@ -205,7 +260,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		data: {}
 	});
 	expect(anonymousImport.status()).toBe(401);
-	for (const path of ['/market-data', chartPath]) {
+	for (const path of ['/market-data', chartPath, indexPath, analysisPath]) {
 		const response = await page.request.get(origin + path, { maxRedirects: 0 });
 		expect(response.status()).toBe(303);
 		expect(response.headers()['location']).toBe('/login');
@@ -371,7 +426,10 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await page.goto(origin + '/market-data');
 		await expect(page.getByRole('heading', { name: 'Market data' })).toBeVisible();
 		await expect(page.getByRole('link', { name: /AAPL.*Apple Inc\./ })).toBeVisible();
+		await expect(page.getByText(/100 left today · 3,000 left this month/)).toBeVisible();
 		await page.getByLabel('Market and provider').selectOption('eodhd');
+		await expect(page.getByText(/20 left today · 600 left this month/)).toBeVisible();
+		await expect(page.getByText(/SOX\.INDX for an index/)).toBeVisible();
 		await page.getByRole('textbox', { name: 'Symbol', exact: true }).fill('AAPL.US');
 		await page.getByLabel('Start date').fill(firstSession);
 		await page.getByLabel('End date').fill(lastSession);
@@ -410,6 +468,30 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await page.getByRole('button', { name: 'ライトテーマ' }).click();
 		await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 		await expect(page.getByRole('img', { name: '日足価格チャート' })).toBeVisible();
+	});
+
+	await test.step('display a stored index and protect normalized analysis inputs', async () => {
+		await page.goto(origin + indexPath);
+		await expect(page.getByRole('heading', { name: 'SOX.INDX' })).toBeVisible();
+		await expect(page.getByText('日足 · 指数ポイント', { exact: true })).toBeVisible();
+		await expect(
+			page.getByRole('img', { name: '日足価格チャート' }).locator('canvas').first()
+		).toBeVisible();
+		await expect(page.getByText('出来高', { exact: true })).toHaveCount(0);
+		const privateInput = await page.request.get(origin + analysisPath);
+		expect(privateInput.status(), privateInput.ok() ? undefined : await privateInput.text()).toBe(
+			200
+		);
+		expect(privateInput.headers()['cache-control']).toContain('no-store');
+		expect(privateInput.headers()['content-disposition']).toContain('attachment');
+		const input = await privateInput.json();
+		expect(input.calendar).toHaveLength(301);
+		expect(input.instruments[0].bars).toHaveLength(301);
+		expect(input.instruments[0].bars[0]).toMatchObject({
+			open: 50,
+			open_raw: 100,
+			adjustment_policy: 'split_adjusted'
+		});
 	});
 
 	const removed = await page.request.post(origin + connectionApi, {

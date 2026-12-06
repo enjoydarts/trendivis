@@ -28,6 +28,7 @@
 	let result = $state.raw<Summary | null>(null);
 	let error = $state('');
 	let configured = $derived(data.connections[provider].configured);
+	let budget = $derived(data.budgets[provider]);
 	let errorMessage = $derived.by(() => {
 		if (!error) return '';
 		return Object.hasOwn(t.errors, error)
@@ -81,10 +82,10 @@
 				return;
 			}
 			result = (await response.json()) as Summary;
-			await invalidateAll().catch(() => undefined);
 		} catch {
 			error = 'import_failed';
 		} finally {
+			await invalidateAll().catch(() => undefined);
 			pending = false;
 		}
 	}
@@ -113,20 +114,32 @@
 						<option value="eodhd">{ui.US} · EODHD</option>
 					</select>
 				</label>
+				<p class="small muted" aria-live="polite">
+					{t.importBudget(
+						number(budget.day.remaining, locale),
+						number(budget.month.remaining, locale)
+					)}
+				</p>
 				{#if configured}
 					<fieldset disabled={!ready || pending}>
-						<label>
-							{t.symbol}
-							<input
-								bind:value={symbol}
-								placeholder={providerSamples[provider]}
-								spellcheck="false"
-								autocapitalize="characters"
-								autocomplete="off"
-								maxlength="24"
-								required
-							/>
-						</label>
+						<div>
+							<label>
+								{t.symbol}
+								<input
+									bind:value={symbol}
+									placeholder={providerSamples[provider]}
+									aria-describedby={provider === 'eodhd' ? 'import-symbol-help' : undefined}
+									spellcheck="false"
+									autocapitalize="characters"
+									autocomplete="off"
+									maxlength="24"
+									required
+								/>
+							</label>
+							{#if provider === 'eodhd'}
+								<p id="import-symbol-help" class="small muted">{t.eodhdExamples}</p>
+							{/if}
+						</div>
 						<div class="dates">
 							<label>
 								{t.from}
@@ -208,6 +221,8 @@
 			<ul class="symbol-list">
 				{#each data.instruments as instrument (instrument.id)}
 					{@const latest = latestByInstrument.get(instrument.id)}
+					{@const source =
+						providerNames[instrument.provider as MarketImportProvider] ?? instrument.provider}
 					<li>
 						<a class="symbol-link" href={resolve('/market-data/[id]', { id: instrument.id })}>
 							<div class="symbol-title">
@@ -215,10 +230,11 @@
 								<span class="small muted">{instrumentName(instrument, locale)}</span>
 							</div>
 							<div class="symbol-source">
-								<span
-									>{providerNames[instrument.provider as MarketImportProvider] ??
-										instrument.provider} · {instrument.currency}</span
-								>
+								<span>
+									{source} · {instrument.asset === 'index'
+										? `${t.indexLabel} · `
+										: ''}{instrument.currency}
+								</span>
 								{#if latest}
 									<span class="small muted">
 										{t.requestedDates}
@@ -279,6 +295,9 @@
 		border-radius: 8px;
 		background: var(--bg);
 		font-weight: 400;
+	}
+	#import-symbol-help {
+		margin-block-start: 6px;
 	}
 	.dates {
 		display: grid;

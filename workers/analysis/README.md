@@ -51,6 +51,15 @@ The JSON input contains `as_of` in UTC, `calendar` as sorted `{date, closes_at}`
 
 Every output supplies a feature version, a digest of the selected input prefix, a validity mask, and reasons for unavailable features. Analyses use confirmed sessions only. A missing or unavailable scheduled bar resets price windows, and adjusted OHLCV requires the `verified_price_adjustment` quality marker from the upstream normalizer. Basic SMA-cross and Donchian/RVOL events are returned separately from feature snapshots, with the time when the inputs became available.
 
+An owner can save an eligible analysis input from the **Market data** symbol detail. The download uses the batch runner format with an `instruments` array. From the repository root, use the local probe image built by `pnpm analysis:build` to process it offline:
+
+```sh
+docker run --rm --pull=never --network none -i trendivis-analysis-local \
+  python -m engine.batch_runner < trendivis-analysis-input-YYYY-MM-DD.json > features.json
+```
+
+An index download provides `benchmark_bars` and can be paired with instruments from the same market, currency, and session window. Keep any downloads and derived files private. This command computes features locally. The published fixture workspace has its own run history.
+
 Regenerate `requirements-engine.lock` using the lock command above with `--extra openbb` removed and the output path changed to `requirements-engine.lock`.
 
 Run the TypeScript-to-Python parity check with the engine image. It uses the existing US and JP fixtures and compares shared indicator values and null positions.

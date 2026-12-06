@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { fetchMarketHistory, marketPreviewRequest } from '@trendivis/providers';
 import { apiError } from './api.ts';
+import { runBudgetedMarketRequest, type MarketRequestBudget } from './market-budget-request.ts';
 import { marketProviderErrorResponse, readMarketRequestBody } from './market-connection.ts';
 import type { MarketImportStore } from './market-import-store.ts';
 import type { MarketVault } from './market-vault.ts';
@@ -11,6 +12,7 @@ interface MarketImportContext {
 	passkeySession: PasskeySession | null;
 	vault: Pick<MarketVault, 'read'> | null;
 	store: Pick<MarketImportStore, 'save'> | null;
+	budget: MarketRequestBudget | null;
 }
 
 const importFields = new Set(['provider', 'symbol', 'from', 'to', 'maxCalls']);
@@ -29,7 +31,7 @@ function importStorageUnavailable() {
 
 export async function postMarketImport(
 	request: Request,
-	{ authOrigin, passkeySession, vault, store }: MarketImportContext,
+	{ authOrigin, passkeySession, vault, store, budget }: MarketImportContext,
 	fetchImpl: typeof fetch = globalThis.fetch
 ): Promise<Response> {
 	const { origin } = new URL(request.url);
@@ -70,7 +72,14 @@ export async function postMarketImport(
 
 	let history: Awaited<ReturnType<typeof fetchMarketHistory>>;
 	try {
-		history = await fetchMarketHistory(boundedRequest, apiKey, fetchImpl);
+		const result = await runBudgetedMarketRequest(
+			budget,
+			boundedRequest,
+			fetchImpl,
+			(meteredFetch) => fetchMarketHistory(boundedRequest, apiKey, meteredFetch)
+		);
+		if (result instanceof Response) return result;
+		history = result;
 	} catch (error) {
 		return marketProviderErrorResponse(error, 'The market data could not be fetched');
 	}
