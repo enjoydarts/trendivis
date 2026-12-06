@@ -5,10 +5,16 @@ import { AnalysisBatchStore, type AnalysisRun } from './batch.ts';
 import { OFFLINE_FEATURE_VERSION } from './fixture.ts';
 import {
 	finishPrivateAnalysis,
-	privateWorkerInput,
 	type PrivateComputedAnalysis,
 	type PrivateWorkerInput
 } from './private-workspace.ts';
+import {
+	chunkedManifestKey,
+	chunkedWatchlistManifestScope,
+	WatchlistChunkAnalysis,
+	type ChunkedWatchlistManifest,
+	type ChunkedWatchlistPublication
+} from './watchlist-chunk-analysis.ts';
 import {
 	PrivateWatchlistPreparationStore,
 	type PreparedWatchlist
@@ -17,12 +23,14 @@ import { AnalysisRequestError } from './workspace.ts';
 
 const manifestScope = 'private/watchlist/raw';
 
-export interface WatchlistAnalysisPublication extends PrivateComputedAnalysis {
+interface SingleWatchlistPublication extends PrivateComputedAnalysis {
 	instruments: Instrument[];
 	benchmark: Instrument;
 	requestedInstrumentIds: string[];
 	exclusions: PreparedWatchlist['exclusions'];
 }
+
+export type WatchlistAnalysisPublication = SingleWatchlistPublication | ChunkedWatchlistPublication;
 
 interface WatchlistManifest extends PrivateWorkerInput {
 	version: 1;
@@ -86,6 +94,7 @@ export class WatchlistAnalysisWorkspace {
 	readonly batch: AnalysisBatchStore<WatchlistAnalysisPublication>;
 	readonly preparation: PrivateWatchlistPreparationStore;
 	private readonly bucket: AnalysisBucket;
+	private readonly chunks: WatchlistChunkAnalysis;
 
 	constructor(db: D1Database, bucket: AnalysisBucket) {
 		this.bucket = bucket;
@@ -95,6 +104,7 @@ export class WatchlistAnalysisWorkspace {
 			leaseMs: 120_000
 		});
 		this.preparation = new PrivateWatchlistPreparationStore(db, bucket);
+		this.chunks = new WatchlistChunkAnalysis(db, bucket, this.preparation);
 	}
 
 	async queue(preparationId: string) {
@@ -104,25 +114,36 @@ export class WatchlistAnalysisWorkspace {
 			if (run) return run;
 			throw new Error('Attached watchlist analysis run is unavailable');
 		}
-		const prepared = await this.preparation.readPrepared(preparationId);
-		if (!prepared) {
-			throw new AnalysisRequestError(
-				409,
-				'watchlist_preparation_incomplete',
-				'Finish preparing the watchlist first'
-			);
+		const plan = await this.preparation.readChunkPlan(preparationId);
+		let manifest: WatchlistManifest | ChunkedWatchlistManifest;
+		if (plan) {
+			manifest = await this.chunks.manifestFrom(plan);
+		} else {
+			const prepared = await this.preparation.readPrepared(preparationId);
+			if (!prepared) {
+				throw new AnalysisRequestError(
+					409,
+					'watchlist_preparation_incomplete',
+					'Finish preparing the watchlist first'
+				);
+			}
+			manifest = manifestFrom(prepared);
 		}
-		const manifest = manifestFrom(prepared);
-		const artifact = await writeArtifact(this.bucket, manifestScope, manifest);
+		const scope = manifest.version === 2 ? chunkedWatchlistManifestScope : manifestScope;
+		const artifact = await writeArtifact(this.bucket, scope, manifest);
 		const run = await this.batch.enqueue({
 			market: manifest.market,
 			sessionDate: manifest.session,
 			inputManifestHash: artifact.hash,
 			inputCutoffAt: manifest.asOf,
 			manifestKey: artifact.key,
-			eligibleInstrumentIds: manifest.instruments.map(({ id }) => id),
+			eligibleInstrumentIds:
+				manifest.version === 2
+					? manifest.parts.flat().map(({ instrumentId }) => instrumentId)
+					: manifest.instruments.map(({ id }) => id),
 			featureVersion: OFFLINE_FEATURE_VERSION,
-			strategyVersion: V03_ANALYSIS_CONFIG.version
+			strategyVersion:
+				manifest.version === 2 ? manifest.strategy.version : V03_ANALYSIS_CONFIG.version
 		});
 		await this.preparation.attachRun(preparationId, run.runKey);
 		return run;
@@ -146,11 +167,42 @@ export class WatchlistAnalysisWorkspace {
 		return manifest;
 	}
 
-	inputForLease(runKey: string, leaseToken: string) {
-		return privateWorkerInput(this.batch, runKey, leaseToken, (run) => this.manifest(run));
+	private async activeRun(runKey: string, leaseToken: string) {
+		const lease = await this.batch.getActiveLease(runKey, leaseToken);
+		if (!lease)
+			throw new AnalysisRequestError(409, 'invalid_lease', 'Analysis lease is no longer active');
+		return lease.run;
 	}
 
-	complete(runKey: string, leaseToken: string, result: Record<string, unknown>) {
+	async inputForLease(runKey: string, leaseToken: string) {
+		const run = await this.activeRun(runKey, leaseToken);
+		if (run.manifestKey === chunkedManifestKey(run)) return this.chunks.input(run);
+		const manifest = await this.manifest(run);
+		return { manifestHash: run.inputManifestHash, input: manifest.wire };
+	}
+
+	async submitPart(runKey: string, leaseToken: string, result: Record<string, unknown>) {
+		const run = await this.activeRun(runKey, leaseToken);
+		return this.chunks.submit(run, leaseToken, result);
+	}
+
+	async complete(runKey: string, leaseToken: string, result: Record<string, unknown>) {
+		const run = await this.batch.getRun(runKey);
+		if (run && run.manifestKey === chunkedManifestKey(run)) {
+			const replay = await this.batch.getCompletedAttempt(runKey, leaseToken);
+			if (replay?.status === 'complete' || replay?.status === 'partial') return replay;
+			const active = await this.activeRun(runKey, leaseToken);
+			const output = await this.chunks.finalize(active, result);
+			const finished = await this.batch.finish(runKey, leaseToken, output);
+			if (!finished || (finished.status !== 'complete' && finished.status !== 'partial')) {
+				throw new AnalysisRequestError(
+					409,
+					'invalid_lease',
+					'Analysis lease expired before publishing'
+				);
+			}
+			return finished;
+		}
 		return finishPrivateAnalysis({
 			batch: this.batch,
 			bucket: this.bucket,

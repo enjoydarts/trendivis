@@ -25,12 +25,17 @@ Send `POST /api/v1/private-analysis/worker/claim-next` with `{}` to claim the ne
 
 All commands use `POST /api/v1/private-analysis/worker/{run}/{action}`.
 
-| Action      | JSON request                                                  | Successful response                                                                      |
-| ----------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `claim`     | `{}`                                                          | Run metadata, `leaseToken`, and `leaseExpiresAt`.                                        |
-| `input`     | `{leaseToken}`                                                | `{manifestHash, input}` with input in the Python batch runner format.                    |
-| `heartbeat` | `{leaseToken}`                                                | `{leaseExpiresAt}` after extending the active lease.                                     |
-| `finish`    | `{leaseToken, manifestHash, snapshots, failures, partitions}` | The run after recording its result. Repeat with the same token if the response was lost. |
-| `fail`      | `{leaseToken}`                                                | The run after recording the worker failure.                                              |
+| Action      | JSON request                                                                                        | Successful response                                                                      |
+| ----------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `claim`     | `{}`                                                                                                | Run metadata, `leaseToken`, and `leaseExpiresAt`.                                        |
+| `input`     | `{leaseToken}`                                                                                      | V1 `{manifestHash, input}` or a v2 watchlist part as described below.                    |
+| `heartbeat` | `{leaseToken}`                                                                                      | `{leaseExpiresAt}` after extending the active lease.                                     |
+| `part`      | `{leaseToken, manifestHash, partIndex, snapshots, failures, partitions}`                            | V2 `{partIndex}` after committing the part's result.                                     |
+| `finish`    | V1 `{leaseToken, manifestHash, snapshots, failures, partitions}` or v2 `{leaseToken, manifestHash}` | The run after recording its result. Repeat with the same token if the response was lost. |
+| `fail`      | `{leaseToken}`                                                                                      | The run after recording the worker failure.                                              |
 
 A claim returns `409` if the run is unavailable. Lease commands return `409` when the lease has expired, been superseded, or is invalid. Keep credentials and downloaded data private. Responses disable caching.
+
+### V2 watchlist inputs
+
+Watchlists prepared from six to ten requested symbols use v2. The input response is `{protocol: 2, manifestHash, partCount, part}`. `part` contains the zero-based `index` and the Python batch runner `input`, or is `null` when every part has a result for this attempt. Submit results to `part`, fetch the next input, and call `finish` when the last part is saved. A repeated part submission acknowledges the first committed result for that part. A replacement lease keeps successful results and takes the unfinished or failed parts. The complete run ranks all eligible symbols together.

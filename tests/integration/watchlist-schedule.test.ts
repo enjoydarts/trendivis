@@ -22,7 +22,8 @@ function setup(t: TestContext) {
 		'020_analysis_source.sql',
 		'021_analysis_scope.sql',
 		'022_private_watchlist_preparation.sql',
-		'023_private_watchlist_schedule.sql'
+		'023_private_watchlist_schedule.sql',
+		'024_watchlist_chunk_inputs.sql'
 	])
 		sql.exec(readFileSync(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8'));
 	sql.exec(`CREATE TABLE indexed_scans (id TEXT PRIMARY KEY);
@@ -193,6 +194,31 @@ test('waits for indexed JP and TOPIX, then freezes and resumes one watchlist act
 	assert.deepEqual(await schedule.advance(scanId), queued);
 	assert.deepEqual(await schedule.listReady(), []);
 	assert.equal(sql.prepare('SELECT count(*) AS count FROM analysis_runs').get()?.count, 1);
+});
+
+test('scheduled preparation freezes the same canonical metadata for six requested stocks', async (t) => {
+	const { sql, prep, input, time, schedule } = setup(t);
+	input.topixReady = true;
+	const add = sql.prepare(`INSERT INTO market_watchlist VALUES ('jquants',?,1)`);
+	for (const code of ['22220', '33330', '44440', '55550', '66660']) add.run(code);
+	sql
+		.prepare(
+			`INSERT INTO market_daily_scans VALUES (?, 'live', 'jquants', 'JP', ?, 'complete', ?, NULL)`
+		)
+		.run(scanId, session, time.now - 500);
+	sql.prepare('INSERT INTO indexed_scans VALUES (?)').run(scanId);
+	await schedule.ensure(session);
+	const frozen = await schedule.advance(scanId);
+	assert.ok(frozen?.preparationId);
+	assert.equal(await prep.readChunkPlan(frozen.preparationId), null);
+	for (let index = 0; index < 6; index++) await schedule.advance(scanId);
+	const plan = await prep.readChunkPlan(frozen.preparationId);
+	assert.ok(plan);
+	assert.equal(plan.version, 2);
+	assert.equal(plan.stocks.length, 6);
+	assert.equal(plan.inputCutoffAt, new Date(time.now).toISOString());
+	assert.equal(plan.benchmark.observedAt, `${session}T08:42:00.000Z`);
+	assert.equal((await prep.readInputRef(plan.benchmark)).input.benchmark_bars?.length, 301);
 });
 
 test('leaves an expired benchmark staging attempt unattached and recoverable', async (t) => {

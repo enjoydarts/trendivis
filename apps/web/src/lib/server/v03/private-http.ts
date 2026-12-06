@@ -7,7 +7,7 @@ import { PrivateAnalysisWorkspace } from './private-workspace.ts';
 import { WatchlistAnalysisWorkspace } from './watchlist-workspace.ts';
 import { AnalysisRequestError, dateField, readBody, textField } from './workspace.ts';
 
-const maximumFinishSize = 12_000_000;
+const maximumResultSize = 12_000_000;
 
 type PrivateAnalysisEvent = Pick<RequestEvent, 'request' | 'params' | 'url'> & {
 	locals: {
@@ -151,7 +151,10 @@ export function privateAnalysisWorker(event: PrivateAnalysisEvent) {
 		assertWorker(event);
 		const runKey = runKeyOf(event.params.run);
 		const { action } = event.params;
-		const body = await readBody(event.request, action === 'finish' ? maximumFinishSize : undefined);
+		const body = await readBody(
+			event.request,
+			action === 'finish' || action === 'part' ? maximumResultSize : undefined
+		);
 		if (action === 'claim') {
 			if (Object.keys(body).length > 0)
 				return apiError(400, 'invalid_request', 'Expected an empty JSON object');
@@ -172,6 +175,10 @@ export function privateAnalysisWorker(event: PrivateAnalysisEvent) {
 				if (!leaseExpiresAt) invalidLease();
 				return json({ leaseExpiresAt });
 			}
+			case 'part':
+				return service instanceof WatchlistAnalysisWorkspace
+					? json(await service.submitPart(runKey, leaseToken, body))
+					: apiError(404, 'private_analysis_route_not_found', 'Analysis route not found');
 			case 'finish':
 				return json(await service.complete(runKey, leaseToken, body));
 			case 'fail': {

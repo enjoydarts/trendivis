@@ -40,7 +40,8 @@ function fixture(t: TestContext, missingBenchmark = false) {
 		'012_market_watchlist.sql',
 		'020_analysis_source.sql',
 		'021_analysis_scope.sql',
-		'022_private_watchlist_preparation.sql'
+		'022_private_watchlist_preparation.sql',
+		'024_watchlist_chunk_inputs.sql'
 	]) {
 		sqlite.exec(readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 	}
@@ -75,10 +76,12 @@ function fixture(t: TestContext, missingBenchmark = false) {
 	const faults = {
 		throwFor: '',
 		revision: 'initial',
+		reads: 0,
 		waitForWrite: null as (() => Promise<void>) | null
 	};
 	const bucket = {
 		get: async (key: string) => {
+			faults.reads++;
 			const bytes = objects.get(key);
 			return bytes ? { body: new Blob([bytes]).stream() } : null;
 		},
@@ -94,7 +97,7 @@ function fixture(t: TestContext, missingBenchmark = false) {
 		getInstrument: async (id) => (id === topix && missingBenchmark ? null : symbol(id)),
 		async historyAt(id, windows, asOf) {
 			calls.push(id);
-			assert.equal(asOf, cutoff);
+			assert.ok(asOf >= cutoff);
 			assert.equal(windows.length, 301);
 			if (faults.throwFor === id) throw new Error('temporary artifact error');
 			if (id === unavailable) return null;
@@ -159,6 +162,7 @@ test('freezes enabled symbols, prepares one immutable part per request, and reta
 	]);
 	assert.equal(final?.remaining, 0);
 	const prepared = await store.readPrepared(preparation.id);
+	assert.equal(await store.readChunkPlan(preparation.id), null);
 	assert.deepEqual(prepared?.instrumentIds, [first, second, unavailable]);
 	assert.deepEqual(
 		prepared?.stocks.map(({ asOf }) => asOf),
@@ -167,6 +171,65 @@ test('freezes enabled symbols, prepares one immutable part per request, and reta
 	assert.equal(prepared?.benchmark.input.as_of, `${session}T08:30:00.000Z`);
 	assert.equal(objects.size, 3);
 	assert.deepEqual(await store.advance(preparation.id), final);
+});
+
+test('builds deterministic metadata-only plans and safely reads canonical v2 input', async (t) => {
+	const { sqlite, faults, store, objects } = fixture(t);
+	const add = sqlite.prepare(`INSERT INTO market_watchlist VALUES ('jquants',?,1)`);
+	const symbols = ['11110', '22220', '44440', '55550', '66660', '77770'];
+	for (const symbol of symbols) add.run(symbol);
+	const first = await store.create(session, cutoff);
+	assert.equal(await store.readChunkPlan(first.id), null);
+	for (let part = 0; part <= symbols.length; part++) await store.advance(first.id);
+	const plan = await store.readChunkPlan(first.id);
+	assert.ok(plan);
+	assert.equal(plan.version, 2);
+	assert.equal(plan.asOf, `${session}T08:32:00.000Z`);
+	assert.equal(plan.inputCutoffAt, cutoff);
+	assert.deepEqual(
+		plan.instrumentIds,
+		symbols.map((symbol) => `jquants:${symbol}`)
+	);
+	assert.deepEqual(
+		plan.stocks.map(({ instrumentId }) => instrumentId),
+		plan.instrumentIds
+	);
+	assert.ok(plan.stocks.every(({ calendarHash }) => calendarHash === plan.benchmark.calendarHash));
+	assert.equal(faults.reads, 0);
+	assert.equal(objects.size, 7);
+	assert.ok([...objects.keys()].every((key) => !key.includes(first.id)));
+	const topixInput = await store.readInputRef(plan.benchmark);
+	assert.equal(topixInput.input.as_of, `${session}T08:30:00.000Z`);
+	const stockInput = await store.readInputRef(plan.stocks[0]);
+	assert.equal(stockInput.wire.instruments[0].bars.length, 301);
+	await assert.rejects(store.readInputRef({ ...plan.stocks[0], instrumentId: 'jquants:99990' }));
+	await assert.rejects(store.readInputRef({ ...plan.stocks[0], calendarHash: '0'.repeat(64) }));
+	const replay = await store.create(session, `${session}T09:05:00.000Z`);
+	assert.notEqual(replay.id, first.id);
+	for (let part = 0; part <= symbols.length; part++) await store.advance(replay.id);
+	const replayed = await store.readChunkPlan(replay.id);
+	assert.deepEqual(replayed?.stocks, plan.stocks);
+	assert.deepEqual(replayed?.benchmark, plan.benchmark);
+	assert.equal(replayed?.asOf, plan.asOf);
+	assert.equal(objects.size, 7);
+
+	sqlite.exec(`UPDATE market_watchlist SET enabled = 0 WHERE symbol = '77770'`);
+	add.run('33330');
+	const withExclusion = await store.create(session, cutoff);
+	for (let part = 0; part <= symbols.length; part++) await store.advance(withExclusion.id);
+	const excludedPlan = await store.readChunkPlan(withExclusion.id);
+	assert.equal(excludedPlan?.stocks.length, 5);
+	assert.deepEqual(excludedPlan?.exclusions, [
+		{ instrumentId: unavailable, reason: 'confirmed_history_short' }
+	]);
+	const late = `${session}T09:30:00.000Z`;
+	sqlite
+		.prepare(
+			`UPDATE private_watchlist_preparation_parts SET observed_at = ?
+		WHERE preparation_id = ? AND instrument_id = ?`
+		)
+		.run(late, first.id, plan.stocks[0].instrumentId);
+	await assert.rejects(store.readChunkPlan(first.id), /cutoff/);
 });
 
 test('keeps a transient failure retryable and fences stock preparation without TOPIX', async (t) => {

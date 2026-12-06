@@ -130,9 +130,9 @@ The runner uses no market-data provider requests. Completed private runs, normal
 
 ### Compare a Japanese watchlist
 
-Open **Market data → Watchlist → Private watchlist analysis** and choose the trading date. The current runner accepts up to five enabled J-Quants symbols. Preparation fixes the requested set and data cutoff, checks TOPIX first, and saves each stock or ETF's confirmed history in a separate step. Continue preparation from the same page if it is interrupted.
+Open **Market data → Watchlist → Private watchlist analysis** and choose the trading date. The current runner accepts up to ten enabled J-Quants symbols. Preparation fixes the requested set and data cutoff, checks TOPIX first, and saves each stock or ETF's confirmed history in a separate step. Continue preparation from the same page if it is interrupted.
 
-When preparation completes, review the exclusions and queue the eligible symbols. Run the same `pnpm analysis:private --run <run-id>` command on the trusted machine. This computes the eligible stocks as one group and uses their comparison with the same TOPIX history for relative strength. The ranking displays candidates with available scores. A newer failed or partial calculation leaves the previous complete watchlist ranking available and marks it stale.
+When preparation completes, review the exclusions and queue the eligible symbols. Run `pnpm analysis:private --run <run-id>` on the trusted machine. A run prepared from six or more symbols computes them in groups of up to five against the same TOPIX history. Successful groups are saved, so another lease can resume from the remaining work. The ranking is calculated once across all the results. A newer failed or partial calculation leaves the previous complete watchlist ranking available and marks it stale.
 
 To pick up queued watchlist work from a trusted machine without copying a run ID, use `pnpm analysis:private --next-watchlist`. Each invocation claims and processes at most one ready watchlist run. It exits successfully without starting Docker when the queue is idle.
 
@@ -185,7 +185,7 @@ One run per size on Node 26.12.1 on arm64 macOS produced these results.
 |       1,000 |        414 |                 244 ms |     5 ms |   373 ms |  324 MiB |         1,781,340 B |
 |       4,000 |      1,654 |                 871 ms |    14 ms | 1,338 ms |  352 MiB |         7,131,784 B |
 
-These measurements cover synthetic data generation and the ranking engine in a local Node process. Expanding the scheduled watchlist beyond five instruments also requires bounded feature transport, durable storage for each returned chunk, and hosted end-to-end measurements.
+These measurements cover synthetic data generation and the ranking engine in a local Node process. The scheduled runner supports up to ten instruments with durable results for each group of five. Scaling past ten requires measuring transport, R2 and D1 operations, and end-to-end execution in the hosted environment.
 
 ### OpenBB wrapper timings
 

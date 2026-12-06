@@ -84,7 +84,8 @@ async function createFixture(t: TestContext, mode = 'enabled') {
 		'020_analysis_source',
 		'021_analysis_scope',
 		'022_private_watchlist_preparation',
-		'023_private_watchlist_schedule'
+		'023_private_watchlist_schedule',
+		'024_watchlist_chunk_inputs'
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${filename}.sql`, import.meta.url),

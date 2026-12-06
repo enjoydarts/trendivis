@@ -60,7 +60,7 @@ function requestEvent(
 test('limits machine authentication to canonical run commands sent as POST', () => {
 	assert.equal(isPrivateAnalysisWorkerRequest('POST', claimNext), true);
 	assert.equal(isPrivateAnalysisWorkerRequest('GET', claimNext), false);
-	for (const action of ['claim', 'input', 'heartbeat', 'finish', 'fail']) {
+	for (const action of ['claim', 'input', 'heartbeat', 'part', 'finish', 'fail']) {
 		assert.equal(isPrivateAnalysisWorkerRequest('POST', `${url}/${action}`), true);
 	}
 	for (const path of [

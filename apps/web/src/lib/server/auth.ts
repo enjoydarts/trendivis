@@ -7,7 +7,7 @@ export interface AuthBindings {
 
 const secretKeyPattern = /^[a-zA-Z0-9_-]{32,128}$/;
 const privateAnalysisWorkerRoute =
-	/^\/api\/v1\/private-analysis\/worker\/[0-9a-f]{64}\/(claim|input|heartbeat|finish|fail)$/;
+	/^\/api\/v1\/private-analysis\/worker\/[0-9a-f]{64}\/(claim|input|heartbeat|part|finish|fail)$/;
 const privateAnalysisClaimNextRoute = '/api/v1/private-analysis/worker/claim-next';
 const privateAnalysisOwnerRoute = /^\/api\/v1\/private-analysis\/runs(?:\/[0-9a-f]{64})?$/;
 const privateAnalysisPageRoute = /^\/market-data\/([^/]+)\/analysis$/;

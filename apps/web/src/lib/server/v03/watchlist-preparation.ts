@@ -15,7 +15,8 @@ import {
 	type PrivateAnalysisManifest
 } from './private-input.ts';
 
-export const privateWatchlistLimit = 5;
+export const privateWatchlistLimit = 10;
+const singleBatchLimit = 5;
 const topixId = 'jquants:TOPIX';
 const idPattern = /^[a-f0-9]{64}$/;
 const utcTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/;
@@ -60,9 +61,30 @@ export interface WatchlistPreparation {
 	active: boolean;
 }
 
-interface PreparedBenchmark {
+export interface PreparedBenchmark {
 	instrument: Instrument;
 	input: MarketAnalysisInput;
+}
+
+type InputKind = 'benchmark' | 'stock';
+
+export interface WatchlistInputRef<K extends InputKind = InputKind> {
+	kind: K;
+	instrumentId: string;
+	hash: string;
+	observedAt: string;
+	calendarHash: string;
+}
+
+export interface WatchlistChunkPlan {
+	version: 2;
+	session: string;
+	asOf: string;
+	inputCutoffAt: string;
+	instrumentIds: string[];
+	exclusions: WatchlistPreparationExclusion[];
+	benchmark: WatchlistInputRef<'benchmark'>;
+	stocks: WatchlistInputRef<'stock'>[];
 }
 
 export interface PreparedWatchlist {
@@ -81,6 +103,8 @@ interface PartRow {
 	status: PartStatus;
 	lease_expires_at: string | null;
 	artifact_hash: string | null;
+	observed_at: string | null;
+	calendar_hash: string | null;
 	reason: string | null;
 }
 
@@ -88,6 +112,7 @@ interface PreparationRow extends PartRow {
 	preparation_id: string;
 	session_date: string;
 	input_cutoff_at: string;
+	input_version: 1 | 2;
 	run_key: string | null;
 }
 
@@ -124,6 +149,39 @@ function exclusionsOf(parts: readonly PartRow[]): WatchlistPreparationExclusion[
 
 function artifactPrefix(id: string, position: number) {
 	return `private/watchlist-parts/${id}/${position}`;
+}
+
+function canonicalPartPrefix(kind: InputKind) {
+	return `private/watchlist-input/v2/${kind}`;
+}
+
+async function inputMetadata(input: MarketAnalysisInput) {
+	return {
+		observedAt: input.as_of,
+		calendarHash: await sha256(new TextEncoder().encode(JSON.stringify(input.calendar)))
+	};
+}
+
+function inputRef<K extends InputKind>(kind: K, part: PartRow): WatchlistInputRef<K> {
+	const { instrument_id, artifact_hash, observed_at, calendar_hash } = part;
+	if (
+		part.status !== 'ready' ||
+		!artifact_hash ||
+		!idPattern.test(artifact_hash) ||
+		!calendar_hash ||
+		!idPattern.test(calendar_hash) ||
+		!observed_at ||
+		!utcTimestamp.test(observed_at) ||
+		!Number.isFinite(Date.parse(observed_at))
+	)
+		throw new Error('Missing canonical watchlist input metadata');
+	return {
+		kind,
+		instrumentId: instrument_id,
+		hash: artifact_hash,
+		observedAt: observed_at,
+		calendarHash: calendar_hash
+	};
 }
 
 export class PrivateWatchlistPreparationStore {
@@ -172,21 +230,28 @@ export class PrivateWatchlistPreparationStore {
 		}
 		const instrumentIds = results.map(({ symbol }) => `jquants:${symbol}`);
 		const frozenCutoff = new Date(cutoff).toISOString();
-		const identity = [1, session, frozenCutoff, topixId, instrumentIds];
+		const inputVersion: PreparationRow['input_version'] =
+			instrumentIds.length > singleBatchLimit ? 2 : 1;
+		const identity = [inputVersion, session, frozenCutoff, topixId, instrumentIds];
 		if (scheduleId !== undefined) identity.push(scheduleId);
 		const id = await sha256(new TextEncoder().encode(JSON.stringify(identity)));
-		return { id, asOf: frozenCutoff, instrumentIds };
+		return { id, asOf: frozenCutoff, instrumentIds, inputVersion };
 	}
 
 	async create(session: string, asOf: string): Promise<WatchlistPreparation> {
-		const { id, asOf: frozenCutoff, instrumentIds } = await this.selectMembership(session, asOf);
+		const {
+			id,
+			asOf: frozenCutoff,
+			instrumentIds,
+			inputVersion
+		} = await this.selectMembership(session, asOf);
 		await this.db.batch([
 			this.db
 				.prepare(
-					`INSERT INTO private_watchlist_preparations (id, session_date, input_cutoff_at)
-				VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING`
+					`INSERT INTO private_watchlist_preparations (id, session_date, input_cutoff_at, input_version)
+					VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`
 				)
-				.bind(id, session, frozenCutoff),
+				.bind(id, session, frozenCutoff, inputVersion),
 			this.db
 				.prepare(
 					`INSERT INTO private_watchlist_preparation_parts (preparation_id, position, instrument_id)
@@ -206,7 +271,12 @@ export class PrivateWatchlistPreparationStore {
 	): Promise<boolean> {
 		const benchmark = await this.prepareBenchmark(lease.session, asOf);
 		const selection = await this.selectMembership(lease.session, asOf, lease.id);
-		const { hash } = await writeArtifact(this.bucket, artifactPrefix(selection.id, 0), benchmark);
+		const { hash, metadata } = await this.stagePart(
+			selection.id,
+			0,
+			selection.inputVersion,
+			benchmark
+		);
 		const fence = [
 			lease.id,
 			lease.token,
@@ -218,21 +288,29 @@ export class PrivateWatchlistPreparationStore {
 		const [, , attachment] = await this.db.batch([
 			this.db
 				.prepare(
-					`INSERT INTO private_watchlist_preparations (id, session_date, input_cutoff_at)
-				SELECT ?7, ?4, ?5 WHERE ${scheduledPreparationLease}
+					`INSERT INTO private_watchlist_preparations (id, session_date, input_cutoff_at, input_version)
+					SELECT ?7, ?4, ?5, ?8 WHERE ${scheduledPreparationLease}
 				ON CONFLICT (id) DO NOTHING`
 				)
-				.bind(...fence, selection.id),
+				.bind(...fence, selection.id, selection.inputVersion),
 			this.db
 				.prepare(
 					`INSERT INTO private_watchlist_preparation_parts
-				(preparation_id, position, instrument_id, status, artifact_hash)
+					(preparation_id, position, instrument_id, status, artifact_hash, observed_at, calendar_hash)
 				SELECT ?7, key, value, CASE WHEN key = 0 THEN 'ready' ELSE 'pending' END,
-					CASE WHEN key = 0 THEN ?9 END FROM json_each(?8)
+						CASE WHEN key = 0 THEN ?9 END, CASE WHEN key = 0 THEN ?10 END,
+						CASE WHEN key = 0 THEN ?11 END FROM json_each(?8)
 				WHERE ${scheduledPreparationLease}
 				ON CONFLICT (preparation_id, position) DO NOTHING`
 				)
-				.bind(...fence, selection.id, JSON.stringify([topixId, ...selection.instrumentIds]), hash),
+				.bind(
+					...fence,
+					selection.id,
+					JSON.stringify([topixId, ...selection.instrumentIds]),
+					hash,
+					metadata?.observedAt ?? null,
+					metadata?.calendarHash ?? null
+				),
 			this.db
 				.prepare(
 					`UPDATE private_watchlist_schedule SET preparation_id = ?7, status = 'preparing',
@@ -249,7 +327,7 @@ export class PrivateWatchlistPreparationStore {
 		if (id !== null && !idPattern.test(id)) return [];
 		const { results } = await this.db
 			.prepare(
-				`SELECT part.*, parent.session_date, parent.input_cutoff_at, parent.run_key
+				`SELECT part.*, parent.session_date, parent.input_cutoff_at, parent.input_version, parent.run_key
 			FROM private_watchlist_preparations AS parent
 			JOIN private_watchlist_preparation_parts AS part ON part.preparation_id = parent.id
 				WHERE parent.id = coalesce(?, (
@@ -368,6 +446,20 @@ export class PrivateWatchlistPreparationStore {
 		return { instrument: historical, input };
 	}
 
+	private async stagePart(
+		id: string,
+		position: number,
+		version: 1 | 2,
+		value: PreparedBenchmark | PrivateAnalysisManifest
+	) {
+		const kind = 'input' in value ? 'benchmark' : 'stock';
+		const prefix = version === 2 ? canonicalPartPrefix(kind) : artifactPrefix(id, position);
+		const { hash } = await writeArtifact(this.bucket, prefix, value);
+		const metadata =
+			version === 2 ? await inputMetadata('input' in value ? value.input : value.wire) : undefined;
+		return { hash, metadata };
+	}
+
 	async advance(id: string): Promise<WatchlistPreparation | null> {
 		const preparation = await this.get(id);
 		if (!preparation || preparation.status !== 'preparing') return preparation;
@@ -383,21 +475,23 @@ export class PrivateWatchlistPreparationStore {
 			) AND (status = 'pending' OR lease_expires_at <= ?4)
 			AND NOT EXISTS (SELECT 1 FROM private_watchlist_preparation_parts
 				WHERE preparation_id = ?1 AND position = 0 AND status = 'excluded')
-			RETURNING position, instrument_id`
+				RETURNING position, instrument_id, (SELECT input_version FROM private_watchlist_preparations
+					WHERE id = ?1) AS input_version`
 			)
 			.bind(id, token, new Date(now + this.leaseMs).toISOString(), new Date(now).toISOString())
-			.first<Pick<PartRow, 'position' | 'instrument_id'>>();
+			.first<Pick<PreparationRow, 'position' | 'instrument_id' | 'input_version'>>();
 		if (!part) return this.get(id);
 
 		const { session, asOf } = preparation;
 		let hash: string | null = null;
 		let reason: string | null = null;
+		let metadata: Awaited<ReturnType<typeof inputMetadata>> | undefined;
 		try {
 			const value =
 				part.position === 0
 					? await this.prepareBenchmark(session, asOf)
 					: await buildPrivateAnalysisManifest(this.history, part.instrument_id, session, asOf);
-			({ hash } = await writeArtifact(this.bucket, artifactPrefix(id, part.position), value));
+			({ hash, metadata } = await this.stagePart(id, part.position, part.input_version, value));
 		} catch (error) {
 			if (!(error instanceof PrivateAnalysisInputError)) {
 				await this.closePart(id, part.position, token, 'pending', null, null);
@@ -405,7 +499,15 @@ export class PrivateWatchlistPreparationStore {
 			}
 			reason = error.preparation?.state ?? error.code;
 		}
-		await this.closePart(id, part.position, token, hash ? 'ready' : 'excluded', hash, reason);
+		await this.closePart(
+			id,
+			part.position,
+			token,
+			hash ? 'ready' : 'excluded',
+			hash,
+			reason,
+			metadata
+		);
 		return this.get(id);
 	}
 
@@ -415,16 +517,28 @@ export class PrivateWatchlistPreparationStore {
 		token: string,
 		status: PartStatus,
 		hash: string | null,
-		reason: string | null
+		reason: string | null,
+		metadata?: Awaited<ReturnType<typeof inputMetadata>>
 	) {
 		await this.db
 			.prepare(
 				`UPDATE private_watchlist_preparation_parts
-			SET status = ?1, artifact_hash = ?2, reason = ?3, lease_token = NULL, lease_expires_at = NULL
+				SET status = ?1, artifact_hash = ?2, reason = ?3, lease_token = NULL, lease_expires_at = NULL,
+					observed_at = ?8, calendar_hash = ?9
 			WHERE preparation_id = ?4 AND position = ?5 AND status = 'active'
 				AND lease_token = ?6 AND lease_expires_at > ?7`
 			)
-			.bind(status, hash, reason, id, position, token, new Date(this.now()).toISOString())
+			.bind(
+				status,
+				hash,
+				reason,
+				id,
+				position,
+				token,
+				new Date(this.now()).toISOString(),
+				metadata?.observedAt ?? null,
+				metadata?.calendarHash ?? null
+			)
 			.run();
 	}
 
@@ -437,11 +551,97 @@ export class PrivateWatchlistPreparationStore {
 		);
 	}
 
+	async readChunkPlan(id: string): Promise<WatchlistChunkPlan | null> {
+		const parts = await this.parts(id);
+		const preparation = this.summarize(parts);
+		if (preparation?.status !== 'ready' || parts[0].input_version !== 2) return null;
+		const [benchmarkPart, ...stockParts] = parts;
+		const benchmark = inputRef('benchmark', benchmarkPart);
+		if (benchmark.instrumentId !== topixId)
+			throw new Error('Invalid watchlist benchmark reference');
+		const stocks = stockParts
+			.filter(({ status }) => status === 'ready')
+			.map((part) => inputRef('stock', part));
+		const observedAt = Math.max(
+			...[benchmark, ...stocks].map(({ observedAt }) => Date.parse(observedAt))
+		);
+		if (
+			observedAt > Date.parse(preparation.asOf) ||
+			stocks.some(({ calendarHash }) => calendarHash !== benchmark.calendarHash)
+		) {
+			throw new Error('Watchlist input references do not share a confirmed calendar and cutoff');
+		}
+		return {
+			version: 2,
+			session: preparation.session,
+			asOf: new Date(observedAt).toISOString(),
+			inputCutoffAt: preparation.asOf,
+			instrumentIds: preparation.instrumentIds,
+			exclusions: preparation.exclusions,
+			benchmark,
+			stocks
+		};
+	}
+
+	readInputRef(ref: WatchlistInputRef<'benchmark'>): Promise<PreparedBenchmark>;
+	readInputRef(ref: WatchlistInputRef<'stock'>): Promise<PrivateAnalysisManifest>;
+	readInputRef(ref: WatchlistInputRef): Promise<PreparedBenchmark | PrivateAnalysisManifest>;
+	async readInputRef(ref: WatchlistInputRef): Promise<PreparedBenchmark | PrivateAnalysisManifest> {
+		if (!idPattern.test(ref.hash) || (ref.kind !== 'benchmark' && ref.kind !== 'stock')) {
+			throw new Error('Invalid canonical watchlist input reference');
+		}
+		const part = await readArtifact<PreparedBenchmark | PrivateAnalysisManifest>(
+			this.bucket,
+			`${ANALYSIS_PREFIX}${canonicalPartPrefix(ref.kind)}/${ref.hash}.json.gz`
+		);
+		let input: MarketAnalysisInput;
+		if (ref.kind === 'benchmark' && 'input' in part && isTopix(part.instrument)) {
+			input = part.input;
+		} else if (
+			ref.kind === 'stock' &&
+			'wire' in part &&
+			part.version === 1 &&
+			part.market === 'JP' &&
+			part.asOf === part.wire.as_of &&
+			part.session === part.wire.calendar.at(-1)?.date &&
+			part.wire.instruments.length === 1 &&
+			part.wire.instruments[0].id === part.instrument.id &&
+			part.wire.benchmark_bars === undefined
+		) {
+			input = part.wire;
+		} else throw new Error('Invalid canonical watchlist input');
+		const { observedAt, calendarHash } = await inputMetadata(input);
+		if (
+			part.instrument.id !== ref.instrumentId ||
+			observedAt !== ref.observedAt ||
+			calendarHash !== ref.calendarHash
+		) {
+			throw new Error('Canonical watchlist input does not match its reference');
+		}
+		return part;
+	}
+
 	async readPrepared(id: string): Promise<PreparedWatchlist | null> {
 		const parts = await this.parts(id);
 		const preparation = this.summarize(parts);
 		if (preparation?.status !== 'ready') return null;
 		const [benchmarkPart, ...stockParts] = parts;
+		if (benchmarkPart.input_version === 2) {
+			const plan = await this.readChunkPlan(id);
+			if (!plan) throw new Error('Missing canonical watchlist plan');
+			const benchmark = await this.readInputRef(plan.benchmark);
+			const stocks: PrivateAnalysisManifest[] = [];
+			for (const stock of plan.stocks) stocks.push(await this.readInputRef(stock));
+			return {
+				id,
+				session: plan.session,
+				asOf: plan.inputCutoffAt,
+				instrumentIds: plan.instrumentIds,
+				exclusions: plan.exclusions,
+				benchmark,
+				stocks
+			};
+		}
 		const benchmark = await this.readPart<PreparedBenchmark>(id, benchmarkPart);
 		const stocks = await Promise.all(
 			stockParts

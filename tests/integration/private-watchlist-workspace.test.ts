@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import type { Bar, FeatureSnapshot, Instrument } from '@trendivis/contracts';
+import { analyzeV03Market } from '@trendivis/core';
 import { exchangeSessions } from '@trendivis/providers';
 import { Miniflare } from 'miniflare';
 import type { MarketAnalysisInput } from '../../apps/web/src/lib/server/market-analysis-input.ts';
@@ -22,6 +23,7 @@ const runtime = new Miniflare({
 const session = '2026-12-07';
 const initialObservation = `${session}T08:30:00.000Z`;
 const correction = `${session}T09:30:00.000Z`;
+const expired = '2000-01-01T00:00:00.000Z';
 const first = 'jquants:72030';
 const second = 'jquants:83060';
 const missing = 'jquants:99840';
@@ -91,7 +93,9 @@ before(async () => {
 		'019_market_combined_history',
 		'020_analysis_source',
 		'021_analysis_scope',
-		'022_private_watchlist_preparation'
+		'022_private_watchlist_preparation',
+		'024_watchlist_chunk_inputs',
+		'025_watchlist_chunk_results'
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${filename}.sql`, import.meta.url),
@@ -183,7 +187,7 @@ async function claim(run: string) {
 	return { leaseToken, ...received };
 }
 
-function workerResult(job: Awaited<ReturnType<typeof claim>>, failed?: string) {
+function workerResult(job: Awaited<ReturnType<typeof claim>>, failed?: string, rankEntry?: string) {
 	const { leaseToken, manifestHash, input } = job;
 	const benchmark = input.benchmark_bars;
 	assert.ok(benchmark);
@@ -209,7 +213,11 @@ function workerResult(job: Awaited<ReturnType<typeof claim>>, failed?: string) {
 				price_basis: bar.adjustment_policy,
 				feature_version: OFFLINE_FEATURE_VERSION,
 				input_revision: `sha256:${'0'.repeat(64)}`,
-				features: { ...features, obv: index * 100 },
+				features: {
+					...features,
+					obv: index * 100,
+					...(id === rankEntry ? { relative_strength_20: index === bars.length - 1 ? 20 : -5 } : {})
+				},
 				validity,
 				unavailable_reasons: {},
 				quality_flags: []
@@ -226,10 +234,39 @@ function workerResult(job: Awaited<ReturnType<typeof claim>>, failed?: string) {
 }
 
 async function prepare(workspace: WatchlistAnalysisWorkspace, cutoff: string) {
-	const { id } = await workspace.preparation.create(session, cutoff);
-	for (let index = 0; index < 4; index++) await workspace.preparation.advance(id);
+	const { id, instrumentIds } = await workspace.preparation.create(session, cutoff);
+	for (let index = 0; index <= instrumentIds.length; index++)
+		await workspace.preparation.advance(id);
 	assert.equal((await workspace.preparation.get(id))?.status, 'ready');
 	return id;
+}
+
+type ChunkInput = {
+	protocol: 2;
+	manifestHash: string;
+	partCount: number;
+	part: { index: number; input: MarketAnalysisInput } | null;
+};
+
+async function chunkLease(run: string) {
+	const response = await worker('claim', run, {});
+	assert.equal(response.status, 200);
+	return (await response.json()) as AnalysisLease;
+}
+
+async function nextChunk(run: string, leaseToken: string) {
+	const response = await worker('input', run, { leaseToken });
+	assert.equal(response.status, 200);
+	const input = (await response.json()) as ChunkInput;
+	assert.equal(input.protocol, 2);
+	return input;
+}
+
+async function releaseAtRetry(run: string) {
+	await db
+		.prepare('UPDATE analysis_runs SET retry_after_at = ? WHERE run_key = ?')
+		.bind(expired, run)
+		.run();
 }
 
 test('ranks a frozen TOPIX watchlist and preserves its publication when a corrected run is partial', async () => {
@@ -300,4 +337,146 @@ test('ranks a frozen TOPIX watchlist and preserves its publication when a correc
 	const preserved = await workspace.batch.getPublished('JP', session);
 	assert.equal(preserved?.stale, true);
 	assert.equal(preserved?.run.runKey, queued.runKey);
+
+	// Exercise the real six-symbol path against an already-published legacy result.
+	const extras = ['30000', '40000', '50000', '60000'];
+	await new MarketWatchlistStore(db).add('jquants', extras.join(' '));
+	for (const symbol of extras) await savePrices(`jquants:${symbol}`, initialObservation);
+	const chunked = await workspace.queue(await prepare(workspace, `${session}T10:05:00.000Z`));
+	assert.equal(chunked.eligibleCount, 6);
+	assert.equal(
+		(await workspace.queue(await prepare(workspace, `${session}T10:10:00.000Z`))).runKey,
+		chunked.runKey
+	);
+	const lease = await chunkLease(chunked.runKey);
+	const group0 = await nextChunk(chunked.runKey, lease.leaseToken);
+	assert.equal(group0.partCount, 2);
+	assert.equal(group0.part?.index, 0);
+	assert.equal(group0.part?.input.instruments.length, 5);
+	assert.ok(group0.part);
+	const firstOutput = workerResult({
+		leaseToken: lease.leaseToken,
+		manifestHash: group0.manifestHash,
+		input: group0.part.input
+	});
+	const submitted = { ...firstOutput, partIndex: group0.part.index };
+	assert.equal(
+		(
+			await worker('finish', chunked.runKey, {
+				leaseToken: lease.leaseToken,
+				manifestHash: group0.manifestHash
+			})
+		).status,
+		409
+	);
+	assert.equal((await worker('part', chunked.runKey, { ...submitted, partIndex: 2 })).status, 422);
+	assert.equal(
+		(await worker('part', chunked.runKey, { ...submitted, manifestHash: 'f'.repeat(64) })).status,
+		422
+	);
+	assert.equal((await worker('part', chunked.runKey, submitted)).status, 200);
+	assert.equal((await worker('part', chunked.runKey, submitted)).status, 200);
+
+	const expiringBucket = new Proxy(bucket, {
+		get(target, property) {
+			if (property === 'get') {
+				return async (key: string) => {
+					await db
+						.prepare('UPDATE analysis_runs SET lease_expires_at = ? WHERE run_key = ?')
+						.bind(expired, chunked.runKey)
+						.run();
+					return target.get(key);
+				};
+			}
+			const value = Reflect.get(target, property);
+			return typeof value === 'function' ? value.bind(target) : value;
+		}
+	});
+	await assert.rejects(
+		new WatchlistAnalysisWorkspace(db, expiringBucket).submitPart(
+			chunked.runKey,
+			lease.leaseToken,
+			submitted
+		),
+		{ status: 409, code: 'invalid_lease' }
+	);
+	const replacement = await chunkLease(chunked.runKey);
+	assert.notEqual(replacement.leaseToken, lease.leaseToken);
+	assert.equal((await worker('part', chunked.runKey, submitted)).status, 409);
+	const group1 = await nextChunk(chunked.runKey, replacement.leaseToken);
+	assert.equal(group1.part?.index, 1);
+	assert.deepEqual(
+		group1.part?.input.instruments.map(({ id }) => id),
+		[second]
+	);
+	assert.ok(group1.part);
+	const failedPart = workerResult(
+		{
+			leaseToken: replacement.leaseToken,
+			manifestHash: group1.manifestHash,
+			input: group1.part.input
+		},
+		second
+	);
+	assert.equal((await worker('part', chunked.runKey, { ...failedPart, partIndex: 1 })).status, 200);
+	assert.equal((await nextChunk(chunked.runKey, replacement.leaseToken)).part, null);
+	const failedRun = await worker('finish', chunked.runKey, {
+		leaseToken: replacement.leaseToken,
+		manifestHash: group1.manifestHash
+	});
+	assert.equal(failedRun.status, 200);
+	assert.equal(((await failedRun.json()) as { status: string }).status, 'partial');
+	assert.equal((await workspace.batch.getPublished('JP', session))?.run.runKey, queued.runKey);
+
+	assert.equal((await workspace.batch.retry(chunked.runKey))?.status, 'queued');
+	await releaseAtRetry(chunked.runKey);
+	const retry = await chunkLease(chunked.runKey);
+	const remaining = await nextChunk(chunked.runKey, retry.leaseToken);
+	assert.equal(remaining.part?.index, 1);
+	assert.ok(remaining.part);
+	const lastOutput = workerResult(
+		{
+			leaseToken: retry.leaseToken,
+			manifestHash: remaining.manifestHash,
+			input: remaining.part.input
+		},
+		undefined,
+		second
+	);
+	assert.equal((await worker('part', chunked.runKey, { ...lastOutput, partIndex: 1 })).status, 200);
+	assert.equal((await nextChunk(chunked.runKey, retry.leaseToken)).part, null);
+	const finish = { leaseToken: retry.leaseToken, manifestHash: remaining.manifestHash };
+	assert.equal((await worker('finish', chunked.runKey, finish)).status, 200);
+	assert.equal((await worker('finish', chunked.runKey, finish)).status, 200);
+	const final = await workspace.batch.getPublished('JP', session);
+	assert.ok(final);
+	assert.equal(final.run.runKey, chunked.runKey);
+	assert.equal(final.stale, false);
+	assert.ok('historyParts' in final.result);
+	assert.equal(final.result.historyParts.length, 2);
+	const expected = analyzeV03Market({
+		market: 'JP',
+		session,
+		asOf: remaining.part.input.as_of,
+		sessions: remaining.part.input.calendar.map(({ date }) => date),
+		instruments: [
+			...group0.part.input.instruments.map(({ id, bars }) => ({
+				instrument_id: id,
+				bars,
+				snapshots: firstOutput.snapshots[id]
+			})),
+			...remaining.part.input.instruments.map(({ id, bars }) => ({
+				instrument_id: id,
+				bars,
+				snapshots: lastOutput.snapshots[id]
+			}))
+		]
+	});
+	assert.deepEqual(final.result.analysis, expected);
+	assert.ok(
+		final.result.analysis.events.some(
+			({ instrument_id, strategy_id }) =>
+				instrument_id === second && strategy_id === 'relative_strength'
+		)
+	);
 });
