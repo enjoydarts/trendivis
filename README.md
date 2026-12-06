@@ -22,6 +22,21 @@ The [analysis workspace](http://127.0.0.1:5173/analysis) adds daily JP and US ra
 
 Terminal fixture runs can be previewed and deleted in the operations panel. The deletion workflow requires the run-specific confirmation shown in the preview. It removes that run's private analysis artifacts and restores the prior complete publication when available. Shared raw manifests and normalized Parquet partitions are retained.
 
+## Owner sign-in with passkeys
+
+Trendivis supports a single owner. The default loopback demo opens directly. To exercise the same sign-in used for a private installation, set these values in `apps/web/.dev.vars` before starting the development server:
+
+```dotenv
+AUTH_ORIGIN=http://localhost:5173
+AUTH_SETUP_KEY=<set a fresh value from openssl rand -hex 32>
+```
+
+Apply the local migrations with `pnpm db:migrate`, start `pnpm dev`, and open [http://localhost:5173](http://localhost:5173). The first visit prompts for the setup key and a passkey. Keep the setup key in local or hosting secrets. Once the owner is registered, the setup key can be removed.
+
+After sign-in, open **Passkeys** to add or remove credentials. A platform passkey and a FIDO2 security key such as a YubiKey can both be registered. Credential changes require passkey sign-in within the last five minutes. Register a second credential on a separate authenticator so you can sign in if you lose the first one.
+
+For a hosted installation, configure the exact HTTPS origin and use a Worker secret for the setup key. Credentials are bound to that origin's hostname. Use separate credentials for localhost and the hosted installation. This repository currently runs the workbench with synthetic data.
+
 ## Development checks
 
 ```sh
@@ -30,10 +45,11 @@ pnpm lint
 pnpm test
 pnpm exec playwright install chromium
 pnpm test:e2e
+pnpm test:e2e:auth
 pnpm build
 ```
 
-To use an existing Google Chrome installation, run `PLAYWRIGHT_CHANNEL=chrome pnpm test:e2e`. The integration and browser tests start local processes and require loopback networking.
+Set `PLAYWRIGHT_CHANNEL=chrome` to use an existing Google Chrome installation. The integration and browser tests start local processes and require loopback networking. The passkey browser test uses a fresh local Worker and virtual authenticators.
 
 ## Repository layout
 

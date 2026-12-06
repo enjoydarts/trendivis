@@ -11,6 +11,7 @@
 		"preview": "wrangler dev --local --ip 127.0.0.1"
 	},
 	"dependencies": {
+		"@simplewebauthn/server": "14.1.0",
 		"@trendivis/contracts": "workspace:*",
 		"@trendivis/core": "workspace:*",
 		"@trendivis/providers": "workspace:*",

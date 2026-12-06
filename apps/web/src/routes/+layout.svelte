@@ -12,12 +12,14 @@
 	let menu = $state<HTMLDialogElement>();
 	let t = $derived(messages[data.locale]);
 	let returnTo = $derived(page.url.pathname + page.url.search);
-	let route: 'overview' | 'signals' | 'analysis' = $derived(
-		page.url.pathname.startsWith('/analysis')
-			? 'analysis'
-			: page.url.pathname.startsWith('/signals')
-				? 'signals'
-				: 'overview'
+	let route: 'overview' | 'signals' | 'analysis' | 'passkeys' = $derived(
+		page.url.pathname === '/passkeys'
+			? 'passkeys'
+			: page.url.pathname.startsWith('/analysis')
+				? 'analysis'
+				: page.url.pathname.startsWith('/signals')
+					? 'signals'
+					: 'overview'
 	);
 	let nextTheme: 'light' | 'dark' = $derived(data.theme === 'dark' ? 'light' : 'dark');
 
@@ -44,6 +46,11 @@
 		<a href={resolve('/analysis')} aria-current={route === 'analysis' ? 'page' : undefined}
 			><Icon name="lab" /> {t.analysis}</a
 		>
+		{#if data.passkeyEnabled}
+			<a href={resolve('/passkeys')} aria-current={route === 'passkeys' ? 'page' : undefined}
+				><Icon name="lock" /> {t.passkeys}</a
+			>
+		{/if}
 	</nav>
 {/snippet}
 
@@ -81,58 +88,94 @@
 
 <a class="skip-link" href="#main">{t.skip}</a>
 
-<div class="shell">
-	<aside class="sidebar">
-		<a class="brand" href={resolve('/')}
-			><img
+{#if data.passkeyEnabled && !data.signedIn}
+	<header class="topbar sign-in-header">
+		<a class="brand" href={resolve('/login')}>
+			<img
 				src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
 				alt="Trendivis"
-			/></a
-		>
+			/>
+		</a>
+		{@render preferences()}
+	</header>
+	<main id="main" tabindex="-1">{@render children()}</main>
+{:else}
+	<div class="shell">
+		<aside class="sidebar">
+			<a class="brand" href={resolve('/')}
+				><img
+					src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
+					alt="Trendivis"
+				/></a
+			>
+			<div class="nav-body">{@render navigation()}</div>
+			{@render preferences()}
+		</aside>
+
+		<div class="workspace">
+			<header class="topbar">
+				<div class="top-context">
+					<button
+						class="icon-button menu-trigger"
+						aria-label={t.openMenu}
+						disabled={!menu}
+						onclick={() => menu?.showModal()}><Icon name="menu" /></button
+					>
+					<a class="mobile-brand" href={resolve('/')}
+						><img
+							src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
+							alt="Trendivis"
+						/></a
+					>
+					<span class="desktop-context">{t.workspace}</span>
+					<span class="context-slash" aria-hidden="true">/</span>
+					<span class="desktop-context current-context">{t[route]}</span>
+				</div>
+				<span class="fixture-label"><Icon name="lab" size={15} /> <span>{t.synthetic}</span></span>
+			</header>
+
+			<main id="main" class="main-content" tabindex="-1">
+				{@render children()}
+			</main>
+		</div>
+	</div>
+
+	<dialog class="drawer" bind:this={menu} aria-label={t.navigation}>
+		<div class="drawer-header">
+			<a class="brand" href={resolve('/')}
+				><img
+					src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
+					alt="Trendivis"
+				/></a
+			>
+			<form method="dialog">
+				<button class="icon-button" aria-label={t.closeMenu}><Icon name="close" /></button>
+			</form>
+		</div>
 		<div class="nav-body">{@render navigation()}</div>
 		{@render preferences()}
-	</aside>
+	</dialog>
+{/if}
 
-	<div class="workspace">
-		<header class="topbar">
-			<div class="top-context">
-				<button
-					class="icon-button menu-trigger"
-					aria-label={t.openMenu}
-					disabled={!menu}
-					onclick={() => menu?.showModal()}><Icon name="menu" /></button
-				>
-				<a class="mobile-brand" href={resolve('/')}
-					><img
-						src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
-						alt="Trendivis"
-					/></a
-				>
-				<span class="desktop-context">{t.workspace}</span>
-				<span class="context-slash" aria-hidden="true">/</span>
-				<span class="desktop-context current-context">{t[route]}</span>
-			</div>
-			<span class="fixture-label"><Icon name="lab" size={15} /> <span>{t.synthetic}</span></span>
-		</header>
-
-		<main id="main" class="main-content" tabindex="-1">
-			{@render children()}
-		</main>
-	</div>
-</div>
-
-<dialog class="drawer" bind:this={menu} aria-label={t.navigation}>
-	<div class="drawer-header">
-		<a class="brand" href={resolve('/')}
-			><img
-				src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
-				alt="Trendivis"
-			/></a
-		>
-		<form method="dialog">
-			<button class="icon-button" aria-label={t.closeMenu}><Icon name="close" /></button>
-		</form>
-	</div>
-	<div class="nav-body">{@render navigation()}</div>
-	{@render preferences()}
-</dialog>
+<style>
+	.sign-in-header {
+		flex-wrap: wrap;
+	}
+	.sign-in-header :global(.preferences) {
+		display: flex;
+		gap: 16px;
+		border: 0;
+		padding: 0;
+	}
+	@media (max-width: 540px) {
+		.sign-in-header {
+			padding-inline: 16px;
+		}
+		.sign-in-header :global(.brand img) {
+			width: 136px;
+		}
+		.sign-in-header :global(.preference > span) {
+			display: none;
+		}
+	}
+</style>

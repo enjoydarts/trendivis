@@ -1,5 +1,7 @@
 import type { Workbench } from './lib/server/workbench.ts';
 import type { Locale, Theme } from './lib/server/preferences.ts';
+import type { AuthBindings } from './lib/server/auth.ts';
+import type { PasskeySession } from './lib/server/passkeys.ts';
 
 declare global {
 	namespace App {
@@ -7,6 +9,8 @@ declare global {
 			workbench: Workbench;
 			locale: Locale;
 			theme: Theme;
+			authOrigin: URL | null;
+			passkeySession: PasskeySession | null;
 		}
 
 		interface PageData {
@@ -15,7 +19,7 @@ declare global {
 		}
 
 		interface Platform {
-			env: Cloudflare.Env;
+			env: Cloudflare.Env & AuthBindings;
 		}
 	}
 }

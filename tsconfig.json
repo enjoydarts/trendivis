@@ -5,6 +5,7 @@
 		"packages/**/*.ts",
 		"tests/**/*.ts",
 		"playwright.config.ts",
+		"playwright.auth.config.ts",
 		"apps/web/worker-configuration.d.ts"
 	]
 }
