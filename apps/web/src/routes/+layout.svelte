@@ -92,16 +92,20 @@
 <a class="skip-link" href="#main">{t.skip}</a>
 
 {#if data.passkeyEnabled && !data.signedIn}
-	<header class="topbar sign-in-header">
-		<a class="brand" href={resolve('/login')}>
-			<img
-				src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
-				alt="Trendivis"
-			/>
-		</a>
-		{@render preferences()}
-	</header>
-	<main id="main" tabindex="-1">{@render children()}</main>
+	<div class="sign-in-shell">
+		<header class="sign-in-header">
+			<div class="sign-in-header-inner">
+				<a class="brand" href={resolve('/login')}>
+					<img
+						src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
+						alt="Trendivis"
+					/>
+				</a>
+				{@render preferences()}
+			</div>
+		</header>
+		<main id="main" class="sign-in-main" tabindex="-1">{@render children()}</main>
+	</div>
 {:else}
 	<div class="shell">
 		<aside class="sidebar">
@@ -161,24 +165,58 @@
 {/if}
 
 <style>
+	.sign-in-shell {
+		display: grid;
+		grid-template-rows: auto 1fr;
+		min-height: 100dvh;
+	}
 	.sign-in-header {
-		flex-wrap: wrap;
+		background: var(--surface);
+		border-bottom: 1px solid var(--border);
+	}
+	.sign-in-header-inner {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		min-height: 72px;
+		max-width: 1200px;
+		margin-inline: auto;
+		padding-inline: clamp(16px, 4vw, 36px);
+	}
+	.sign-in-header .brand {
+		min-width: 0;
+	}
+	.sign-in-header .brand img {
+		width: 164px;
 	}
 	.sign-in-header :global(.preferences) {
 		display: flex;
-		gap: 16px;
+		flex: none;
+		gap: 8px;
 		border: 0;
 		padding: 0;
 	}
+	.sign-in-header :global(.preference > span) {
+		display: none;
+	}
+	.sign-in-main {
+		display: grid;
+		place-items: center;
+		min-width: 0;
+		padding: clamp(24px, 6vh, 72px) clamp(16px, 4vw, 36px);
+	}
 	@media (max-width: 540px) {
-		.sign-in-header {
-			padding-inline: 16px;
+		.sign-in-header-inner {
+			min-height: 64px;
 		}
-		.sign-in-header :global(.brand img) {
-			width: 136px;
+		.sign-in-header .brand img {
+			width: 142px;
 		}
-		.sign-in-header :global(.preference > span) {
-			display: none;
+	}
+	@media (max-width: 540px) and (max-height: 700px) {
+		.sign-in-main {
+			padding-block: 24px;
 		}
 	}
 </style>
