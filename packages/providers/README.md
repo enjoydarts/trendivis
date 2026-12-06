@@ -2,6 +2,12 @@
 
 Trendivis ships fixture adapters and optional, read-only HTTP adapters for J-Quants V2 and EODHD. The analysis workspace continues to use synthetic data. Use the one-instrument diagnostic to verify a configured provider and inspect metadata before wiring bulk ingestion.
 
+## Check from the local app
+
+Open **Data connections** in the running local app. To run the check, enable [owner sign-in with passkeys](../../README.md#owner-sign-in-with-passkeys), use the configured `http://localhost` origin with the port of the development server, and sign in.
+
+Choose the provider, a symbol, and a trading date. Enter your provider key in the password field and start the check. The app uses it for that check and clears the input. The result shows the call count and dates returned. The diagnostic stores neither the API key nor the returned historical bars.
+
 ## Preview a request
 
 Run from the repository root. The default mode validates the input and prints the request plan without reading an API key or making a request.

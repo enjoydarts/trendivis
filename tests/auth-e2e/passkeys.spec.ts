@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 const setupKey = 'local-playwright-test-fixture-token-00001';
 const api = '/api/v1/auth/';
 const protectedApi = '/api/v1/analysis/runs';
+const connectionApi = '/api/v1/market-connection';
 const appDirectory = fileURLToPath(new URL('../../apps/web/', import.meta.url));
 const wrangler = join(appDirectory, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
 let state: string | undefined;
@@ -113,7 +114,12 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	expect(denied.headers()['cache-control']).toContain('no-store');
 	const alternateHost = await page.request.get('http://127.0.0.1:' + port + protectedApi);
 	expect(alternateHost.status()).toBe(403);
-	await page.goto(origin + '/');
+	const anonymousConnection = await page.request.post(origin + connectionApi, {
+		headers: { origin },
+		data: {}
+	});
+	expect(anonymousConnection.status()).toBe(401);
+	await page.goto(origin + '/connections');
 	await expect(page).toHaveURL(origin + '/login');
 	expect((await post(page, 'setup-options', {})).status).toBe(403);
 	expect((await post(page, 'setup-options', { setupKey: setupKey + 'wrong' })).status).toBe(403);
@@ -190,4 +196,55 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	await expect(page.getByText('Device', { exact: true })).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Remove USB security key' })).toBeDisabled();
 	expect((await post(page, 'remove', { credentialId: addedPasskey.response.id })).status).toBe(409);
+
+	const foreignConnection = await page.request.post(origin + connectionApi, {
+		headers: { origin: 'http://untrusted.invalid' },
+		data: {}
+	});
+	expect(foreignConnection.status()).toBe(403);
+	const invalidConnection = await page.request.post(origin + connectionApi, {
+		headers: { origin },
+		data: {}
+	});
+	expect(invalidConnection.status()).toBe(400);
+
+	const date = '2026-08-19';
+	const testCredential = 'market-connection-test-fixture-key';
+	await page.route(origin + connectionApi, (route) =>
+		route.fulfill({
+			json: {
+				provider: 'eodhd',
+				symbol: 'AAPL',
+				currency: 'USD',
+				requests: 2,
+				bars: 1,
+				firstSession: date,
+				lastSession: date,
+				lastObservedAt: date + 'T23:00:00Z',
+				rawVolumeBars: 0
+			}
+		})
+	);
+	await page.goto(origin + '/connections');
+	await expect(page.getByRole('heading', { name: 'Market data connection' })).toBeVisible();
+	await page.getByLabel('Data provider').selectOption('eodhd');
+	await page.getByLabel('Symbol').fill('AAPL');
+	await page.getByLabel('Start date').fill(date);
+	const apiKey = page.getByLabel('API key');
+	await apiKey.fill(testCredential);
+	const [connection] = await Promise.all([
+		page.waitForRequest(origin + connectionApi),
+		page.getByRole('button', { name: 'Check connection' }).click()
+	]);
+	expect(connection.method()).toBe('POST');
+	expect(connection.postDataJSON()).toEqual({
+		provider: 'eodhd',
+		symbol: 'AAPL',
+		from: date,
+		to: date,
+		apiKey: testCredential
+	});
+	await expect(page.getByRole('status')).toContainText('Connection check complete');
+	await expect(page.getByRole('heading', { name: 'Check result' })).toBeVisible();
+	await expect(apiKey).toHaveValue('');
 });

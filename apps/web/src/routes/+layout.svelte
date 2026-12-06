@@ -12,14 +12,14 @@
 	let menu = $state<HTMLDialogElement>();
 	let t = $derived(messages[data.locale]);
 	let returnTo = $derived(page.url.pathname + page.url.search);
-	let route: 'overview' | 'signals' | 'analysis' | 'passkeys' = $derived(
-		page.url.pathname === '/passkeys'
-			? 'passkeys'
-			: page.url.pathname.startsWith('/analysis')
-				? 'analysis'
-				: page.url.pathname.startsWith('/signals')
-					? 'signals'
-					: 'overview'
+	const sections = new Map<string, 'signals' | 'analysis' | 'connections' | 'passkeys'>([
+		['signals', 'signals'],
+		['analysis', 'analysis'],
+		['connections', 'connections'],
+		['passkeys', 'passkeys']
+	]);
+	let route: 'overview' | 'signals' | 'analysis' | 'connections' | 'passkeys' = $derived(
+		sections.get(page.url.pathname.split('/')[1]) ?? 'overview'
 	);
 	let nextTheme: 'light' | 'dark' = $derived(data.theme === 'dark' ? 'light' : 'dark');
 
@@ -45,6 +45,9 @@
 		>
 		<a href={resolve('/analysis')} aria-current={route === 'analysis' ? 'page' : undefined}
 			><Icon name="lab" /> {t.analysis}</a
+		>
+		<a href={resolve('/connections')} aria-current={route === 'connections' ? 'page' : undefined}
+			><Icon name="plug" /> {t.connections}</a
 		>
 		{#if data.passkeyEnabled}
 			<a href={resolve('/passkeys')} aria-current={route === 'passkeys' ? 'page' : undefined}
