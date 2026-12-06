@@ -81,7 +81,14 @@ function pauseStage() {
 before(async () => {
 	db = await runtime.getD1Database('DB');
 	bucket = await runtime.getR2Bucket('HISTORY');
-	for (const name of ['010_market_import.sql', '015_market_history_archives.sql']) {
+	for (const name of [
+		'010_market_import.sql',
+		'014_market_daily_scans.sql',
+		'015_market_history_archives.sql',
+		'016_market_jquants_pages.sql',
+		'018_market_jquants_symbol_index.sql',
+		'019_market_combined_history.sql'
+	]) {
 		const sql = await readFile(new URL(`../../migrations/${name}`, import.meta.url), 'utf8');
 		await db.batch(
 			sql

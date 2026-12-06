@@ -50,7 +50,11 @@ let now: number;
 before(async () => {
 	db = await runtime.getD1Database('DB');
 	bucket = await runtime.getR2Bucket('PAGES');
-	for (const filename of ['014_market_daily_scans.sql', '016_market_jquants_pages.sql']) {
+	for (const filename of [
+		'014_market_daily_scans.sql',
+		'016_market_jquants_pages.sql',
+		'018_market_jquants_symbol_index.sql'
+	]) {
 		const sql = await readFile(new URL(`../../migrations/${filename}`, import.meta.url), 'utf8');
 		await db.batch(
 			sql
@@ -95,7 +99,10 @@ test('recovers each durable checkpoint and keeps source rows in scoped, verified
 		/^market-data\/jquants\/v1\/jp-live-run\/2026-05-12\/master\/[a-f0-9]{64}\.json$/
 	);
 	assert.deepEqual((await store.readPart(masterPart)).items, masterRows);
-	const rawRows = [{ code: instrument.symbol, bar }];
+	const rawRows = [
+		{ code: '12340', bar: { ...bar, revision: 'other-revision' } },
+		{ code: instrument.symbol, bar }
+	];
 	const rawPart = await store.savePage({
 		...prices,
 		observedAt: later,
@@ -106,14 +113,192 @@ test('recovers each durable checkpoint and keeps source rows in scoped, verified
 	assert.deepEqual(await store.listParts(scope, 'master'), [masterPart]);
 	assert.deepEqual(await store.listParts(scope, 'prices'), [rawPart]);
 	assert.deepEqual(await store.getPage(prices), rawPart);
-	assert.equal(rawPart.rowCount, 3);
+	assert.equal(rawPart.rowCount, 4);
 	assert.equal(rawPart.skipped, 2);
 	assert.equal(rawPart.observedAt, later);
 	assert.deepEqual((await store.readPart(rawPart)).items, rawRows);
 	const metadata = await db.prepare('SELECT * FROM market_jquants_pages').all();
 	assert.doesNotMatch(JSON.stringify(metadata.results), /706A0|Example Industries|mock-revision/);
+	assert.deepEqual(
+		(
+			await db
+				.prepare('SELECT code, instrument_json FROM market_jquants_master_entries ORDER BY code')
+				.all()
+		).results,
+		[
+			{ code: '706A0', instrument_json: JSON.stringify(instrument) },
+			{ code: '89730', instrument_json: null }
+		]
+	);
+	assert.deepEqual(
+		(
+			await db
+				.prepare(
+					'SELECT code, revision, item_offset FROM market_jquants_price_entries ORDER BY code'
+				)
+				.all()
+		).results,
+		[
+			{ code: '12340', revision: 'other-revision', item_offset: 0 },
+			{ code: '706A0', revision: 'mock-revision', item_offset: 1 }
+		]
+	);
 	await bucket.put(rawPart.key, 'damaged');
 	await assert.rejects(store.readPart(rawPart), /corrupt/i);
+});
+
+test('does not commit a checkpoint or advance its cursor when an issue repeats across pages', async () => {
+	const first = await store.savePage({
+		...master,
+		items: [{ code: instrument.symbol, instrument: null }],
+		nextCursor: 'next'
+	});
+	const second = { ...master, cursor: 'next', observedAt: later, nextCursor: null };
+	await assert.rejects(
+		store.savePage({
+			...second,
+			items: [
+				{ code: '12340', instrument: null },
+				{ code: instrument.symbol, instrument }
+			]
+		}),
+		/unique/i
+	);
+	assert.equal(await store.getPage(second), null);
+	assert.deepEqual(await store.listParts(scope, 'master'), [first]);
+	assert.equal(
+		await db.prepare('SELECT count(*) AS count FROM market_jquants_master_entries').first('count'),
+		1
+	);
+	assert.equal((await store.savePage({ ...second, items: [] })).ordinal, 2);
+});
+
+test('indexes a whole-market master page with multibyte listing names', async () => {
+	const name = '試験工業'.repeat(30);
+	const items = Array.from({ length: 4_000 }, (_, offset) => {
+		const code = `${1000 + offset}0`;
+		return { code, instrument: { ...instrument, id: `jquants:${code}`, symbol: code, name } };
+	});
+	const part = await store.savePage({ ...master, items, nextCursor: null });
+	assert.equal(part.rowCount, 4_000);
+	assert.equal(
+		await db.prepare('SELECT count(*) AS count FROM market_jquants_master_entries').first('count'),
+		4_000
+	);
+	assert.equal(
+		await db
+			.prepare(
+				"SELECT json_extract(instrument_json, '$.name') AS name FROM market_jquants_master_entries WHERE code = '49990'"
+			)
+			.first('name'),
+		name
+	);
+});
+
+test('repairs a legacy checkpoint from its immutable artifact when resuming the scan', async () => {
+	const part = await store.savePage({
+		...master,
+		items: [{ code: instrument.symbol, instrument }],
+		nextCursor: null
+	});
+	await db.batch([
+		db.prepare('DELETE FROM market_jquants_master_entries'),
+		db.prepare('UPDATE market_jquants_pages SET symbols_indexed = 0')
+	]);
+	const [first, duplicate] = await Promise.all([store.getPage(master), store.getPage(master)]);
+	assert.deepEqual(first, part);
+	assert.deepEqual(duplicate, part);
+	assert.equal(
+		await db.prepare('SELECT count(*) AS count FROM market_jquants_master_entries').first('count'),
+		1
+	);
+	assert.equal(
+		await db.prepare('SELECT symbols_indexed FROM market_jquants_pages').first('symbols_indexed'),
+		1
+	);
+});
+
+test('limits completed-job repair and leaves corrupt and active checkpoints unindexed', async () => {
+	const masterPart = await store.savePage({
+		...master,
+		items: [{ code: instrument.symbol, instrument }],
+		nextCursor: null
+	});
+	const pricePart = await store.savePage({
+		...prices,
+		items: [{ code: instrument.symbol, bar }],
+		observedAt: later,
+		skipped: 0,
+		nextCursor: null
+	});
+	await db.batch([
+		db.prepare('DELETE FROM market_jquants_master_entries'),
+		db.prepare('DELETE FROM market_jquants_price_entries'),
+		db.prepare('UPDATE market_jquants_pages SET symbols_indexed = 0')
+	]);
+	assert.equal(await store.hasUnindexedCommittedPages(), false);
+	assert.deepEqual(await store.reindexCommittedPages(1), { indexed: 0, failed: 0 });
+	await db
+		.prepare("UPDATE market_daily_scans SET status = 'complete', lease_token = NULL WHERE id = ?")
+		.bind(scope.jobId)
+		.run();
+	assert.equal(await store.hasUnindexedCommittedPages(), true);
+	assert.deepEqual(await store.reindexCommittedPages(1), { indexed: 1, failed: 0 });
+	await bucket.put(pricePart.key, 'corrupted');
+	assert.deepEqual(await store.reindexCommittedPages(1), { indexed: 0, failed: 1 });
+	assert.deepEqual(
+		(
+			await db
+				.prepare('SELECT phase, symbols_indexed FROM market_jquants_pages ORDER BY phase')
+				.all()
+		).results,
+		[
+			{ phase: 'master', symbols_indexed: 1 },
+			{ phase: 'prices', symbols_indexed: 0 }
+		]
+	);
+	assert.deepEqual(await store.getPage(master), masterPart);
+});
+
+test('completed-job repair makes progress past a newer corrupt page', async () => {
+	const rows = [{ code: instrument.symbol, instrument }];
+	await store.savePage({ ...master, items: rows, nextCursor: null });
+	await store.savePage({ ...prices, items: [], skipped: 0, nextCursor: null });
+
+	const newerDate = '2026-05-13';
+	const newerJob = 'jp-newer-run';
+	const newer = {
+		jobId: newerJob,
+		sessionDate: newerDate,
+		observedAt: `${newerDate}T09:00:00.000Z`
+	};
+	now = Date.parse(`${newerDate}T10:00:00.000Z`);
+	await db
+		.prepare(
+			`INSERT INTO market_daily_scans
+			 (id, mode, provider, exchange, session_date, status, available_at, lease_token)
+			 VALUES (?, 'live', 'jquants', 'JP', ?, 'active', ?, ?)`
+		)
+		.bind(newerJob, newerDate, now + 10, leaseToken)
+		.run();
+	const corrupt = await store.savePage({ ...master, ...newer, items: rows, nextCursor: null });
+	await store.savePage({ ...prices, ...newer, items: [], skipped: 0, nextCursor: null });
+
+	await db.batch([
+		db.prepare('DELETE FROM market_jquants_master_entries'),
+		db.prepare("UPDATE market_jquants_pages SET symbols_indexed = 0 WHERE phase = 'master'"),
+		db
+			.prepare(
+				"UPDATE market_daily_scans SET status = 'complete', lease_token = NULL WHERE id IN (?, ?)"
+			)
+			.bind(scope.jobId, newerJob)
+	]);
+	await bucket.put(corrupt.key, 'corrupted');
+
+	assert.deepEqual(await store.reindexCommittedPages(1), { indexed: 0, failed: 1 });
+	assert.deepEqual(await store.reindexCommittedPages(1), { indexed: 1, failed: 0 });
+	assert.equal(await store.hasUnindexedCommittedPages(), true);
+	assert.deepEqual(await store.reindexCommittedPages(1), { indexed: 0, failed: 1 });
 });
 
 test('requires ordered stages and rejects cursor forks and historic cycles', async () => {

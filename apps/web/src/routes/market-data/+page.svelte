@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { instrumentName } from '@trendivis/providers/names';
@@ -15,7 +16,7 @@
 
 	type Summary = PageProps['data']['imports'][number];
 
-	let { data }: PageProps = $props();
+	let { data, form }: PageProps = $props();
 	let locale = $derived(data.locale);
 	let t = $derived(marketDataMessages[locale]);
 	let ui = $derived(messages[locale]);
@@ -38,6 +39,7 @@
 	let latestByInstrument = $derived(
 		new Map(data.imports.map((entry) => [entry.instrument.id, entry]))
 	);
+	let repairPending = $state(false);
 
 	onMount(() => {
 		ready = true;
@@ -47,6 +49,18 @@
 		symbol = '';
 		result = null;
 		error = '';
+	}
+
+	function catalogParams(page: number) {
+		const params = new URLSearchParams();
+		if (data.catalog.query) params.set('q', data.catalog.query);
+		if (page > 1) params.set('page', String(page));
+		return params;
+	}
+
+	function catalogLink(page: number) {
+		const params = catalogParams(page);
+		return params.size ? (`/market-data?${params}` as const) : '/market-data';
 	}
 
 	async function submit(event: SubmitEvent) {
@@ -226,6 +240,56 @@
 
 	<section class="panel" aria-labelledby="imported-symbols">
 		<div class="panel-head"><h2 id="imported-symbols">{t.collection}</h2></div>
+		<div class="panel-body catalog-controls">
+			<p class="small muted">{t.catalogDescription}</p>
+			<form class="catalog-search" method="get" action={resolve('/market-data')}>
+				<label>
+					{t.catalogSearchLabel}
+					<input
+						type="search"
+						name="q"
+						value={data.catalog.query}
+						maxlength={data.searchMaxLength}
+						spellcheck="false"
+					/>
+				</label>
+				<button class="button" type="submit">{t.catalogSearch}</button>
+				{#if data.catalog.query}
+					<a class="button" href={resolve('/market-data')}>{t.catalogClearSearch}</a>
+				{/if}
+			</form>
+			{#if data.catalog.needsRepair}
+				<form
+					method="post"
+					action={resolve(`/market-data?/repair&${catalogParams(data.catalog.page)}`)}
+					use:enhance={() => {
+						repairPending = true;
+						return async ({ update }) => {
+							try {
+								await update();
+							} finally {
+								repairPending = false;
+							}
+						};
+					}}
+				>
+					<p class="small muted">{t.catalogRepairDescription}</p>
+					<button class="button" type="submit" disabled={repairPending}>
+						{repairPending ? t.catalogRepairPending : t.catalogRepair}
+					</button>
+				</form>
+			{/if}
+			{#if form?.repairUnavailable}
+				<p class="negative" role="alert">{t.catalogRepairUnavailable}</p>
+			{:else if form?.repair}
+				<p class="small muted" role="status">
+					{t.catalogRepairResult(
+						number(form.repair.indexed, locale),
+						number(form.repair.failed, locale)
+					)}
+				</p>
+			{/if}
+		</div>
 		{#if data.instruments.length}
 			<ul class="symbol-list">
 				{#each data.instruments as instrument (instrument.id)}
@@ -264,8 +328,29 @@
 					</li>
 				{/each}
 			</ul>
+		{:else if data.catalog.page > 1}
+			<p class="empty">
+				<a class="text-link" href={resolve(catalogLink(1))}>{t.catalogFirstPage}</a>
+			</p>
 		{:else}
-			<p class="empty">{t.empty}</p>
+			<p class="empty">{data.catalog.query ? t.catalogNoMatches : t.empty}</p>
+		{/if}
+		{#if data.catalog.page > 1 || data.catalog.hasNext}
+			<nav class="panel-body catalog-pagination" aria-label={t.catalogPagination}>
+				{#if data.catalog.page > 1}
+					<a class="button" href={resolve(catalogLink(data.catalog.page - 1))} rel="prev">
+						{t.catalogPreviousPage}
+					</a>
+				{/if}
+				<span class="small muted" aria-current="page"
+					>{t.catalogPage(number(data.catalog.page, locale))}</span
+				>
+				{#if data.catalog.hasNext}
+					<a class="button" href={resolve(catalogLink(data.catalog.page + 1))} rel="next">
+						{t.catalogNextPage}
+					</a>
+				{/if}
+			</nav>
 		{/if}
 	</section>
 </div>
@@ -345,6 +430,23 @@
 	.summary-metrics dd {
 		margin: 0;
 		font-weight: 650;
+	}
+	.catalog-controls {
+		display: grid;
+		gap: 12px;
+	}
+	.catalog-search,
+	.catalog-pagination {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: end;
+		gap: 8px;
+	}
+	.catalog-search label {
+		flex: 1 1 170px;
+	}
+	.catalog-pagination {
+		align-items: center;
 	}
 	.symbol-list {
 		margin: 0;

@@ -11,10 +11,12 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { getPlatformProxy } from '../../apps/web/node_modules/wrangler/wrangler-dist/cli.js';
+import { MarketDailyScanStore } from '../../apps/web/src/lib/server/market-daily-scans.ts';
 import {
 	MarketImportStore,
 	type MarketImportSummary
 } from '../../apps/web/src/lib/server/market-import-store.ts';
+import { MarketJQuantsPageStore } from '../../apps/web/src/lib/server/market-jquants-page-store.ts';
 
 const setupKey = 'local-playwright-test-fixture-token-00001';
 const api = '/api/v1/auth/';
@@ -23,6 +25,7 @@ const connectionApi = '/api/v1/market-connection';
 const importApi = '/api/v1/market-import';
 const splitApi = '/api/v1/market-splits';
 const importedSymbol = 'eodhd:US:AAPL';
+const scheduledSymbol = '706A0';
 const chartPath = '/market-data/' + importedSymbol;
 const indexPath = '/market-data/eodhd:INDX:SOX';
 const analysisPath = '/market-data/jquants:99990/analysis-input?session=2026-08-20';
@@ -38,6 +41,76 @@ let port: number;
 let origin: string;
 let importedHistory: MarketImportSummary;
 
+async function seedScheduledHistory({ DB, HISTORY }: { DB: D1Database; HISTORY: R2Bucket }) {
+	const sourceObservedAt = lastSession + 'T08:10:00.000Z';
+	const now = () => Date.parse(sourceObservedAt);
+	const scans = new MarketDailyScanStore(DB, { now });
+	const pages = new MarketJQuantsPageStore(DB, HISTORY, { now });
+	const job = await scans.ensure({ provider: 'jquants', exchange: 'JP', sessionDate: lastSession });
+	const lease = await scans.claim(job.id);
+	if (!lease) throw new Error('Could not claim the synthetic JP scan');
+	const { leaseToken } = lease;
+	const scope = {
+		jobId: job.id,
+		sessionDate: lastSession,
+		leaseToken,
+		observedAt: sourceObservedAt,
+		cursor: null,
+		nextCursor: null
+	};
+	const master = await scans.next(job.id, leaseToken);
+	if (master?.symbol !== '@master') throw new Error('Missing synthetic JP master work');
+	await pages.savePage({
+		...scope,
+		phase: 'master',
+		items: [
+			{
+				code: scheduledSymbol,
+				instrument: {
+					id: 'jquants:' + scheduledSymbol,
+					provider: 'jquants',
+					symbol: scheduledSymbol,
+					name: 'Synthetic JP Daily Scan',
+					market: 'JP',
+					mic: 'XTKS',
+					currency: 'JPY',
+					timezone: 'Asia/Tokyo',
+					asset: 'stock'
+				}
+			}
+		]
+	});
+	await scans.checkpoint(job.id, leaseToken, master, null);
+	const prices = await scans.next(job.id, leaseToken);
+	if (prices?.symbol !== '@prices') throw new Error('Missing synthetic JP price work');
+	await pages.savePage({
+		...scope,
+		phase: 'prices',
+		skipped: 0,
+		items: [
+			{
+				code: scheduledSymbol,
+				bar: {
+					session: lastSession,
+					open: 150,
+					high: 175,
+					low: 145,
+					close: 160,
+					volume: 1000,
+					volumeBasis: 'raw',
+					adjustedClose: null,
+					adjustment: { kind: 'none', factor: 1 },
+					basis: 'raw',
+					revision: 'synthetic-jp-scan',
+					availableAt: sourceObservedAt
+				}
+			}
+		]
+	});
+	const finished = await scans.checkpoint(job.id, leaseToken, prices, null);
+	if (finished?.status !== 'complete') throw new Error('Synthetic JP scan did not complete');
+}
+
 async function seedImportedHistory(configPath: string, directory: string) {
 	const proxy = await getPlatformProxy<{ DB: D1Database; HISTORY: R2Bucket }>({
 		configPath,
@@ -46,6 +119,7 @@ async function seedImportedHistory(configPath: string, directory: string) {
 		remoteBindings: false
 	});
 	try {
+		await seedScheduledHistory(proxy.env);
 		const store = new MarketImportStore(proxy.env.DB, proxy.env.HISTORY);
 		const stock: Instrument = {
 			id: importedSymbol,
@@ -442,6 +516,21 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(index.getByText('Active', { exact: true })).toBeVisible();
 		await index.getByRole('button', { name: /Remove/ }).click();
 		await expect(index).toHaveCount(0);
+	});
+
+	await test.step('find a symbol from a completed Japan scan and open its chart', async () => {
+		await page.goto(origin + '/market-data');
+		await expect(page.getByRole('link', { name: /AAPL.*Apple Inc\./ })).toBeVisible();
+		await page.getByRole('searchbox', { name: 'Symbol or name' }).fill('706A');
+		await page.getByRole('button', { name: 'Search', exact: true }).click();
+		await expect(page).toHaveURL(origin + '/market-data?q=706A');
+		await expect(page.getByRole('link', { name: /AAPL.*Apple Inc\./ })).toHaveCount(0);
+		await page.getByRole('link', { name: /706A0.*Synthetic JP Daily Scan/ }).click();
+		await expect(page.getByRole('heading', { name: scheduledSymbol })).toBeVisible();
+		await expect(page.getByText('Synthetic JP Daily Scan · Japan · JPY')).toBeVisible();
+		await expect(
+			page.getByRole('img', { name: 'Daily price chart' }).locator('canvas').first()
+		).toBeVisible();
 	});
 
 	await test.step('import from a saved connection and open the stored daily chart', async () => {

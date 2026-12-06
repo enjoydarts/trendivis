@@ -39,7 +39,8 @@ before(async () => {
 		'011_market_budgets',
 		'014_market_daily_scans',
 		'016_market_jquants_pages',
-		'017_market_budget_policy'
+		'017_market_budget_policy',
+		'018_market_jquants_symbol_index'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${name}.sql`, import.meta.url), 'utf8');
 		await db.batch(

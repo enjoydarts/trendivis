@@ -1,4 +1,5 @@
 import type { Bar, Instrument } from '@trendivis/contracts';
+import { MarketJQuantsPageStore, type JQuantsPagePart } from './market-jquants-page-store.ts';
 import { sha256 } from './v03/artifacts.ts';
 
 const artifactPrefix = 'market-data/v1/';
@@ -78,7 +79,11 @@ type JobRow = InstrumentRow & {
 	stored: number;
 };
 type RevisionIdentity = Pick<Bar, 'session' | 'revision'>;
-type ArtifactPointer = RevisionIdentity & { artifact_key: string; bar_offset: number };
+type ArtifactPointer = RevisionIdentity & {
+	artifact_key: string;
+	bar_offset: number;
+	part_json: string | null;
+};
 type HistoryRow = InstrumentRow &
 	ArtifactPointer & {
 		total_sessions: number;
@@ -164,6 +169,34 @@ function serializeObservations(bars: readonly Bar[]): string {
 			new Date(availableAt).toISOString()
 		])
 	);
+}
+
+function prices({
+	session,
+	open,
+	high,
+	low,
+	close,
+	volume,
+	volumeBasis,
+	adjustedClose,
+	adjustment,
+	basis,
+	revision
+}: Bar): Omit<Bar, 'availableAt'> {
+	return {
+		session,
+		open,
+		high,
+		low,
+		close,
+		volume,
+		volumeBasis,
+		adjustedClose,
+		adjustment,
+		basis,
+		revision
+	};
 }
 
 export class MarketImportStore {
@@ -333,14 +366,43 @@ export class MarketImportStore {
 		return results.map(summarize);
 	}
 
-	async listInstruments(): Promise<Instrument[]> {
+	async listInstruments(options?: {
+		query?: string;
+		limit?: number;
+		offset?: number;
+	}): Promise<Instrument[]> {
+		const offset = options?.offset ?? 0;
 		const { results } = await this.db
 			.prepare(
 				`
-				SELECT instrument_json FROM market_instruments AS instrument
-				WHERE EXISTS (SELECT 1 FROM market_bar_revisions WHERE instrument_id = instrument.instrument_id)
+				WITH last_scan AS (
+					SELECT id FROM market_jquants_completed_scans ORDER BY session_date DESC LIMIT 1
+				), instruments AS (
+					SELECT instrument_id, market, symbol, instrument_json, observed_at
+					FROM market_instruments AS instrument
+					WHERE EXISTS (SELECT 1 FROM market_bar_revisions WHERE instrument_id = instrument.instrument_id)
+					UNION ALL
+					SELECT 'jquants:' || observation.code, 'JP', observation.code, observation.instrument_json,
+						observation.observed_at
+					FROM last_scan JOIN market_jquants_symbol_observations AS observation ON observation.job_id = last_scan.id
+				), ranked AS (
+					SELECT *, row_number() OVER (
+						PARTITION BY instrument_id ORDER BY observed_at DESC, instrument_json DESC
+					) AS position FROM instruments
+				)
+				SELECT instrument_json FROM ranked WHERE position = 1
+					AND (?1 = '' OR instr(lower(symbol), ?1) > 0
+						OR instr(lower(json_extract(instrument_json, '$.name')), ?1) > 0
+						OR instr(lower(json_extract(instrument_json, '$.localizedNames.ja')), ?1) > 0
+						OR instr(lower(json_extract(instrument_json, '$.localizedNames.en')), ?1) > 0)
 				ORDER BY market, symbol, instrument_id
+				LIMIT ?2 OFFSET ?3
 			`
+			)
+			.bind(
+				options?.query?.trim().slice(0, 100).toLowerCase() ?? '',
+				options?.limit === undefined ? -1 : boundLimit(options.limit, 50, 101),
+				Number.isSafeInteger(offset) && offset >= 0 ? offset : 0
 			)
 			.all<InstrumentRow>();
 		return results.map(parseInstrument);
@@ -350,10 +412,14 @@ export class MarketImportStore {
 		const row = await this.db
 			.prepare(
 				`
-				SELECT instrument_json FROM market_instruments
-				WHERE instrument_id = ? AND EXISTS (
-					SELECT 1 FROM market_bar_revisions WHERE instrument_id = market_instruments.instrument_id
+				SELECT instrument_json, observed_at FROM market_instruments
+				WHERE instrument_id = ?1 AND EXISTS (
+					SELECT 1 FROM market_bar_revisions WHERE instrument_id = ?1
 				)
+				UNION ALL
+				SELECT instrument_json, observed_at FROM market_jquants_symbol_observations
+				WHERE substr(?1, 1, 8) = 'jquants:' AND code = substr(?1, 9)
+				ORDER BY observed_at DESC, instrument_json DESC LIMIT 1
 			`
 			)
 			.bind(id)
@@ -361,7 +427,7 @@ export class MarketImportStore {
 		return row ? parseInstrument(row) : null;
 	}
 
-	/** Returns the 120 newest months with stored revisions, using the session index for each month. */
+	/** Returns the 120 newest months with stored revisions. */
 	async listHistoryMonths(instrumentId: string): Promise<string[]> {
 		const { results } = await this.db
 			.prepare(
@@ -376,7 +442,11 @@ export class MarketImportStore {
 					), position + 1
 					FROM months WHERE month IS NOT NULL AND position < ?2
 				)
-				SELECT month FROM months WHERE month IS NOT NULL ORDER BY position
+				SELECT month FROM months WHERE month IS NOT NULL
+				UNION
+				SELECT substr(session, 1, 7) FROM market_jquants_symbol_observations
+				WHERE substr(?1, 1, 8) = 'jquants:' AND code = substr(?1, 9)
+				ORDER BY month DESC LIMIT ?2
 				`
 			)
 			.bind(instrumentId, maxListedHistoryMonths)
@@ -389,15 +459,26 @@ export class MarketImportStore {
 		const { results: rows } = await this.db
 			.prepare(
 				`
-				SELECT bar.session, bar.revision,
-					coalesce(archive.artifact_key, job.artifact_key) AS artifact_key,
-					coalesce(archive.bar_offset, bar.bar_offset) AS bar_offset
-				FROM market_bar_revisions AS bar
-				JOIN market_import_jobs AS job ON job.id = bar.import_id
-				LEFT JOIN market_history_archives AS archive ON archive.instrument_id = bar.instrument_id
-					AND archive.session = bar.session AND archive.revision = bar.revision
-				WHERE bar.instrument_id = ? AND bar.session BETWEEN ? AND ?
-				ORDER BY bar.session, bar.revision LIMIT ?
+				WITH sources AS (
+					SELECT bar.session, bar.revision, job.artifact_key, bar.bar_offset, NULL AS part_json, 0 AS priority
+					FROM market_bar_revisions AS bar JOIN market_import_jobs AS job ON job.id = bar.import_id
+					WHERE bar.instrument_id = ?1 AND bar.session BETWEEN ?2 AND ?3
+					UNION ALL
+					SELECT session, revision, artifact_key, bar_offset, part_json, 1
+					FROM market_jquants_symbol_observations
+					WHERE substr(?1, 1, 8) = 'jquants:' AND code = substr(?1, 9) AND session BETWEEN ?2 AND ?3
+				), ranked AS (
+					SELECT *, row_number() OVER (PARTITION BY session, revision ORDER BY priority) AS position
+					FROM sources
+				)
+				SELECT ranked.session, ranked.revision,
+					coalesce(archive.artifact_key, ranked.artifact_key) AS artifact_key,
+					coalesce(archive.bar_offset, ranked.bar_offset) AS bar_offset,
+					CASE WHEN archive.artifact_key IS NULL THEN ranked.part_json END AS part_json
+				FROM ranked
+				LEFT JOIN market_history_archives AS archive ON archive.instrument_id = ?1
+					AND archive.session = ranked.session AND archive.revision = ranked.revision
+				WHERE position = 1 ORDER BY ranked.session, ranked.revision LIMIT ?4
 				`
 			)
 			.bind(instrumentId, `${month}-01`, `${month}-31`, maxArchiveRevisions + 1)
@@ -409,7 +490,7 @@ export class MarketImportStore {
 		}
 		if (keys.size < 2) return { ...summary, status: 'unchanged' };
 
-		const artifacts = await this.loadArtifacts(instrumentId, keys);
+		const artifacts = await this.loadArtifacts(instrumentId, rows);
 		const bars = rows.map((row) => indexedBar(artifacts, row));
 		const artifactKey = await this.stageArtifact({ instrumentId, bars });
 		// Month snapshots only grow. A slower attempt can never replace pointers to a newer snapshot.
@@ -465,40 +546,54 @@ export class MarketImportStore {
 				`
 				WITH windows AS (
 					SELECT json_extract(value, '$[0]') AS session, json_extract(value, '$[1]') AS not_before
-					FROM json_each(?)
+					FROM json_each(?1)
+				), observations AS (
+					SELECT observation.session, observation.revision, observation.available_at,
+						max(observation.available_at, observation_job.observed_at) AS visible_at,
+						observation_job.instrument_json, artifact_job.artifact_key, bar.bar_offset,
+						bar.first_available_at, NULL AS part_json, observation.job_order, observation.response_offset
+					FROM market_bar_observations AS observation
+					JOIN market_import_jobs AS observation_job ON observation_job.job_order = observation.job_order
+					JOIN market_bar_revisions AS bar ON bar.instrument_id = observation.instrument_id
+						AND bar.session = observation.session AND bar.revision = observation.revision
+					JOIN market_import_jobs AS artifact_job ON artifact_job.id = bar.import_id
+					WHERE observation.instrument_id = ?2 AND observation.session BETWEEN ?3 AND ?4
+					UNION ALL
+					SELECT session, revision, observed_at, visible_at, instrument_json, artifact_key, bar_offset,
+						visible_at, part_json, 0, 0
+					FROM market_jquants_symbol_observations
+					WHERE substr(?2, 1, 8) = 'jquants:' AND code = substr(?2, 9) AND session BETWEEN ?3 AND ?4
 				), ranked AS (
-					SELECT observation.instrument_id, observation.session, observation.revision,
-						observation.available_at, observation_job.observed_at, observation_job.instrument_json,
+					SELECT observation.*,
+						min(observation.first_available_at) OVER (
+							PARTITION BY observation.session, observation.revision
+						) AS first_seen,
 						ROW_NUMBER() OVER (
 							PARTITION BY observation.session
 							ORDER BY observation.available_at DESC, observation.job_order DESC, observation.response_offset DESC
 						) AS position
-					FROM market_bar_observations AS observation
-					JOIN market_import_jobs AS observation_job ON observation_job.job_order = observation.job_order
+					FROM observations AS observation
 					LEFT JOIN windows ON windows.session = observation.session
-					WHERE observation.instrument_id = ?
-						AND observation.session BETWEEN ? AND ?
-						AND (? IS NULL OR (
-							observation.available_at BETWEEN windows.not_before AND ? AND observation_job.observed_at <= ?
-						))
+					WHERE ?5 IS NULL OR (
+						observation.available_at >= windows.not_before AND observation.visible_at <= ?5
+					)
 				), selected AS (
 					SELECT *, COUNT(*) OVER () AS total_sessions
 					FROM ranked
 					WHERE position = 1
-					ORDER BY session DESC LIMIT ?
+					ORDER BY session DESC LIMIT ?6
 				)
 				SELECT selected.session, selected.revision, selected.total_sessions,
-					CASE WHEN ? THEN max(selected.available_at, selected.observed_at) ELSE selected.available_at END AS available_at,
-					coalesce(archive.bar_offset, bar.bar_offset) AS bar_offset, bar.first_available_at,
-					coalesce(archive.artifact_key, artifact_job.artifact_key) AS artifact_key,
-					CASE WHEN ? THEN selected.instrument_json ELSE instrument.instrument_json END AS instrument_json
+					CASE WHEN ?5 IS NOT NULL OR selected.part_json IS NOT NULL THEN selected.visible_at
+						ELSE selected.available_at END AS available_at,
+					coalesce(archive.bar_offset, selected.bar_offset) AS bar_offset,
+					selected.first_seen AS first_available_at,
+					coalesce(archive.artifact_key, selected.artifact_key) AS artifact_key,
+					CASE WHEN archive.artifact_key IS NULL THEN selected.part_json END AS part_json,
+					selected.instrument_json
 				FROM selected
-				JOIN market_bar_revisions AS bar ON bar.instrument_id = selected.instrument_id
-					AND bar.session = selected.session AND bar.revision = selected.revision
-				JOIN market_import_jobs AS artifact_job ON artifact_job.id = bar.import_id
-				LEFT JOIN market_history_archives AS archive ON archive.instrument_id = bar.instrument_id
-					AND archive.session = bar.session AND archive.revision = bar.revision
-				JOIN market_instruments AS instrument ON instrument.instrument_id = selected.instrument_id
+				LEFT JOIN market_history_archives AS archive ON archive.instrument_id = ?2
+					AND archive.session = selected.session AND archive.revision = selected.revision
 				ORDER BY selected.session DESC
 			`
 			)
@@ -508,11 +603,7 @@ export class MarketImportStore {
 				range?.from ?? '0000-01-01',
 				range?.to ?? '9999-12-31',
 				selection?.asOf ?? null,
-				selection?.asOf ?? null,
-				selection?.asOf ?? null,
-				boundLimit(limit, 400, 1000),
-				selection ? 1 : 0,
-				selection ? 1 : 0
+				boundLimit(limit, 400, 1000)
 			)
 			.all<HistoryRow>();
 		const newest = latest[0];
@@ -528,13 +619,16 @@ export class MarketImportStore {
 			if (row.available_at > lastObservedAt) lastObservedAt = row.available_at;
 		}
 
-		const artifacts = await this.loadArtifacts(id, keys);
+		const [artifacts, instrument] = await Promise.all([
+			this.loadArtifacts(id, rows),
+			selection ? parseInstrument(newest) : this.getInstrument(id)
+		]);
 		const bars = rows.reverse().map((row) => {
 			const bar = indexedBar(artifacts, row);
 			return { ...bar, availableAt: selection ? row.available_at : row.first_available_at };
 		});
 		return {
-			instrument: parseInstrument(newest),
+			instrument: instrument ?? parseInstrument(newest),
 			bars,
 			totalSessions: newest.total_sessions,
 			limited: bars.length < newest.total_sessions,
@@ -567,34 +661,7 @@ export class MarketImportStore {
 	}
 
 	private async stage(instrumentId: string, bars: Bar[]): Promise<string> {
-		const prices = bars.map(
-			({
-				session,
-				open,
-				high,
-				low,
-				close,
-				volume,
-				volumeBasis,
-				adjustedClose,
-				adjustment,
-				basis,
-				revision
-			}) => ({
-				session,
-				open,
-				high,
-				low,
-				close,
-				volume,
-				volumeBasis,
-				adjustedClose,
-				adjustment,
-				basis,
-				revision
-			})
-		);
-		return this.stageArtifact({ instrumentId, bars: prices });
+		return this.stageArtifact({ instrumentId, bars: bars.map(prices) });
 	}
 
 	private async stageArtifact(artifact: ImportArtifact): Promise<string> {
@@ -607,13 +674,30 @@ export class MarketImportStore {
 		return key;
 	}
 
-	private async loadArtifacts(instrumentId: string, keys: Set<string>) {
+	private async loadArtifacts(instrumentId: string, rows: readonly ArtifactPointer[]) {
 		const artifacts = new Map<string, ImportArtifact>();
-		const orderedKeys = [...keys];
-		for (let offset = 0; offset < orderedKeys.length; offset += simultaneousArtifactReads) {
-			const group = orderedKeys.slice(offset, offset + simultaneousArtifactReads);
+		const pointers = [...new Map(rows.map((row) => [row.artifact_key, row])).values()];
+		const jquants = new MarketJQuantsPageStore(this.db, this.bucket);
+		for (let offset = 0; offset < pointers.length; offset += simultaneousArtifactReads) {
+			const group = pointers.slice(offset, offset + simultaneousArtifactReads);
 			await Promise.all(
-				group.map(async (key) => artifacts.set(key, await this.loadArtifact(instrumentId, key)))
+				group.map(async (row) => {
+					const key = row.artifact_key;
+					if (!row.part_json) {
+						artifacts.set(key, await this.loadArtifact(instrumentId, key));
+						return;
+					}
+					const part = JSON.parse(row.part_json) as JQuantsPagePart;
+					if (part.key !== key) throw new Error('Mismatched J-Quants artifact pointer');
+					const page = await jquants.readPart(part);
+					const item = page.phase === 'prices' ? page.items[row.bar_offset] : undefined;
+					if (!item || `jquants:${item.code}` !== instrumentId) {
+						throw new Error('J-Quants price page does not match its index');
+					}
+					const bars: ImportArtifact['bars'] = [];
+					bars[row.bar_offset] = prices(item.bar);
+					artifacts.set(key, { instrumentId, bars });
+				})
 			);
 		}
 		return artifacts;
