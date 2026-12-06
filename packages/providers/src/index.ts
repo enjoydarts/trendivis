@@ -47,7 +47,7 @@ function scenario(
 			provider,
 			symbol,
 			name,
-			localizedNames: { en: name, ja: japaneseName },
+			localizedNames: japaneseName ? { en: name, ja: japaneseName } : { en: name },
 			market,
 			mic,
 			currency,
