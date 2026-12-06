@@ -7,7 +7,7 @@ This directory contains a Phase 0 probe for Trendivis. It uses synthetic OHLCV a
 From this directory, build the pinned CPython 3.12.16 image. Then run the probes without networking.
 
 ```sh
-docker buildx build --platform linux/arm64 --load -t trendivis-analysis:arm64 .
+docker buildx build --platform linux/arm64 --target probe --load -t trendivis-analysis:arm64 .
 docker run --rm --network none trendivis-analysis:arm64 python -m unittest discover -s tests
 docker run --rm --network none trendivis-analysis:arm64 python -m phase0 --benchmark
 ```
@@ -31,9 +31,47 @@ Both Linux architectures ran the same locked dependencies. The x86-64 run used D
 
 One run of 360 synthetic closes produced these ROC20 timings. The result digest matched between runs and across architectures.
 
-| Runtime | Cold first call | First call with disk cache | Warm call in the initial process |
-| --- | ---: | ---: | ---: |
-| Linux ARM64 | 1.64 s | 0.16 s | 0.07 ms |
-| Linux x86-64, emulated | 4.10 s | 0.83 s | 0.21 ms |
+| Runtime                | Cold first call | First call with disk cache | Warm call in the initial process |
+| ---------------------- | --------------: | -------------------------: | -------------------------------: |
+| Linux ARM64            |          1.64 s |                     0.16 s |                          0.07 ms |
+| Linux x86-64, emulated |          4.10 s |                     0.83 s |                          0.21 ms |
 
 These are single-fixture measurements on local Docker. Market-scale throughput and deployment sizing require a separate benchmark.
+
+## Offline feature engine
+
+The separate engine target uses NumPy and pandas with the versioned Trendivis calculation rules. OpenBB and Numba are used by the compatibility probe.
+
+```sh
+docker buildx build --platform linux/arm64 --target engine --load -t trendivis-features:arm64 .
+docker run --rm --network none -i trendivis-features:arm64 < normalized-batch.json
+```
+
+The JSON input contains `as_of` in UTC, `calendar` as sorted `{date, closes_at}` session records, and `bars` as normalized daily records for one instrument. An optional `benchmark_bars` series uses the same market and currency. Input contains at most one selected revision per instrument/session. The calendar covers expected trading days independently of which OHLCV observations are present.
+
+Every output supplies a feature version, a digest of the selected input prefix, a validity mask, and reasons for unavailable features. Analyses use confirmed sessions only. A missing or unavailable scheduled bar resets price windows, and adjusted OHLCV requires the `verified_price_adjustment` quality marker from the upstream normalizer. Basic SMA-cross and Donchian/RVOL events are returned separately from feature snapshots, with the time when the inputs became available.
+
+Regenerate `requirements-engine.lock` using the lock command above with `--extra openbb` removed and the output path changed to `requirements-engine.lock`.
+
+Run the TypeScript-to-Python parity check with the engine image. It uses the existing US and JP fixtures and compares shared indicator values and null positions.
+
+```sh
+node check-parity.mjs trendivis-features:arm64 linux/arm64
+```
+
+The synthetic warmup check compares the latest values calculated from 200, 250, and 300 observations against a 750-observation reference. At 300 observations, the measured absolute errors were about 0.000093 for EMA50, `7.83e-9` for RSI14, and `6.64e-8` for ADX14. The 252-observation features were available at 300 observations.
+
+```sh
+docker run --rm --network none -i trendivis-analysis:arm64 python - <<'PY'
+from math import sin
+from engine import calculate_features
+from phase0.fixtures import bars_from_closes
+
+bars = bars_from_closes([100 + i / 25 + 6 * sin(i / 9) + 2 * sin(i / 29) for i in range(750)])
+features = ["ema_50", "rsi_14", "adx_14"]
+reference = calculate_features(bars).iloc[-1]
+for size in (200, 250, 300):
+    latest = calculate_features(bars.tail(size)).iloc[-1]
+    print(size, (latest[features] - reference[features]).abs().to_dict(), latest["high_252"])
+PY
+```

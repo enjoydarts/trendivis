@@ -852,6 +852,7 @@ numpy==2.5.5 \
     --hash=sha256:fd47c92e0d1e53f9498b1a30305072434fbae6b5a305cbcab514f959e9ce0fab \
     --hash=sha256:ff5c1ab54a637c0adcdbb69ad10e5c4f1c4dedba69c0d1de383249b70c36908f
     # via
+    #   trendivis-analysis-poc (pyproject.toml)
     #   formulaic
     #   numba
     #   pandas
@@ -939,6 +940,7 @@ pandas==3.1.2 \
     --hash=sha256:fd9db4e343bdea7949c1daa8c532839ebf3ab00176b435b51cd8528af1e3d045 \
     --hash=sha256:fdfc776463ab8c597cc918e4a194489a9b1572228c7d6ef0c7e3f2d7c63e966d
     # via
+    #   trendivis-analysis-poc (pyproject.toml)
     #   formulaic
     #   openbb-core
     #   pandas-ta-openbb

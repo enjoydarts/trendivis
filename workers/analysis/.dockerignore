@@ -5,3 +5,6 @@
 !phase0/*.py
 !tests/
 !tests/*.py
+!requirements-engine.lock
+!engine/
+!engine/*.py

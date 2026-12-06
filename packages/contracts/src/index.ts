@@ -134,3 +134,5 @@ export interface OutcomeSummary {
 	p75Pct: number | null;
 	meanBenchmarkExcessPct: number | null;
 }
+
+export type { FeatureSnapshot, NormalizedBar, SignalEvent } from './v03.ts';
