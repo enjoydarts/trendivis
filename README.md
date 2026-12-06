@@ -59,6 +59,8 @@ For a Japanese stock or ETF with enough confirmed history, the symbol detail can
 
 Open the private analysis from **Market data → Watchlist** to rank up to ten enabled Japanese symbols against TOPIX. Preparation fixes the symbols, trading date, and data cutoff. Runs prepared from six to ten symbols compute groups of up to five and resume from saved results. The completed run stores one ranking and its coverage, including the symbols excluded for missing or unverified data.
 
+The private ranking also offers an optional offline mock review of eligible S and A candidates. Enable it from the ranking page, select a candidate, and open the saved report to inspect its evidence alongside the technical score. Reports use the selected publication and are available in Japanese and English. The workspace allows five new reviews per UTC day and defaults to a configurable 50 per UTC month. The mock uses local templates and makes no model or market data requests.
+
 An optional Cloudflare Worker prepares and queues the watchlist after a completed, indexed Japan scan and confirmed TOPIX history are available. The trusted Python runner can pick up the queued run. [Scheduled watchlist setup](docs/self-hosting.md#prepare-the-private-watchlist-on-a-schedule)
 
 ## Self-hosting and contributions

@@ -1,5 +1,6 @@
 import { expect, request, test, type Page } from '@playwright/test';
 import type { Bar, Instrument } from '@trendivis/contracts';
+import type { V03Candidate, V03Score } from '@trendivis/core';
 import { exchangeSessions } from '@trendivis/providers';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -226,6 +227,28 @@ async function seedWatchlistRanking(
 		strategy_ids: [],
 		research_eligible: false
 	} as const;
+	const instrumentId = instruments[0].id;
+	const eventId = 'synthetic-watchlist-breakout';
+	const inputRevision = `sha256:${'3'.repeat(64)}`;
+	const snapshotAt = firstSession + 'T08:30:00.000Z';
+	const candidate: V03Candidate = {
+		...ranking,
+		instrument_id: instrumentId,
+		direction: 'bull',
+		score: 83,
+		grade: 'A',
+		event_ids: [eventId],
+		strategy_ids: ['breakout_20'],
+		research_eligible: true
+	};
+	const bullishScore: V03Score = {
+		status: 'scored',
+		score: 83,
+		grade: 'A',
+		groups: { trend: 25, momentum: 18, volume: 17, structure: 11, relative: 12 },
+		penalty: 0,
+		missing: []
+	};
 	const completed = await batch.finish(run.runKey, lease.leaseToken, {
 		completedInstrumentIds: eligibleInstrumentIds,
 		candidateCount: 2,
@@ -242,19 +265,57 @@ async function seedWatchlistRanking(
 				market: 'JP',
 				session: firstSession,
 				strategy_version: batchInput.strategyVersion,
-				instruments: [],
-				events: [],
-				rankings: [
+				instruments: [
 					{
-						...ranking,
-						event_ids: [],
-						strategy_ids: [],
-						rank: 1,
-						instrument_id: instruments[0].id,
+						instrument_id: instrumentId,
+						eligibility: { status: 'eligible', reason: null, median_turnover: 150_000_000 },
+						snapshot: {
+							instrument_id: instrumentId,
+							market: 'JP',
+							session: firstSession,
+							available_at: snapshotAt,
+							feature_version: batchInput.featureVersion,
+							input_revision: inputRevision,
+							price_basis: 'split_adjusted',
+							features: { atr_pct: 2.1 },
+							validity: { atr_pct: true },
+							unavailable_reasons: {},
+							quality_flags: []
+						},
+						scores: {
+							bull: bullishScore,
+							bear: {
+								status: 'unscorable',
+								score: null,
+								grade: null,
+								groups: null,
+								penalty: null,
+								missing: ['rvol_20']
+							}
+						},
+						candidate,
+						ranks: { relative_strength_percentile: null, momentum_percentile: null }
+					}
+				],
+				events: [
+					{
+						event_id: eventId,
+						instrument_id: instrumentId,
+						strategy_id: 'breakout_20',
+						strategy_version: batchInput.strategyVersion,
+						engine_version: batchInput.featureVersion,
+						data_revision: inputRevision,
+						event_date: firstSession,
+						observed_date: firstSession,
+						observed_at: snapshotAt,
 						direction: 'bull',
 						score: 83,
-						grade: 'A'
-					},
+						quality_flags: [],
+						evidence_ids: []
+					}
+				],
+				rankings: [
+					{ ...candidate, rank: 1 },
 					{
 						...ranking,
 						event_ids: [],
@@ -843,6 +904,102 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		} finally {
 			await machine.dispose();
 		}
+	});
+
+	await test.step('enable offline research, review a pinned candidate, and keep its audit after disabling it', async () => {
+		await page.goto(origin + '/market-data/watchlist/analysis?date=' + firstSession);
+		const research = page.getByRole('region', { name: 'Offline mock research' });
+		const ranking = page.getByRole('region', { name: 'Published watchlist ranking' });
+		const setting = research.getByLabel('Enable offline mock reviews');
+		const generate = ranking.getByRole('button', { name: 'Generate mock review for 99990' });
+		await expect(setting).not.toBeChecked();
+		await expect(generate).toHaveCount(0);
+		await setting.check();
+		await research.getByLabel('Monthly review limit').fill('12');
+		await research.getByRole('button', { name: 'Save research settings' }).click();
+		await expect(setting).toBeChecked();
+		await expect(research.getByLabel('Monthly review limit')).toHaveValue('12');
+		await expect(
+			ranking.getByRole('button', { name: 'Generate mock review for 99880' })
+		).toHaveCount(0);
+		const reviewAction = (date: string) =>
+			`${origin}/market-data/watchlist/analysis?/researchReview&date=${date}`;
+		const formOptions = { headers: { origin, accept: 'text/html' }, maxRedirects: 0 };
+		const forged = { runKey: completedAnalysisRun, instrumentId: 'jquants:99990' };
+		const spoof = await page.request.post(reviewAction(firstSession), {
+			...formOptions,
+			form: forged
+		});
+		expect(spoof.status()).toBe(404);
+		const foreign = await page.request.post(reviewAction(firstSession), {
+			...formOptions,
+			headers: { ...formOptions.headers, origin: 'https://untrusted.invalid' },
+			form: forged
+		});
+		expect(foreign.status()).toBe(403);
+		const anonymous = await request.newContext();
+		try {
+			const denied = await anonymous.post(reviewAction(firstSession), {
+				...formOptions,
+				form: forged
+			});
+			expect(denied.status()).toBe(303);
+			expect(denied.headers().location).toMatch(/^\/login/);
+		} finally {
+			await anonymous.dispose();
+		}
+		const [reviewRequest] = await Promise.all([
+			page.waitForRequest(
+				(req) => req.method() === 'POST' && req.url().includes('?/researchReview')
+			),
+			generate.click()
+		]);
+		expect(Array.from(new URLSearchParams(reviewRequest.postData() ?? '').keys()).sort()).toEqual([
+			'instrumentId',
+			'runKey'
+		]);
+		const pinned = new URL(page.url());
+		expect(pinned.searchParams.get('research')).toBe('jquants:99990');
+		expect(pinned.searchParams.get('researchRun')).toMatch(/^[a-f0-9]{64}$/);
+		expect(pinned.searchParams.get('date')).toBe(firstSession);
+		const report = research.getByRole('article', { name: 'Mock review · 99990' });
+		await expect(report.getByText(/Score components were/)).toBeVisible();
+		await report.getByText('Cited evidence', { exact: true }).click();
+		await expect(report.getByText('feature:atr_pct', { exact: true })).toBeVisible();
+
+		const archived = new URL(pinned);
+		archived.searchParams.set('date', lastSession);
+		await page.goto(archived.toString());
+		await expect(
+			ranking.getByText('No watchlist ranking was published for ' + lastSession + '.')
+		).toBeVisible();
+		await expect(report.getByText(/Score components were/)).toBeVisible();
+		await expect(
+			report.getByText('This review belongs to a different saved ranking.')
+		).toBeVisible();
+		await report.getByText('Review details', { exact: true }).click();
+		const savedRun = pinned.searchParams.get('researchRun') ?? '';
+		await expect(report.getByText(savedRun, { exact: true })).toBeVisible();
+		const archivedSubmit = await page.request.post(reviewAction(lastSession), {
+			...formOptions,
+			form: { runKey: savedRun, instrumentId: 'jquants:99990' }
+		});
+		expect(archivedSubmit.status()).toBe(303);
+		const archivedLocation = new URL(archivedSubmit.headers().location, origin);
+		expect(archivedLocation.searchParams.get('researchRun')).toBe(savedRun);
+		expect(archivedLocation.searchParams.get('date')).toBe(lastSession);
+		await page.goto(pinned.toString());
+
+		await page.getByRole('button', { name: '日本語' }).click();
+		const japanese = page.getByRole('region', { name: 'オフラインの模擬リサーチ' });
+		await expect(japanese.getByText(/スコア内訳は/)).toBeVisible();
+		await page.getByRole('button', { name: 'English' }).click();
+		await setting.uncheck();
+		await research.getByRole('button', { name: 'Save research settings' }).click();
+		await expect(setting).not.toBeChecked();
+		await expect(report.getByText(/Score components were/)).toBeVisible();
+		await expect(ranking.getByRole('link', { name: 'View mock review for 99990' })).toBeVisible();
+		await expect(generate).toHaveCount(0);
 	});
 
 	await test.step('find a symbol from a completed Japan scan and open its chart', async () => {

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { instrumentName } from '@trendivis/providers/names';
-	import { analysisMessages, runStatusKey } from '$lib/analysis-messages';
+	import { analysisMessages, runStatusKey, strategyLabels } from '$lib/analysis-messages';
 	import Icon from '$lib/components/Icon.svelte';
 	import { localDateTime, messages, number } from '$lib/ui';
 	import { marketDataMessages } from '../../messages';
@@ -18,23 +18,50 @@
 	let run = $derived(data.run);
 	let publication = $derived(data.publication);
 	let scheduled = $derived(data.scheduled);
+	let research = $derived(data.research);
+	let report = $derived(research?.report);
+	let researchColumn = $derived(
+		publication?.rankings.some(({ researchEligible, reviewed }) => researchEligible || reviewed)
+	);
 	let command = $derived(run ? 'pnpm analysis:private --run ' + run.runKey : '');
 	let copyFeedback: 'copied' | 'copyManually' | null = $state(null);
 	const timeZone = 'Asia/Tokyo';
+	const reportSections = [
+		'bullish_factors',
+		'bearish_factors',
+		'risk_factors',
+		'catalysts',
+		'invalidation_conditions'
+	] as const;
 
 	function params() {
 		const query = new URLSearchParams();
-		const { preparationId, runKey, direction, date } = data.selected;
+		const { preparationId, runKey, direction, date, research, researchRun } = data.selected;
 		if (preparationId) query.set('preparation', preparationId);
 		if (runKey) query.set('run', runKey);
 		if (direction !== 'all') query.set('direction', direction);
 		if (date) query.set('date', date);
+		if (research) query.set('research', research);
+		if (researchRun) query.set('researchRun', researchRun);
 		return query;
 	}
 
-	function action(name: 'prepare' | 'advance' | 'queue' | 'retry') {
+	function action(
+		name: 'prepare' | 'advance' | 'queue' | 'retry' | 'researchSettings' | 'researchReview'
+	) {
 		const query = params();
 		return query.size ? `?/${name}&${query}` : `?/${name}`;
+	}
+
+	function researchParams(runKey?: string, instrumentId?: string) {
+		const query = params();
+		query.delete('research');
+		query.delete('researchRun');
+		if (runKey && instrumentId) {
+			query.set('researchRun', runKey);
+			query.set('research', instrumentId);
+		}
+		return query;
 	}
 
 	function directionLabel(direction: 'bull' | 'bear' | 'conflict') {
@@ -327,6 +354,12 @@
 				<input type="hidden" name="preparation" value={data.selected.preparationId} />
 			{/if}
 			{#if data.selected.runKey}<input type="hidden" name="run" value={data.selected.runKey} />{/if}
+			{#if data.selected.research}
+				<input type="hidden" name="research" value={data.selected.research} />
+			{/if}
+			{#if data.selected.researchRun}
+				<input type="hidden" name="researchRun" value={data.selected.researchRun} />
+			{/if}
 			<label>
 				{t.rankingDate}
 				<input name="date" type="date" value={data.selected.date ?? ''} />
@@ -353,6 +386,7 @@
 								<th scope="col">{ui.direction}</th>
 								<th scope="col">{ui.score}</th>
 								<th scope="col">{a.grade}</th>
+								{#if researchColumn}<th scope="col">{t.researchAction}</th>{/if}
 							</tr>
 						</thead>
 						<tbody>
@@ -368,6 +402,35 @@
 									<td>{directionLabel(row.direction)}</td>
 									<td class="numeric">{number(row.score, locale, 1)}</td>
 									<td>{row.grade ?? '—'}</td>
+									{#if researchColumn}
+										<td>
+											{#if row.reviewed}
+												<a
+													class="text-link"
+													href={resolve(
+														`/market-data/watchlist/analysis?${researchParams(publication.runKey, row.instrumentId)}#watchlist-research`
+													)}
+													aria-label={t.viewResearchFor(symbolOf(row.instrumentId))}
+													>{t.viewResearch}</a
+												>
+											{:else if row.researchEligible}
+												<form
+													method="post"
+													action={action('researchReview') + '#watchlist-research'}
+												>
+													<input type="hidden" name="runKey" value={publication.runKey} />
+													<input type="hidden" name="instrumentId" value={row.instrumentId} />
+													<button
+														class="button"
+														type="submit"
+														aria-label={t.generateResearchFor(symbolOf(row.instrumentId))}
+													>
+														{t.generateResearch}
+													</button>
+												</form>
+											{/if}
+										</td>
+									{/if}
 								</tr>
 							{/each}
 						</tbody>
@@ -382,6 +445,173 @@
 				{data.selected.date ? t.noPublicationForDate(data.selected.date) : t.noPublication}
 			</p>
 		{/if}
+	</section>
+
+	<section class="panel" aria-labelledby="watchlist-research">
+		<div class="panel-head">
+			<h2 id="watchlist-research">{t.researchTitle}</h2>
+			{#if research}<span class="small">{research.enabled ? t.researchOn : t.researchOff}</span
+				>{/if}
+		</div>
+		<div class="panel-body controls">
+			{#if form?.researchError}<p class="negative" role="alert">
+					{t.researchErrors[form.researchError]}
+				</p>{/if}
+			{#if research}
+				<p>{t.researchDescription}</p>
+				<form
+					class="actions"
+					method="post"
+					action={action('researchSettings') + '#watchlist-research'}
+				>
+					<label class="research-checkbox">
+						<input name="enabled" type="checkbox" value="true" checked={research.enabled} />
+						{t.researchEnable}
+					</label>
+					<label>
+						{t.researchMonthlyLimit}
+						<input
+							name="monthlyLimit"
+							type="number"
+							min="1"
+							max={data.researchMonthlyMax}
+							step="1"
+							value={research.monthlyUsage.limit}
+						/>
+					</label>
+					<button class="button" type="submit">{t.saveResearch}</button>
+				</form>
+				<dl class="metrics">
+					<div>
+						<dt>{t.researchDailyUsage}</dt>
+						<dd>{number(research.usage.used, locale)} / {number(research.usage.limit, locale)}</dd>
+					</div>
+					<div>
+						<dt>{t.researchMonthlyUsage}</dt>
+						<dd>
+							{number(research.monthlyUsage.used, locale)} / {number(
+								research.monthlyUsage.limit,
+								locale
+							)}
+						</dd>
+					</div>
+				</dl>
+				{#if report}
+					<article class="research-report" aria-labelledby="watchlist-research-report">
+						<div class="actions research-report-heading">
+							<h3 id="watchlist-research-report">
+								{t.researchReport} · {symbolOf(report.instrumentId)}
+							</h3>
+							{#if data.selected.research}
+								<a
+									class="text-link"
+									href={resolve(
+										`/market-data/watchlist/analysis?${researchParams()}#watchlist-research`
+									)}
+								>
+									{t.showLatestResearch}
+								</a>
+							{/if}
+						</div>
+						{#if publication?.runKey !== report.runKey}
+							<p class="small muted">{t.researchOtherRanking}</p>
+						{/if}
+						<dl class="metrics">
+							<div>
+								<dt>{t.session}</dt>
+								<dd><time datetime={report.session}>{report.session}</time></dd>
+							</div>
+							<div>
+								<dt>{t.researchAssessmentLabel}</dt>
+								<dd>{t.researchAssessment[report.output.assessment]}</dd>
+							</div>
+						</dl>
+						<p>{report.output.summary}</p>
+						{#each reportSections as section (section)}
+							{#if report.output[section].length}
+								<div>
+									<h4>{t.researchSections[section]}</h4>
+									<ul class="report-factors">
+										{#each report.output[section] as factor, index (`${factor}:${index}`)}
+											<li>{factor}</li>
+										{/each}
+									</ul>
+								</div>
+							{/if}
+						{/each}
+						{#if report.output.evidence_ids.length}
+							<details>
+								<summary>{t.researchEvidence}</summary>
+								<dl class="research-evidence">
+									{#each report.evidence.filter( ({ id }) => report.output.evidence_ids.includes(id) ) as evidence (evidence.id)}
+										<div>
+											<dt><code>{evidence.id}</code></dt>
+											{#if evidence.kind === 'feature'}
+												<dd>
+													{evidence.feature} · {number(evidence.value, locale, 3)}
+													{t.researchUnit[evidence.unit]}
+												</dd>
+											{:else if evidence.kind === 'signal'}
+												<dd>
+													{strategyLabels[locale][evidence.strategyId]} · {directionLabel(
+														evidence.direction
+													)}
+												</dd>
+											{:else}
+												<dd>
+													{t.researchScoreGroups[evidence.group]} · {number(
+														evidence.value,
+														locale,
+														2
+													)}
+												</dd>
+											{/if}
+										</div>
+									{/each}
+								</dl>
+							</details>
+						{/if}
+						<details>
+							<summary>{t.researchAudit}</summary>
+							<dl class="research-evidence">
+								<div>
+									<dt>{t.researchRunId}</dt>
+									<dd class="run-key"><code>{report.runKey}</code></dd>
+								</div>
+								<div>
+									<dt>{t.researchSource}</dt>
+									<dd>{report.source}</dd>
+								</div>
+								<div>
+									<dt>{a.availableAt}</dt>
+									<dd>
+										<time datetime={report.availableAt}>
+											{localDateTime(report.availableAt, timeZone, locale)}
+										</time>
+									</dd>
+								</div>
+								<div>
+									<dt>{a.model}</dt>
+									<dd><code>{report.modelId}</code></dd>
+								</div>
+								<div>
+									<dt>{a.prompt}</dt>
+									<dd><code>{report.promptVersion}</code></dd>
+								</div>
+								<div>
+									<dt>{t.researchInput}</dt>
+									<dd class="run-key"><code>{report.inputHash}</code></dd>
+								</div>
+							</dl>
+						</details>
+					</article>
+				{:else}
+					<p class="small muted">{t.noResearchReport}</p>
+				{/if}
+			{:else if !form?.researchError}
+				<p class="small muted">{t.researchErrors.research_unavailable}</p>
+			{/if}
+		</div>
 	</section>
 </div>
 
@@ -431,5 +661,36 @@
 	}
 	dd {
 		margin: 2px 0 0;
+	}
+	.research-checkbox {
+		display: flex;
+		align-items: center;
+		min-height: 44px;
+		gap: 8px;
+	}
+	.research-checkbox input {
+		min-height: auto;
+		width: 1rem;
+		height: 1rem;
+	}
+	.research-report,
+	.research-evidence {
+		display: grid;
+		gap: 10px;
+	}
+	.research-report {
+		padding-block-start: 12px;
+		border-block-start: 1px solid var(--border);
+	}
+	.research-report-heading {
+		align-items: baseline;
+		justify-content: space-between;
+	}
+	.report-factors {
+		margin: 4px 0 0;
+		padding-inline-start: 20px;
+	}
+	.research-evidence {
+		margin: 8px 0 0;
 	}
 </style>
