@@ -1002,6 +1002,53 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(generate).toHaveCount(0);
 	});
 
+	await test.step('inspect hypothetical horizons and advance saved outcomes with the owner session', async () => {
+		const pinned = new URL(page.url());
+		const runKey = pinned.searchParams.get('researchRun') ?? '';
+		expect(runKey).toMatch(/^[a-f0-9]{64}$/);
+		const outcomes = page.getByRole('region', { name: 'Hypothetical signal outcomes' });
+		await outcomes.getByText(/99990.*20-session breakout.*Bullish/).click();
+		const table = outcomes.getByRole('table');
+		await expect(table.getByRole('columnheader', { name: 'Entry session' })).toBeVisible();
+		await expect(outcomes.getByText('Signal date', { exact: true })).toBeVisible();
+		await expect(outcomes.getByText('Observation date', { exact: true })).toBeVisible();
+		for (const label of ['1 session', '5 sessions', '20 sessions', '60 sessions']) {
+			await expect(table.getByRole('rowheader', { name: label, exact: true })).toBeVisible();
+		}
+		await expect(table.getByRole('cell', { name: /^Pending/ }).first()).toBeVisible();
+
+		const action = `${origin}/market-data/watchlist/analysis?/advanceOutcomes&${pinned.searchParams}`;
+		const crossOrigin = await page.request.post(action, {
+			headers: { origin: 'https://untrusted.invalid', accept: 'text/html' },
+			form: { runKey },
+			maxRedirects: 0
+		});
+		expect(crossOrigin.status()).toBe(403);
+		const wrongScope = await page.request.post(action, {
+			headers: { origin, accept: 'text/html' },
+			form: { runKey: completedAnalysisRun },
+			maxRedirects: 0
+		});
+		expect(wrongScope.status()).toBe(404);
+
+		await outcomes.getByRole('button', { name: 'Check one pending outcome' }).click();
+		const updated = new URL(page.url());
+		expect(updated.hash).toBe('#watchlist-outcomes');
+		for (const key of ['date', 'research', 'researchRun']) {
+			expect(updated.searchParams.get(key)).toBe(pinned.searchParams.get(key));
+		}
+		await expect(outcomes.getByRole('alert')).toHaveCount(0);
+		await outcomes.getByText(/99990.*20-session breakout.*Bullish/).click();
+		await expect(
+			table
+				.getByText(/Waiting for (the price verification window|scheduled trading sessions)\./)
+				.first()
+		).toBeVisible();
+		await page.getByRole('button', { name: '日本語' }).click();
+		await expect(page.getByRole('region', { name: 'シグナルの仮想成績' })).toBeVisible();
+		await page.getByRole('button', { name: 'English' }).click();
+	});
+
 	await test.step('find a symbol from a completed Japan scan and open its chart', async () => {
 		await page.goto(origin + '/market-data');
 		await expect(page.getByRole('link', { name: /AAPL.*Apple Inc\./ })).toBeVisible();

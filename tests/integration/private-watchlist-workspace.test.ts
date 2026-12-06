@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
-import type { Bar, FeatureSnapshot, Instrument } from '@trendivis/contracts';
+import type { Bar, FeatureSnapshot, Instrument, SignalEvent } from '@trendivis/contracts';
 import { analyzeV03Market } from '@trendivis/core';
 import { exchangeSessions } from '@trendivis/providers';
 import { Miniflare } from 'miniflare';
@@ -95,7 +95,8 @@ before(async () => {
 		'021_analysis_scope',
 		'022_private_watchlist_preparation',
 		'024_watchlist_chunk_inputs',
-		'025_watchlist_chunk_results'
+		'025_watchlist_chunk_results',
+		'027_private_watchlist_outcomes'
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${filename}.sql`, import.meta.url),
@@ -269,6 +270,28 @@ async function releaseAtRetry(run: string) {
 		.run();
 }
 
+async function capturedSignals(runKey: string) {
+	return (
+		await db
+			.prepare(
+				`SELECT signal.event_id, signal.event_json, signal.first_run_key,
+					signal.first_published_at, signal.first_input_manifest_hash, signal.first_session_date
+				FROM private_watchlist_run_signals AS lookup
+				JOIN private_watchlist_signals AS signal ON signal.event_id = lookup.event_id
+				WHERE lookup.run_key = ? ORDER BY signal.event_id`
+			)
+			.bind(runKey)
+			.all<{
+				event_id: string;
+				event_json: string;
+				first_run_key: string;
+				first_published_at: string;
+				first_input_manifest_hash: string;
+				first_session_date: string;
+			}>()
+	).results;
+}
+
 test('ranks a frozen TOPIX watchlist and preserves its publication when a corrected run is partial', async () => {
 	const workspace = new WatchlistAnalysisWorkspace(db, bucket);
 	const cutoff = `${session}T09:00:00.000Z`;
@@ -290,6 +313,23 @@ test('ranks a frozen TOPIX watchlist and preserves its publication when a correc
 	assert.equal((await worker('finish', queued.runKey, workerResult(job))).status, 200);
 	const published = await workspace.batch.getPublished('JP', session);
 	assert.ok(published);
+	const initialSignals = await capturedSignals(queued.runKey);
+	assert.ok(initialSignals.length > 0);
+	assert.deepEqual(
+		initialSignals.map(({ event_json }) => JSON.parse(event_json)),
+		[...published.result.analysis.events].sort((a, b) =>
+			a.event_id < b.event_id ? -1 : Number(a.event_id > b.event_id)
+		)
+	);
+	assert.ok(
+		initialSignals.every(
+			(signal) =>
+				signal.first_run_key === queued.runKey &&
+				signal.first_published_at === published.publishedAt &&
+				signal.first_input_manifest_hash === queued.inputManifestHash &&
+				signal.first_session_date === session
+		)
+	);
 	assert.equal(published.stale, false);
 	assert.deepEqual(published.result.requestedInstrumentIds, [first, second, missing]);
 	assert.deepEqual(
@@ -334,6 +374,7 @@ test('ranks a frozen TOPIX watchlist and preserves its publication when a correc
 	assert.equal(response.status, 200);
 	const partial = (await response.json()) as { status: string };
 	assert.equal(partial.status, 'partial');
+	assert.deepEqual(await capturedSignals(revised.runKey), []);
 	const preserved = await workspace.batch.getPublished('JP', session);
 	assert.equal(preserved?.stale, true);
 	assert.equal(preserved?.run.runKey, queued.runKey);
@@ -426,6 +467,7 @@ test('ranks a frozen TOPIX watchlist and preserves its publication when a correc
 	});
 	assert.equal(failedRun.status, 200);
 	assert.equal(((await failedRun.json()) as { status: string }).status, 'partial');
+	assert.deepEqual(await capturedSignals(chunked.runKey), []);
 	assert.equal((await workspace.batch.getPublished('JP', session))?.run.runKey, queued.runKey);
 
 	assert.equal((await workspace.batch.retry(chunked.runKey))?.status, 'queued');
@@ -473,10 +515,100 @@ test('ranks a frozen TOPIX watchlist and preserves its publication when a correc
 		]
 	});
 	assert.deepEqual(final.result.analysis, expected);
+	const finalSignals = await capturedSignals(chunked.runKey);
+	assert.deepEqual(
+		finalSignals.map(({ event_id }) => event_id),
+		expected.events.map(({ event_id }) => event_id).sort()
+	);
+	const repeatedSignals = finalSignals.filter(
+		({ first_run_key }) => first_run_key === queued.runKey
+	);
+	assert.ok(repeatedSignals.length > 0);
+	for (const repeated of repeatedSignals) {
+		assert.deepEqual(
+			repeated,
+			initialSignals.find(({ event_id }) => event_id === repeated.event_id)
+		);
+	}
+	const newSignals = finalSignals.filter(({ first_run_key }) => first_run_key === chunked.runKey);
+	assert.ok(newSignals.length > 0);
+	assert.ok(newSignals.every(({ first_published_at }) => first_published_at === final.publishedAt));
 	assert.ok(
 		final.result.analysis.events.some(
 			({ instrument_id, strategy_id }) =>
 				instrument_id === second && strategy_id === 'relative_strength'
 		)
 	);
+});
+
+test('competing completions on one lease capture only the committed snapshot', async () => {
+	const at = '2026-12-09T09:05:00.000Z';
+	const batchInput = { market: 'JP', sessionDate: '2026-12-09' } as const;
+	let release!: () => void;
+	const bothStaged = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	let staged = 0;
+	const batch = new AnalysisBatchStore<SignalEvent[]>(
+		db,
+		{
+			get: (key) => bucket.get(key),
+			async put(key, value, options) {
+				const saved = await bucket.put(key, value, options);
+				if (++staged === 2) release();
+				await bothStaged;
+				return saved;
+			}
+		},
+		{
+			source: 'private',
+			scope: 'watchlist',
+			now: () => Date.parse(at),
+			publicationEvents: (events) => events
+		}
+	);
+	const run = await batch.enqueue({
+		...batchInput,
+		inputManifestHash: 'b'.repeat(64),
+		inputCutoffAt: '2026-12-09T09:00:00.000Z',
+		featureVersion: OFFLINE_FEATURE_VERSION,
+		strategyVersion: 'prospective-race/1',
+		eligibleInstrumentIds: [first]
+	});
+	const lease = await batch.claim(run.runKey);
+	assert.ok(lease);
+	const { leaseToken } = lease;
+	function finish(strategyId: string) {
+		return batch.finish(run.runKey, leaseToken, {
+			completedInstrumentIds: [first],
+			candidateCount: 1,
+			result: [
+				{
+					event_id: `JP:${first}:${strategyId}:${run.strategyVersion}:${run.sessionDate}:bull`,
+					instrument_id: first,
+					strategy_id: strategyId,
+					strategy_version: run.strategyVersion,
+					engine_version: run.featureVersion,
+					data_revision: `sha256:${'b'.repeat(64)}`,
+					event_date: run.sessionDate,
+					observed_date: run.sessionDate,
+					observed_at: run.inputCutoffAt,
+					direction: 'bull',
+					score: 90,
+					quality_flags: [],
+					evidence_ids: []
+				}
+			]
+		});
+	}
+	const completions = await Promise.all([finish('breakout_20'), finish('trend_follow')]);
+	assert.ok(completions.every((result) => result?.status === 'complete'));
+	const published = await batch.getPublished('JP', run.sessionDate);
+	assert.equal(published?.publishedAt, at);
+	const captured = await capturedSignals(run.runKey);
+	assert.deepEqual(
+		captured.map(({ event_json }) => JSON.parse(event_json)),
+		published?.result
+	);
+	assert.equal(captured.length, 1);
 });

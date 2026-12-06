@@ -16,6 +16,7 @@ type Status = Outcome['status'] | 'unfilled';
 type Reason =
 	| EntryBlock
 	| 'awaiting_calendar'
+	| 'awaiting_publication'
 	| 'awaiting_exit_close'
 	| 'event_outside_calendar'
 	| 'invalid_observation'
@@ -31,6 +32,8 @@ type CohortKind = 'trigger' | 'trigger_score' | 'trigger_score_ai';
 export interface V03BacktestObservation {
 	event: SignalEvent;
 	bars: readonly Bar[];
+	/** Actual first publication time in UTC for prospective observations. */
+	publishedAt?: string;
 	researchAvailableAt?: string | null;
 	unfillableSessions?: Readonly<Record<string, EntryBlock>>;
 	/** First unlisted market-local date. */
@@ -217,12 +220,23 @@ function evaluateObservation(
 	roundTripPct: number
 ): V03OutcomeRow[] {
 	const { event } = observation;
+	const publishedAt = instant(observation.publishedAt);
+	if (observation.publishedAt !== undefined && !publishedAt) {
+		throw new Error('Invalid backtest publication timestamp');
+	}
+	const awaitingPublication = publishedAt !== null && publishedAt > asOf;
+	const executableAfter =
+		publishedAt !== null && publishedAt > observedAt ? publishedAt : observedAt;
 	const eventSession = sessions.get(event.event_date);
 	const eventIndex = calendar.findIndex(({ date }) => date === event.event_date);
-	const entryIndex = calendar.findIndex(
-		(day) =>
-			day.date > event.event_date && day.close > observedAt && (!day.open || day.open > observedAt)
-	);
+	const entryIndex = awaitingPublication
+		? -1
+		: calendar.findIndex(
+				(day) =>
+					day.date > event.event_date &&
+					day.close > executableAfter &&
+					(!day.open || day.open > executableAfter)
+			);
 	const entry = calendar[entryIndex];
 	const researchAt = instant(observation.researchAvailableAt);
 	const aiAvailableAtEntry = Boolean(
@@ -232,8 +246,11 @@ function evaluateObservation(
 		researchAt <= asOf &&
 		researchAt < entry.open
 	);
-	const available = visibleHistory(observation.bars, sessions, asOf);
-	const eventBar = visibleHistory(observation.bars, sessions, observedAt).get(event.event_date);
+	const available = entry
+		? visibleHistory(observation.bars, sessions, asOf)
+		: new Map<string, Bar>();
+	const eventBar =
+		entry && visibleHistory(observation.bars, sessions, observedAt).get(event.event_date);
 	const entryBar = entry && available.get(entry.date);
 	const blockedAtEntry =
 		entry &&
@@ -244,7 +261,7 @@ function evaluateObservation(
 
 	let baseline: Outcome[] = [];
 	if (eventSession && observedAt >= eventSession.close && entry?.open) {
-		// The wrapper checks the real first-observed time, including fractional milliseconds.
+		// The wrapper checks observation, publication, and open times at microsecond precision.
 		// The legacy evaluator anchors to the session immediately before the chosen open.
 		const signal: Signal = {
 			id: event.event_id,
@@ -293,6 +310,7 @@ function evaluateObservation(
 			maePct: null,
 			mfePct: null
 		};
+		if (awaitingPublication) return { ...row, reason: 'awaiting_publication' };
 		if (!eventSession) return { ...row, status: 'censored', reason: 'event_outside_calendar' };
 		if (observedAt < eventSession.close)
 			return { ...row, status: 'censored', reason: 'invalid_observation' };

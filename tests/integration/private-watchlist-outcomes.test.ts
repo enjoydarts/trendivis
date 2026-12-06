@@ -1,0 +1,305 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import type { Bar, Instrument, SignalEvent } from '@trendivis/contracts';
+import { exchangeSessions } from '@trendivis/providers';
+import { Miniflare } from 'miniflare';
+import { MarketImportStore } from '../../apps/web/src/lib/server/market-import-store.ts';
+import { readArtifact } from '../../apps/web/src/lib/server/v03/artifacts.ts';
+import { AnalysisBatchStore } from '../../apps/web/src/lib/server/v03/batch.ts';
+import { PrivateWatchlistOutcomes } from '../../apps/web/src/lib/server/v03/private-watchlist-outcomes.ts';
+
+const hour = 3_600_000;
+const plus = (time: string, hours: number) =>
+	new Date(Date.parse(time) + hours * hour).toISOString();
+const marketDate = '2026-08-19';
+const observedAt = '2026-08-19T08:30:00.000Z';
+const publication = '2026-08-20T00:00:00.000Z';
+const instrument: Instrument = {
+	id: 'jquants:72030',
+	provider: 'jquants',
+	symbol: '72030',
+	name: 'Synthetic listing',
+	market: 'JP',
+	mic: 'XTKS',
+	currency: 'JPY',
+	timezone: 'Asia/Tokyo',
+	asset: 'stock'
+};
+const topix: Instrument = { ...instrument, id: 'jquants:TOPIX', symbol: 'TOPIX', asset: 'index' };
+
+test('settles 1/5/20/60 outcomes from the first open after publication using frozen visible prices', async () => {
+	const runtime = new Miniflare({
+		modules: true,
+		script: 'export default {};',
+		d1Databases: ['DB'],
+		r2Buckets: ['HISTORY']
+	});
+	try {
+		const { DB: db, HISTORY: bucket } = await runtime.getBindings<{
+			DB: D1Database;
+			HISTORY: R2Bucket;
+		}>();
+		for (const file of [
+			'002_analysis_batch',
+			'010_market_import',
+			'014_market_daily_scans',
+			'015_market_history_archives',
+			'016_market_jquants_pages',
+			'018_market_jquants_symbol_index',
+			'019_market_combined_history',
+			'020_analysis_source',
+			'021_analysis_scope',
+			'027_private_watchlist_outcomes',
+			'028_private_watchlist_evaluations'
+		]) {
+			const sql = await readFile(new URL(`../../migrations/${file}.sql`, import.meta.url), 'utf8');
+			await db.batch(
+				sql
+					.split(';')
+					.filter((query) => query.trim())
+					.map((query) => db.prepare(query))
+			);
+		}
+		const event: SignalEvent = {
+			event_id: 'fixture-72030-1',
+			instrument_id: instrument.id,
+			strategy_id: 'breakout_20',
+			strategy_version: 'test-v1',
+			engine_version: 'test',
+			data_revision: 'signal-revision',
+			event_date: '2026-08-18',
+			observed_date: marketDate,
+			observed_at: observedAt,
+			direction: 'bull',
+			score: 82,
+			quality_flags: [],
+			evidence_ids: []
+		};
+		const absentEvent = { ...event, event_id: 'fixture-13320-1', instrument_id: 'jquants:13320' };
+		const flatInstrument = { ...instrument, id: 'jquants:83060', symbol: '83060' };
+		const flatEvent = { ...event, event_id: 'fixture-83060-1', instrument_id: flatInstrument.id };
+		const events = [event, absentEvent, flatEvent];
+		const eligibleInstrumentIds = events.map(({ instrument_id }) => instrument_id);
+		const batch = new AnalysisBatchStore<{ events: SignalEvent[] }>(db, bucket, {
+			source: 'private',
+			scope: 'watchlist',
+			now: () => Date.parse(publication),
+			publicationEvents: ({ events }) => events
+		});
+		const run = await batch.enqueue({
+			market: 'JP',
+			sessionDate: marketDate,
+			inputManifestHash: 'a'.repeat(64),
+			inputCutoffAt: observedAt,
+			featureVersion: 'test',
+			strategyVersion: 'test-v1',
+			eligibleInstrumentIds
+		});
+		const lease = await batch.claim(run.runKey);
+		assert.ok(lease);
+		assert.equal(
+			(
+				await batch.finish(run.runKey, lease.leaseToken, {
+					completedInstrumentIds: eligibleInstrumentIds,
+					candidateCount: events.length,
+					result: { events }
+				})
+			)?.status,
+			'complete'
+		);
+		const sessions = exchangeSessions('JP', marketDate, '2026-12-24')!;
+		const stock = sessions.map(({ date, closesAt }, i): Bar => {
+			const split = i >= 5 ? 0.5 : 1;
+			return {
+				session: date,
+				open: (100 + i) * split,
+				high: (103 + i) * split,
+				low: (99 + i) * split,
+				close: (102 + i) * split,
+				volume: 1_000_000,
+				basis: 'raw',
+				adjustedClose: null,
+				availableAt: plus(closesAt, 2),
+				revision: `stock:${date}`,
+				adjustment: i === 5 ? { kind: 'split', factor: 0.5 } : { kind: 'none', factor: 1 }
+			};
+		});
+		const benchmark = stock.map(({ session, availableAt }): Bar => ({
+			session,
+			availableAt,
+			open: 1000,
+			high: 1000,
+			low: 1000,
+			close: 1000,
+			volume: null,
+			basis: 'raw',
+			adjustedClose: null,
+			revision: `topix:${session}`
+		}));
+		const imports = new MarketImportStore(db, bucket);
+		for (const [item, bars] of [
+			[instrument, stock],
+			[topix, benchmark]
+		] as const) {
+			// Source snapshots are timed on each session; a rolling evaluation cannot use a later backfill.
+			for (const bar of bars.slice(0, 62))
+				await imports.save({
+					instrument: item,
+					bars: [bar],
+					from: bar.session,
+					to: bar.session,
+					observedAt: bar.availableAt,
+					requests: 1
+				});
+		}
+		const first = stock[2];
+		const correction = {
+			...first,
+			revision: 'too-late',
+			open: 90,
+			low: 89,
+			availableAt: plus(first.availableAt, 72)
+		};
+		await imports.save({
+			instrument,
+			bars: [correction],
+			from: first.session,
+			to: first.session,
+			observedAt: correction.availableAt,
+			requests: 1
+		});
+		const lateSignalClose = {
+			...stock[0],
+			close: 100,
+			revision: 'new-signal-close',
+			availableAt: plus(observedAt, 1)
+		};
+		await imports.save({
+			instrument,
+			bars: [lateSignalClose],
+			from: marketDate,
+			to: marketDate,
+			observedAt: lateSignalClose.availableAt,
+			requests: 1
+		});
+		const flat = {
+			...first,
+			revision: 'single-traded-price',
+			open: 110,
+			high: 110,
+			low: 110,
+			close: 110
+		};
+		await imports.save({
+			instrument: flatInstrument,
+			bars: [flat],
+			from: flat.session,
+			to: flat.session,
+			observedAt: flat.availableAt,
+			requests: 1
+		});
+
+		let now = Date.parse(plus(sessions[2].closesAt, 47));
+		const workspace = new PrivateWatchlistOutcomes(db, bucket, { now: () => now });
+		assert.ok(
+			(await workspace.list(run.runKey)).every(({ horizons }) =>
+				horizons.every(({ status }) => status === 'pending')
+			)
+		);
+		while (await workspace.advance(run.runKey)) {
+			/* Plan due checks without acquiring future data. */
+		}
+		const before = (await workspace.list(run.runKey)).find(
+			({ eventId }) => eventId === event.event_id
+		)!;
+		assert.equal(before.firstPublishedAt, publication);
+		assert.equal(before.horizons[0].entryDate, sessions[2].date);
+		assert.equal(before.horizons[0].status, 'pending');
+		// An exchange-calendar change while the horizon was pending can invalidate its planned date.
+		await db
+			.prepare(
+				'UPDATE private_watchlist_evaluations SET exit_date = ? WHERE event_id = ? AND horizon = 60'
+			)
+			.bind(sessions[60].date, event.event_id)
+			.run();
+
+		now = Date.parse(plus(sessions[61].closesAt, 49));
+		const interruptedBucket = new Proxy(bucket, {
+			get(target, prop, receiver) {
+				if (prop === 'put')
+					return async () => {
+						throw new Error('Synthetic R2 write failure');
+					};
+				const value: unknown = Reflect.get(target, prop, receiver);
+				return typeof value === 'function' ? value.bind(target) : value;
+			}
+		});
+		const interrupted = new PrivateWatchlistOutcomes(db, interruptedBucket, { now: () => now });
+		await assert.rejects(interrupted.advance(run.runKey), /Synthetic R2 write failure/);
+		assert.equal(await workspace.advance(run.runKey), true);
+		const stillPending = (await workspace.list(run.runKey)).find(
+			({ eventId }) => eventId === absentEvent.event_id
+		)!;
+		assert.equal(
+			stillPending.horizons[0].status,
+			'pending',
+			'one storage failure must leave other evaluations free to proceed'
+		);
+		now += hour;
+		await Promise.all([workspace.advance(run.runKey), workspace.advance(run.runKey)]);
+		for (let step = 0; step < 15 && (await workspace.advance(run.runKey)); step++) {
+			/* Drain one due horizon per call. */
+		}
+		const reports = await workspace.list(run.runKey);
+		const { horizons } = reports.find(({ eventId }) => eventId === event.event_id)!;
+		assert.deepEqual(
+			horizons.map(({ status }) => status),
+			['completed', 'completed', 'completed', 'completed']
+		);
+		for (const row of horizons) {
+			assert.equal(row.entryDate, sessions[2].date);
+			assert.equal(row.exitDate, sessions[1 + row.sessions].date);
+			const expected = ((102 + 1 + row.sessions - 102) / 102) * 100;
+			assert.ok(Math.abs(row.directionalReturnPct! - expected) < 1e-9);
+			assert.ok(Math.abs(row.benchmarkExcessPct! - expected) < 1e-9);
+			assert.ok(
+				row.closeToClosePct !== null && Math.abs(row.closeToClosePct - expected) < 1e-9,
+				'descriptive return uses signal observation date and its original close, including through a split'
+			);
+		}
+		const absent = reports.find(({ eventId }) => eventId === absentEvent.event_id)!;
+		assert.ok(
+			absent.horizons.every(
+				({ status, reason, directionalReturnPct }) =>
+					status === 'unfilled' &&
+					reason === 'entry_bar_unavailable' &&
+					directionalReturnPct === null
+			)
+		);
+		const flatReport = reports.find(({ eventId }) => eventId === flatEvent.event_id)!;
+		assert.ok(
+			flatReport.horizons.every(
+				({ status, reason, directionalReturnPct }) =>
+					status === 'unfilled' &&
+					reason === 'tradeability_unverified' &&
+					directionalReturnPct === null
+			)
+		);
+		const artifact = await db
+			.prepare(
+				'SELECT artifact_key FROM private_watchlist_evaluations WHERE event_id = ? AND horizon = 60'
+			)
+			.bind(event.event_id)
+			.first<string>('artifact_key');
+		assert.ok(artifact);
+		const saved = await readArtifact<{ stock: Bar[] }>(bucket, artifact);
+		assert.ok(saved.stock.some(({ revision }) => revision === first.revision));
+		assert.ok(saved.stock.every(({ revision }) => revision !== 'too-late'));
+		assert.equal(saved.stock[0].revision, stock[0].revision);
+		assert.equal(await workspace.advance(run.runKey), false);
+		assert.deepEqual(await workspace.list(run.runKey), reports);
+	} finally {
+		await runtime.dispose();
+	}
+});

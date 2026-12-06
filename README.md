@@ -61,6 +61,8 @@ Open the private analysis from **Market data → Watchlist** to rank up to ten e
 
 The private ranking also offers an optional offline mock review of eligible S and A candidates. Enable it from the ranking page, select a candidate, and open the saved report to inspect its evidence alongside the technical score. Reports use the selected publication and are available in Japanese and English. The workspace allows five new reviews per UTC day and defaults to a configurable 50 per UTC month. The mock uses local templates and makes no model or market data requests.
 
+For newly published Japanese watchlist signals, **Hypothetical outcomes** tracks 1, 5, 20, and 60 trading sessions from the first scheduled open strictly after publication. The section reports whether stored, confirmed prices support evaluation and displays directional returns and TOPIX excess when available. The separate change from the observed signal-day close is a descriptive measure. Evaluation uses price observations received within 48 hours of each session's close. Advance a due evaluation from the owner page or enable scheduled evaluation in the self-hosting guide.
+
 An optional Cloudflare Worker prepares and queues the watchlist after a completed, indexed Japan scan and confirmed TOPIX history are available. The trusted Python runner can pick up the queued run. [Scheduled watchlist setup](docs/self-hosting.md#prepare-the-private-watchlist-on-a-schedule)
 
 ## Self-hosting and contributions

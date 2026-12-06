@@ -61,6 +61,7 @@ export interface MarketHistoryCompaction {
 export interface MarketObservationWindow {
 	session: string;
 	notBefore: string;
+	notAfter?: string;
 }
 
 interface HistorySelection {
@@ -540,12 +541,17 @@ export class MarketImportStore {
 		range?: { from: string; to: string },
 		selection?: HistorySelection
 	): Promise<ImportedMarketHistory | null> {
-		const windows = selection?.sessions.map(({ session, notBefore }) => [session, notBefore]);
+		const windows = selection?.sessions.map(({ session, notBefore, notAfter }) => [
+			session,
+			notBefore,
+			notAfter ?? null
+		]);
 		const { results: latest } = await this.db
 			.prepare(
 				`
 				WITH windows AS (
-					SELECT json_extract(value, '$[0]') AS session, json_extract(value, '$[1]') AS not_before
+					SELECT json_extract(value, '$[0]') AS session, json_extract(value, '$[1]') AS not_before,
+						json_extract(value, '$[2]') AS not_after
 					FROM json_each(?1)
 				), observations AS (
 					SELECT observation.session, observation.revision, observation.available_at,
@@ -576,6 +582,7 @@ export class MarketImportStore {
 					LEFT JOIN windows ON windows.session = observation.session
 					WHERE ?5 IS NULL OR (
 						observation.available_at >= windows.not_before AND observation.visible_at <= ?5
+						AND (windows.not_after IS NULL OR observation.visible_at <= windows.not_after)
 					)
 				), selected AS (
 					SELECT *, COUNT(*) OVER () AS total_sessions

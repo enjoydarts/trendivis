@@ -3,7 +3,7 @@
 	import { instrumentName } from '@trendivis/providers/names';
 	import { analysisMessages, runStatusKey, strategyLabels } from '$lib/analysis-messages';
 	import Icon from '$lib/components/Icon.svelte';
-	import { localDateTime, messages, number } from '$lib/ui';
+	import { localDateTime, messages, number, pricePercent } from '$lib/ui';
 	import { marketDataMessages } from '../../messages';
 	import { watchlistAnalysisMessages } from './messages';
 	import type { PageProps } from './$types';
@@ -18,6 +18,10 @@
 	let run = $derived(data.run);
 	let publication = $derived(data.publication);
 	let scheduled = $derived(data.scheduled);
+	let outcomes = $derived(data.outcomes);
+	let canAdvanceOutcomes = $derived(
+		outcomes?.some((event) => event.horizons.some(({ status }) => status === 'pending'))
+	);
 	let research = $derived(data.research);
 	let report = $derived(research?.report);
 	let researchColumn = $derived(
@@ -47,7 +51,14 @@
 	}
 
 	function action(
-		name: 'prepare' | 'advance' | 'queue' | 'retry' | 'researchSettings' | 'researchReview'
+		name:
+			| 'prepare'
+			| 'advance'
+			| 'queue'
+			| 'retry'
+			| 'researchSettings'
+			| 'researchReview'
+			| 'advanceOutcomes'
 	) {
 		const query = params();
 		return query.size ? `?/${name}&${query}` : `?/${name}`;
@@ -82,6 +93,17 @@
 		return Object.hasOwn(t.scheduleReasons, reason)
 			? t.scheduleReasons[reason as keyof typeof t.scheduleReasons]
 			: reasonLabel(reason);
+	}
+
+	function outcomeReasonLabel(reason: string) {
+		return Object.hasOwn(t.outcomes.reasons, reason)
+			? t.outcomes.reasons[reason as keyof typeof t.outcomes.reasons]
+			: t.outcomes.reasonFallback;
+	}
+
+	function outcomeStrategyLabel(strategy: string) {
+		const labels = strategyLabels[locale];
+		return Object.hasOwn(labels, strategy) ? labels[strategy as keyof typeof labels] : strategy;
 	}
 
 	function scheduledPreparationParams(preparationId: string) {
@@ -447,6 +469,127 @@
 		{/if}
 	</section>
 
+	<section class="panel" aria-labelledby="watchlist-outcomes">
+		<div class="panel-head">
+			<h2 id="watchlist-outcomes">{t.outcomes.title}</h2>
+		</div>
+		<div class="panel-body controls">
+			{#if form?.outcomesError}
+				<p class="negative" role="alert">{t.outcomes.errors[form.outcomesError]}</p>
+			{/if}
+			{#if !publication}
+				<p class="small muted">{t.outcomes.noPublication}</p>
+			{:else if !outcomes}
+				{#if !form?.outcomesError}
+					<p class="small muted">{t.outcomes.errors.unavailable}</p>
+				{/if}
+			{:else if !outcomes.length}
+				<p class="small muted">{t.outcomes.empty}</p>
+			{:else}
+				<p>{t.outcomes.description}</p>
+				<p class="small muted">
+					{t.outcomes.interpretation}
+					{t.outcomes.verification}
+					{t.outcomes.limitations}
+				</p>
+				{#if canAdvanceOutcomes}
+					<form method="post" action={action('advanceOutcomes') + '#watchlist-outcomes'}>
+						<input type="hidden" name="runKey" value={publication.runKey} />
+						<button class="button" type="submit">{t.outcomes.advance}</button>
+					</form>
+				{/if}
+				{#each outcomes as event (event.eventId)}
+					<details class="outcome-event">
+						<summary id={'outcome-' + event.eventId}>
+							<strong>{symbolOf(event.instrumentId)}</strong>
+							<span> · {outcomeStrategyLabel(event.strategyId)}</span>
+							<span> · {directionLabel(event.direction)}</span>
+							<span> · <time datetime={event.signalDate}>{event.signalDate}</time></span>
+						</summary>
+						<div class="controls outcome-content">
+							<dl class="metrics">
+								<div>
+									<dt>{t.outcomes.signal}</dt>
+									<dd><time datetime={event.signalDate}>{event.signalDate}</time></dd>
+								</div>
+								<div>
+									<dt>{t.outcomes.observed}</dt>
+									<dd><time datetime={event.observedDate}>{event.observedDate}</time></dd>
+								</div>
+								<div>
+									<dt>{t.outcomes.published}</dt>
+									<dd>
+										<time datetime={event.firstPublishedAt}>
+											{localDateTime(event.firstPublishedAt, timeZone, locale)}
+										</time>
+									</dd>
+								</div>
+								<div>
+									<dt>{t.outcomes.firstRunKey}</dt>
+									<dd><code class="run-key">{event.firstRunKey}</code></dd>
+								</div>
+							</dl>
+							<div class="table-wrap">
+								<table class="table" aria-labelledby={'outcome-' + event.eventId}>
+									<thead>
+										<tr>
+											<th scope="col">{t.outcomes.horizon}</th>
+											<th scope="col">{t.outcomes.state}</th>
+											<th scope="col">{t.outcomes.entry}</th>
+											<th scope="col">{t.outcomes.exit}</th>
+											<th scope="col">{t.outcomes.return}</th>
+											<th scope="col">{t.outcomes.benchmark}</th>
+										</tr>
+									</thead>
+									<tbody>
+										{#each event.horizons as horizon (horizon.sessions)}
+											<tr>
+												<th scope="row">{t.outcomes.sessions(horizon.sessions)}</th>
+												<td>
+													{t.outcomes.status[horizon.status]}
+													{#if horizon.reason}
+														<div class="muted small">{outcomeReasonLabel(horizon.reason)}</div>
+													{/if}
+												</td>
+												<td>
+													{#if horizon.entryDate}
+														<time datetime={horizon.entryDate}>{horizon.entryDate}</time>
+													{:else}—{/if}
+												</td>
+												<td>
+													{#if horizon.exitDate}
+														<time datetime={horizon.exitDate}>{horizon.exitDate}</time>
+													{:else}—{/if}
+												</td>
+												<td>
+													{pricePercent(horizon.directionalReturnPct, locale, true)}
+													{#if horizon.closeToClosePct !== null || horizon.mfePct !== null || horizon.maePct !== null}
+														<details class="small outcome-metrics">
+															<summary>{t.outcomes.metrics}</summary>
+															<dl>
+																<dt>{t.outcomes.closeToClose}</dt>
+																<dd>{pricePercent(horizon.closeToClosePct, locale, true)}</dd>
+																<dt>{t.outcomes.mfe}</dt>
+																<dd>{pricePercent(horizon.mfePct, locale, true)}</dd>
+																<dt>{t.outcomes.mae}</dt>
+																<dd>{pricePercent(horizon.maePct, locale, true)}</dd>
+															</dl>
+														</details>
+													{/if}
+												</td>
+												<td class="numeric">{number(horizon.benchmarkExcessPct, locale, 1)}</td>
+											</tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						</div>
+					</details>
+				{/each}
+			{/if}
+		</div>
+	</section>
+
 	<section class="panel" aria-labelledby="watchlist-research">
 		<div class="panel-head">
 			<h2 id="watchlist-research">{t.researchTitle}</h2>
@@ -692,5 +835,20 @@
 	}
 	.research-evidence {
 		margin: 8px 0 0;
+	}
+	.outcome-event {
+		border-block-start: 1px solid var(--border);
+	}
+	.outcome-event > summary {
+		padding-block: 10px;
+	}
+	.outcome-event summary {
+		cursor: pointer;
+	}
+	.outcome-content {
+		padding-block: 4px 10px;
+	}
+	.outcome-metrics dl {
+		margin: 4px 0 0;
 	}
 </style>

@@ -82,6 +82,12 @@ curl --fail --silent http://localhost:8790/cdn-cgi/local/scheduled
 
 Run the curl command in another terminal. D1 checkpoints preparation, and subsequent Cron invocations recover work after a lost Queue dispatch. Set the mode to `disabled` to pause future steps. The trusted Python host can use `pnpm analysis:private --next-watchlist` to process the queued run. [Private runner setup](../workers/analysis/README.md#run-private-analysis-on-saved-japanese-prices)
 
+## Track private watchlist outcomes on a schedule
+
+After applying the D1 migrations, set `WATCHLIST_OUTCOMES_MODE` to `enabled` in the watchlist analysis Worker to track outcomes for stored private JP watchlist signals. The checked-in configuration defaults to `disabled`. Each five-minute Cron tick plans outcomes for at most one signal or evaluates one due horizon from existing D1 and R2 data. Outcome tracking also runs when scheduled preparation is paused. It uses the same private bindings and makes no provider API requests.
+
+The first eligible opening follows the signal's first publication and observation. For each horizon of 1, 5, 20, or 60 trading sessions, the evaluator waits until 48 hours after the exit close. It uses eligible prices already observed in each session's 48-hour window. If the required stored prices are unavailable at the cutoff, the result records the gap. When testing locally, use `--var WATCHLIST_OUTCOMES_MODE:enabled` with the watchlist Worker command above and invoke the same scheduled URL. [Local Cron testing](https://developers.cloudflare.com/workers/configuration/cron-triggers/#test-cron-triggers-locally)
+
 ## Maintain the installation
 
 - Open **Data connections** after signing in to add a J-Quants or EODHD key. The vault key encrypts these saved provider keys. Keep a secure backup of the vault key separate from D1. If that vault key is lost or replaced, re-enter the provider keys after configuring a new vault key.

@@ -182,3 +182,129 @@ test('an intervening no-trade day cannot be substituted by indicative OHLC', () 
 	assert.equal(report.rows[1].status, 'missing');
 	assert.equal(report.rows[1].reason, 'holding_bar_unavailable');
 });
+
+const japanCalendar: Session[] = ['2024-09-13', '2024-09-17', '2024-09-18'].map((date) => ({
+	date,
+	opensAt: `${date}T00:00:00Z`,
+	closesAt: `${date}T06:00:00Z`
+}));
+const japanHistory = japanCalendar.map(({ date, closesAt }, index) => ({
+	...history[index],
+	session: date,
+	availableAt: closesAt
+}));
+const japanEvent = observation('japan', {
+	instrument_id: 'jquants:73000',
+	event_date: japanCalendar[0].date,
+	observed_date: japanCalendar[0].date,
+	observed_at: japanCalendar[0].closesAt
+}).event;
+
+function prospective(
+	observations: readonly V03BacktestObservation[],
+	cutoff = japanCalendar[2].closesAt
+) {
+	return evaluateV03Backtest({
+		asOf: cutoff,
+		calendar: japanCalendar,
+		benchmark: [],
+		observations,
+		costBps: 15,
+		slippageBps: 10
+	});
+}
+
+test('selects the first JP session open strictly after both observation and publication', () => {
+	const candidates = [
+		['a:holiday', '2024-09-16T05:00:00Z', japanCalendar[1].date],
+		['b:before-open', '2024-09-16T23:59:59.999999Z', japanCalendar[1].date],
+		['c:at-open', '2024-09-17T00:00:00.000000+00:00', japanCalendar[2].date],
+		['d:after-open', '2024-09-17T00:00:00.000001Z', japanCalendar[2].date],
+		['e:later-observation', '2024-09-16T05:00:00Z', japanCalendar[2].date]
+	];
+	const result = prospective(
+		candidates.map(([id, publishedAt]) => ({
+			event: {
+				...japanEvent,
+				event_id: id,
+				...(id === 'e:later-observation'
+					? { observed_date: japanCalendar[1].date, observed_at: japanCalendar[1].opensAt }
+					: {})
+			},
+			bars: japanHistory,
+			publishedAt
+		}))
+	);
+	assert.deepEqual(
+		result.rows
+			.filter(({ horizon }) => horizon === 1)
+			.map(({ eventId, entrySession, status }) => [eventId, entrySession, status]),
+		candidates.map(([id, , entry]) => [id, entry, 'complete'])
+	);
+});
+
+test('keeps a publication beyond the as-of cutoff pending without projecting fills', () => {
+	const cutoff = '2024-09-17T06:00:00.000001Z';
+	const observation = {
+		event: japanEvent,
+		bars: japanHistory,
+		publishedAt: '2024-09-17T06:00:00.000002Z'
+	};
+	const report = prospective([observation], cutoff);
+	assert.equal(report.rows.length, 4);
+	for (const row of report.rows) {
+		assert.equal(row.status, 'pending');
+		assert.equal(row.reason, 'awaiting_publication');
+		assert.equal(row.entrySession, null);
+		assert.equal(row.exitSession, null);
+		assert.equal(row.returnPct, null);
+		assert.equal(row.closeToClosePct, null);
+	}
+	const [known] = prospective([{ ...observation, publishedAt: cutoff }], cutoff).rows;
+	assert.equal(known.status, 'pending');
+	assert.equal(known.reason, 'awaiting_exit_close');
+	assert.equal(known.entrySession, japanCalendar[2].date);
+	assert.equal(known.returnPct, null);
+});
+
+test('preserves signal-close measurement, trade costs and entry restrictions after delayed publication', () => {
+	const delayed: V03BacktestObservation = {
+		event: japanEvent,
+		publishedAt: '2024-09-17T00:00:00.000001Z',
+		bars: [
+			...japanHistory,
+			{
+				...japanHistory[0],
+				close: 91,
+				high: 91,
+				availableAt: '2024-09-16T06:00:00Z',
+				revision: '2'
+			}
+		]
+	};
+	const [filled] = prospective([delayed]).rows;
+	assert.equal(filled.status, 'complete');
+	assert.equal(filled.entrySession, japanCalendar[2].date);
+	assert.equal(filled.observedAt, '2024-09-13T06:00:00.000000Z');
+	assert.ok(Math.abs(filled.closeToClosePct! - ((107 - 90) / 90) * 100) < 1e-10);
+	assert.ok(Math.abs(filled.returnPct! - 7) < 1e-10);
+	assert.equal(filled.netDirectionalReturnPct, filled.returnPct! - 0.25);
+
+	const [halted] = prospective([
+		{ ...delayed, unfillableSessions: { [japanCalendar[2].date]: 'halted' } }
+	]).rows;
+	assert.equal(halted.status, 'unfilled');
+	assert.equal(halted.reason, 'halted');
+	assert.equal(halted.closeToClosePct, filled.closeToClosePct);
+
+	const [delisted] = prospective([{ ...delayed, delistedAt: japanCalendar[2].date }]).rows;
+	assert.equal(delisted.status, 'censored');
+	assert.equal(delisted.reason, 'delisted');
+});
+
+test('rejects an invalid explicit publication timestamp', () => {
+	assert.throws(
+		() => prospective([{ event: japanEvent, bars: japanHistory, publishedAt: '2024-09-17' }]),
+		/invalid backtest publication timestamp/i
+	);
+});

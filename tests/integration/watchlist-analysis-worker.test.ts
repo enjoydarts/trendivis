@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test, type TestContext } from 'node:test';
-import type { Bar, Instrument } from '@trendivis/contracts';
+import type { Bar, Instrument, SignalEvent } from '@trendivis/contracts';
 import { exchangeSessions } from '@trendivis/providers';
 import { Miniflare } from 'miniflare';
 import { MarketDailyScanStore } from '../../apps/web/src/lib/server/market-daily-scans.ts';
@@ -60,7 +60,11 @@ function bar(date: string, observedAt: string, close: number): Bar {
 	};
 }
 
-async function createFixture(t: TestContext, mode = 'enabled') {
+async function createFixture(
+	t: TestContext,
+	mode = 'enabled',
+	{ outcomesMode, outcomeTables = false }: { outcomesMode?: string; outcomeTables?: boolean } = {}
+) {
 	const runtime = new Miniflare({
 		modules: true,
 		script: 'export default { fetch() { return new Response(null); } }',
@@ -85,7 +89,10 @@ async function createFixture(t: TestContext, mode = 'enabled') {
 		'021_analysis_scope',
 		'022_private_watchlist_preparation',
 		'023_private_watchlist_schedule',
-		'024_watchlist_chunk_inputs'
+		'024_watchlist_chunk_inputs',
+		...(outcomeTables
+			? ['027_private_watchlist_outcomes', '028_private_watchlist_evaluations']
+			: [])
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${filename}.sql`, import.meta.url),
@@ -118,6 +125,7 @@ async function createFixture(t: TestContext, mode = 'enabled') {
 		DB: db,
 		HISTORY: bucket,
 		WATCHLIST_ANALYSIS_MODE: mode,
+		WATCHLIST_OUTCOMES_MODE: outcomesMode,
 		WATCHLIST_ANALYSIS_JOBS: {
 			metrics: async () => metrics,
 			send: async (body) => publish([body]),
@@ -216,6 +224,114 @@ async function createFixture(t: TestContext, mode = 'enabled') {
 		}
 	};
 }
+
+async function saveCapturedSignals(db: D1Database, ids: string[]) {
+	await db.batch(
+		ids.map((id) => {
+			const event: SignalEvent = {
+				event_id: id,
+				instrument_id: stock.id,
+				strategy_id: 'breakout_20',
+				strategy_version: 'synthetic-strategy',
+				engine_version: 'synthetic-engine',
+				data_revision: 'synthetic-revision',
+				event_date: session,
+				observed_date: session,
+				observed_at: observation,
+				direction: 'bull',
+				score: 90,
+				quality_flags: [],
+				evidence_ids: []
+			};
+			return db
+				.prepare(
+					`INSERT INTO private_watchlist_signals
+				(event_id, instrument_id, first_run_key, first_published_at, event_json, first_input_manifest_hash, first_session_date)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`
+				)
+				.bind(
+					id,
+					stock.id,
+					'a'.repeat(64),
+					firstCron,
+					JSON.stringify(event),
+					'b'.repeat(64),
+					session
+				);
+		})
+	);
+}
+
+function readOutcomePlans(db: D1Database) {
+	return db
+		.prepare(
+			`SELECT event_id, horizon, entry_date, due_at FROM private_watchlist_evaluations
+		ORDER BY event_id, horizon`
+		)
+		.all<{ event_id: string; horizon: number; entry_date: string; due_at: string }>();
+}
+
+test('outcomes require explicit enablement and are idle on a trigger with a paused outcome mode', async (t) => {
+	const fixture = await createFixture(t, 'disabled', {
+		outcomesMode: 'disabled',
+		outcomeTables: true
+	});
+	await saveCapturedSignals(fixture.db, ['a']);
+	await fixture.schedule();
+	assert.deepEqual((await readOutcomePlans(fixture.db)).results, []);
+});
+
+test('Cron advances one stored outcome plan while watchlist preparation is paused', async (t) => {
+	const fixture = await createFixture(t, 'disabled', {
+		outcomesMode: 'enabled',
+		outcomeTables: true
+	});
+	await saveCapturedSignals(fixture.db, ['a', 'b']);
+	await fixture.schedule(completion);
+	assert.deepEqual((await readOutcomePlans(fixture.db)).results, []);
+	await fixture.schedule();
+	const { results } = await readOutcomePlans(fixture.db);
+	assert.deepEqual(
+		results.map(({ event_id, horizon }) => [event_id, horizon]),
+		[
+			['a', 1],
+			['a', 5],
+			['a', 20],
+			['a', 60]
+		]
+	);
+	assert.equal(results[0].entry_date, '2026-08-21');
+	assert.equal(results[0].due_at, '2026-08-23T06:30:00.000Z');
+	await fixture.schedule(`${session}T08:20:00.000Z`);
+	assert.equal((await readOutcomePlans(fixture.db)).results.length, 8);
+	assert.equal(await fixture.countSchedules(), 0);
+	assert.deepEqual(fixture.sent, []);
+});
+
+test('Cron advances stored outcomes even when preparation dispatch fails', async (t) => {
+	const fixture = await createFixture(t, 'enabled', {
+		outcomesMode: 'enabled',
+		outcomeTables: true
+	});
+	await saveCapturedSignals(fixture.db, ['a']);
+	await fixture.completeJpScan();
+	fixture.failNextSend();
+	await assert.rejects(fixture.schedule());
+	assert.equal((await readOutcomePlans(fixture.db)).results.length, 4);
+	assert.equal(await fixture.countSchedules(), 1);
+});
+
+test('outcome storage failures emit a generic warning while Cron dispatches preparation', async (t) => {
+	const fixture = await createFixture(t, 'enabled', { outcomesMode: 'enabled' });
+	const warning = t.mock.method(console, 'warn', () => {});
+	const jobId = await fixture.completeJpScan();
+	await fixture.schedule();
+	assert.deepEqual(fixture.sent, [{ jobId }]);
+	assert.deepEqual(
+		warning.mock.calls.map(({ arguments: args }) => args),
+		[[{ event: 'watchlist_outcomes_schedule_failed' }]]
+	);
+});
 
 test('disabled watchlist handlers leave an eligible JP scan and its storage alone', async (t) => {
 	const fixture = await createFixture(t, 'disabled');

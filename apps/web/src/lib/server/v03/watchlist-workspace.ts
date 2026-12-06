@@ -101,7 +101,8 @@ export class WatchlistAnalysisWorkspace {
 		this.batch = new AnalysisBatchStore(db, bucket, {
 			source: 'private',
 			scope: 'watchlist',
-			leaseMs: 120_000
+			leaseMs: 120_000,
+			publicationEvents: ({ analysis }) => analysis.events
 		});
 		this.preparation = new PrivateWatchlistPreparationStore(db, bucket);
 		this.chunks = new WatchlistChunkAnalysis(db, bucket, this.preparation);

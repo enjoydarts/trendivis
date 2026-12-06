@@ -6,6 +6,7 @@ import {
 	PrivateResearchWorkspace
 } from '$lib/server/v03/private-research.ts';
 import { selectPrivateResearchCandidates } from '$lib/server/v03/private-research-report.ts';
+import { PrivateWatchlistOutcomes } from '$lib/server/v03/private-watchlist-outcomes.ts';
 import {
 	privateWatchlistLimit,
 	WatchlistPreparationError
@@ -126,10 +127,15 @@ export const load: PageServerLoad = async (event) => {
 	const pinnedRun =
 		selected.researchRun && selected.researchRun !== visibleRun ? selected.researchRun : null;
 	const locale = event.locals.locale;
-	const [research, archive] = await Promise.all([
-		researchWorkspace.overview(visibleRun, locale, pinnedRun ? null : selected.research),
-		pinnedRun ? researchWorkspace.overview(pinnedRun, locale, selected.research) : null
-	]).catch(() => [null, null] as const);
+	const [[research, archive], outcomes] = await Promise.all([
+		Promise.all([
+			researchWorkspace.overview(visibleRun, locale, pinnedRun ? null : selected.research),
+			pinnedRun ? researchWorkspace.overview(pinnedRun, locale, selected.research) : null
+		]).catch(() => [null, null] as const),
+		visibleRun
+			? new PrivateWatchlistOutcomes(env.DB, env.HISTORY).list(visibleRun).catch(() => null)
+			: []
+	]);
 	const researchCandidates = new Set(
 		publication && research?.enabled
 			? selectPrivateResearchCandidates(publication.run, publication.result)
@@ -160,6 +166,7 @@ export const load: PageServerLoad = async (event) => {
 			report: pinnedRun ? (archive?.report ?? null) : research.report
 		},
 		researchMonthlyMax: PRIVATE_RESEARCH_MONTHLY_MAX,
+		outcomes,
 		run: run
 			? {
 					runKey: run.runKey,
@@ -262,6 +269,25 @@ export const actions = {
 			.retry(run.runKey)
 			.catch(() => error(503, 'Watchlist analysis storage is unavailable'));
 		returnTo(event.url, selected);
+	},
+	advanceOutcomes: async (event) => {
+		const env = marketForAction(event);
+		const selected = selection(event.url);
+		const body = await event.request.formData().catch(() => null);
+		const runKeys = body?.getAll('runKey') ?? [];
+		const [runKey] = runKeys;
+		if (runKeys.length !== 1 || typeof runKey !== 'string' || !keyPattern.test(runKey)) {
+			return fail(400, { outcomesError: 'invalid' } as const);
+		}
+		try {
+			await new PrivateWatchlistOutcomes(env.DB, env.HISTORY).advance(runKey);
+		} catch (cause) {
+			if (cause instanceof AnalysisRequestError && cause.code === 'outcome_publication') {
+				return fail(404, { outcomesError: 'invalid' } as const);
+			}
+			return fail(503, { outcomesError: 'unavailable' } as const);
+		}
+		returnTo(event.url, selected, '#watchlist-outcomes');
 	},
 	researchSettings: async (event) => {
 		const env = marketForAction(event);

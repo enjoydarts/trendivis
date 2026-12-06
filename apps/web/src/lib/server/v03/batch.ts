@@ -1,4 +1,4 @@
-import type { Market } from '@trendivis/contracts';
+import type { Market, SignalEvent } from '@trendivis/contracts';
 
 export type AnalysisRunStatus = 'queued' | 'active' | 'complete' | 'partial' | 'failed';
 export type AnalysisSource = 'fixture' | 'private';
@@ -62,7 +62,7 @@ export interface AnalysisPublished<TResult> {
 	stale: boolean;
 }
 
-interface BatchOptions {
+interface BatchOptions<TResult> {
 	source?: AnalysisSource;
 	scope?: AnalysisScope;
 	now?: () => number;
@@ -70,6 +70,7 @@ interface BatchOptions {
 	maxAttempts?: number;
 	retryBaseMs?: number;
 	random?: () => number;
+	publicationEvents?: (result: TResult) => readonly SignalEvent[];
 }
 
 export interface AnalysisSnapshotBucket {
@@ -189,8 +190,10 @@ export class AnalysisBatchStore<TResult> {
 	private readonly maxAttempts: number;
 	private readonly retryBaseMs: number;
 	private readonly random: () => number;
+	private readonly publicationEvents?: BatchOptions<TResult>['publicationEvents'];
+	private readonly useDatabasePublicationClock: boolean;
 
-	constructor(db: D1Database, bucket: AnalysisSnapshotBucket, options: BatchOptions = {}) {
+	constructor(db: D1Database, bucket: AnalysisSnapshotBucket, options: BatchOptions<TResult> = {}) {
 		this.db = db;
 		this.bucket = bucket;
 		this.source = options.source ?? 'fixture';
@@ -200,6 +203,8 @@ export class AnalysisBatchStore<TResult> {
 		this.maxAttempts = options.maxAttempts ?? 3;
 		this.retryBaseMs = options.retryBaseMs ?? 5_000;
 		this.random = options.random ?? Math.random;
+		this.publicationEvents = options.publicationEvents;
+		this.useDatabasePublicationClock = options.now === undefined;
 		if (this.source !== 'fixture' && this.source !== 'private') {
 			throw new Error('Invalid batch source');
 		}
@@ -485,6 +490,13 @@ export class AnalysisBatchStore<TResult> {
 			missing.map((id) => [id, reportedFailures.get(id) ?? 'Analysis did not complete'])
 		);
 		const status = missing.length ? 'partial' : 'complete';
+		const events =
+			status === 'complete' &&
+			this.source === 'private' &&
+			this.scope === 'watchlist' &&
+			before.market === 'JP'
+				? this.publicationEvents?.(output.result)
+				: undefined;
 		const bytes = encode({ version: snapshotVersion, runKey, result: output.result });
 		const sha256 = await digest(bytes);
 		const snapshotKey = this.snapshotKey(before, sha256);
@@ -497,6 +509,11 @@ export class AnalysisBatchStore<TResult> {
 
 		const now = this.now();
 		const at = isoAt(now);
+		// A queued D1 request may arrive after the application timestamp, including across an open.
+		const publicationTime =
+			events && this.useDatabasePublicationClock
+				? "max(?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+				: '?3';
 		// R2 staging can outlive a lease. Only the token that closes the D1 job can publish.
 		const statements = [
 			this.db
@@ -505,9 +522,9 @@ export class AnalysisBatchStore<TResult> {
 					completion_token = ?2, finished_at = ?3, completed_count = ?4, failed_count = ?5,
 					candidate_count = ?6, failures_json = ?7, snapshot_key = ?8, snapshot_sha256 = ?9,
 					last_failed_at = CASE WHEN ?1 = 'partial' THEN ?3 ELSE last_failed_at END,
-					published_at = CASE WHEN ?1 = 'complete' THEN ?3 ELSE NULL END,
+						published_at = CASE WHEN ?1 = 'complete' THEN ${publicationTime} ELSE NULL END,
 					retry_after_at = ?10
-				WHERE run_key = ?11 AND status = 'active' AND lease_token = ?2 AND lease_expires_at > ?3
+					WHERE run_key = ?11 AND status = 'active' AND lease_token = ?2 AND lease_expires_at > ${publicationTime}
 					AND source = ?12 AND scope = ?13`
 				)
 				.bind(
@@ -527,7 +544,45 @@ export class AnalysisBatchStore<TResult> {
 				)
 		];
 		if (status === 'complete') statements.push(this.advanceMarketPublication(runKey, leaseToken));
+		if (events?.length)
+			statements.push(...this.capturePublication(runKey, leaseToken, sha256, events));
 		return this.finishAttempt(statements, runKey, leaseToken);
+	}
+
+	private capturePublication(
+		runKey: string,
+		leaseToken: string,
+		snapshotHash: string,
+		events: readonly SignalEvent[]
+	): D1PreparedStatement[] {
+		// Use the committed snapshot hash to fence competing finish requests using the same token.
+		const gatedEvents = `FROM analysis_runs AS run, json_each(?1) AS event
+			WHERE run.run_key = ?2 AND run.completion_token = ?3 AND run.snapshot_sha256 = ?4
+				AND run.source = 'private' AND run.scope = 'watchlist' AND run.market = 'JP'
+				AND run.status = 'complete' AND run.published_at IS NOT NULL`;
+		const values = [JSON.stringify(events), runKey, leaseToken, snapshotHash];
+		return [
+			this.db
+				.prepare(
+					`INSERT INTO private_watchlist_signals (
+					event_id, instrument_id, first_run_key, first_published_at, event_json,
+					first_input_manifest_hash, first_session_date
+				)
+				SELECT json_extract(event.value, '$.event_id'), json_extract(event.value, '$.instrument_id'),
+					run.run_key, run.published_at, event.value, run.input_manifest_hash, run.session_date
+				${gatedEvents}
+				ON CONFLICT (event_id) DO NOTHING`
+				)
+				.bind(...values),
+			this.db
+				.prepare(
+					`INSERT INTO private_watchlist_run_signals (run_key, event_id)
+				SELECT run.run_key, json_extract(event.value, '$.event_id')
+				${gatedEvents}
+				ON CONFLICT (run_key, event_id) DO NOTHING`
+				)
+				.bind(...values)
+		];
 	}
 
 	private async finishAttempt(
