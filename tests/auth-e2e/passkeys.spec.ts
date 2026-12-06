@@ -18,6 +18,7 @@ import {
 } from '../../apps/web/src/lib/server/market-import-store.ts';
 import { MarketJQuantsPageStore } from '../../apps/web/src/lib/server/market-jquants-page-store.ts';
 import { PrivateAnalysisWorkspace } from '../../apps/web/src/lib/server/v03/private-workspace.ts';
+import { WatchlistAnalysisWorkspace } from '../../apps/web/src/lib/server/v03/watchlist-workspace.ts';
 
 const setupKey = 'local-playwright-test-fixture-token-00001';
 const api = '/api/v1/auth/';
@@ -195,6 +196,87 @@ async function seedCompletedAnalysis(
 	return run.runKey;
 }
 
+async function seedWatchlistRanking(
+	{ DB, HISTORY }: { DB: D1Database; HISTORY: R2Bucket },
+	instruments: [Instrument, Instrument],
+	benchmark: Instrument
+) {
+	const { batch } = new WatchlistAnalysisWorkspace(DB, HISTORY);
+	const eligibleInstrumentIds = instruments.map(({ id }) => id);
+	const batchInput = {
+		market: 'JP',
+		sessionDate: firstSession,
+		inputManifestHash: 'a'.repeat(64),
+		inputCutoffAt: observedAt,
+		eligibleInstrumentIds,
+		featureVersion: 'browser-test',
+		strategyVersion: 'browser-test'
+	} as const;
+	const run = await batch.enqueue(batchInput);
+	const lease = await batch.claim(run.runKey);
+	if (!lease) throw new Error('Could not claim the synthetic watchlist ranking');
+	const ranking = {
+		market: 'JP',
+		session: firstSession,
+		event_ids: [],
+		strategy_ids: [],
+		research_eligible: false
+	} as const;
+	const completed = await batch.finish(run.runKey, lease.leaseToken, {
+		completedInstrumentIds: eligibleInstrumentIds,
+		candidateCount: 2,
+		result: {
+			instruments,
+			benchmark,
+			requestedInstrumentIds: [...eligibleInstrumentIds, 'jquants:' + scheduledSymbol],
+			exclusions: [
+				{ instrumentId: 'jquants:' + scheduledSymbol, reason: 'confirmed_history_short' }
+			],
+			historyKey: 'synthetic-watchlist-history',
+			partitions: [],
+			analysis: {
+				market: 'JP',
+				session: firstSession,
+				strategy_version: batchInput.strategyVersion,
+				instruments: [],
+				events: [],
+				rankings: [
+					{
+						...ranking,
+						event_ids: [],
+						strategy_ids: [],
+						rank: 1,
+						instrument_id: instruments[0].id,
+						direction: 'bull',
+						score: 83,
+						grade: 'A'
+					},
+					{
+						...ranking,
+						event_ids: [],
+						strategy_ids: [],
+						rank: 2,
+						instrument_id: instruments[1].id,
+						direction: 'bear',
+						score: 71,
+						grade: 'B'
+					}
+				]
+			}
+		}
+	});
+	if (completed?.status !== 'complete')
+		throw new Error('Synthetic watchlist ranking did not complete');
+	const newer = await batch.enqueue({
+		...batchInput,
+		sessionDate: lastSession,
+		inputManifestHash: 'b'.repeat(64)
+	});
+	const newerLease = await batch.claim(newer.runKey);
+	if (!newerLease) throw new Error('Could not claim the newer synthetic watchlist run');
+	await batch.fail(newer.runKey, newerLease.leaseToken, 'synthetic watchlist worker error');
+}
+
 async function seedImportedHistory(configPath: string, directory: string) {
 	const proxy = await getPlatformProxy<{ DB: D1Database; HISTORY: R2Bucket }>({
 		configPath,
@@ -256,24 +338,39 @@ async function seedImportedHistory(configPath: string, directory: string) {
 			timezone: 'Asia/Tokyo',
 			asset: 'stock'
 		};
+		const japanBars: Bar[] = japan.map(({ date }, index) => {
+			const { open, high, low, close, volume } = bars[0];
+			const splitIndex = japan.length - 50;
+			const factor = index >= splitIndex ? 0.5 : 1;
+			return {
+				...bars[0],
+				session: date,
+				open: open * factor,
+				high: high * factor,
+				low: low * factor,
+				close: close * factor,
+				volume: volume === null ? null : volume / factor,
+				adjustment:
+					index === splitIndex ? { factor: 0.5, kind: 'split' } : { factor: 1, kind: 'none' }
+			};
+		});
 		await store.save({
 			instrument: jpStock,
-			bars: japan.map(({ date }, index) => {
-				const { open, high, low, close, volume } = bars[0];
-				const splitIndex = japan.length - 50;
-				const factor = index >= splitIndex ? 0.5 : 1;
-				return {
-					...bars[0],
-					session: date,
-					open: open * factor,
-					high: high * factor,
-					low: low * factor,
-					close: close * factor,
-					volume: volume === null ? null : volume / factor,
-					adjustment:
-						index === splitIndex ? { factor: 0.5, kind: 'split' } : { factor: 1, kind: 'none' }
-				};
-			}),
+			bars: japanBars,
+			from: japan[0].date,
+			to: lastSession,
+			requests: 2,
+			observedAt
+		});
+		const peer: Instrument = {
+			...jpStock,
+			id: 'jquants:99880',
+			symbol: '99880',
+			name: 'Synthetic JP Peer'
+		};
+		await store.save({
+			instrument: peer,
+			bars: japanBars,
 			from: japan[0].date,
 			to: lastSession,
 			requests: 2,
@@ -295,6 +392,7 @@ async function seedImportedHistory(configPath: string, directory: string) {
 			observedAt
 		});
 		completedAnalysisRun = await seedCompletedAnalysis(proxy.env, jpStock, topix);
+		await seedWatchlistRanking(proxy.env, [jpStock, peer], topix);
 		const { batch } = new PrivateAnalysisWorkspace(proxy.env.DB, proxy.env.HISTORY);
 		const offered = await batch.enqueue({
 			market: 'JP',
@@ -634,6 +732,65 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(index.getByText('Active', { exact: true })).toBeVisible();
 		await index.getByRole('button', { name: /Remove/ }).click();
 		await expect(index).toHaveCount(0);
+	});
+
+	await test.step('prepare a scope of Japanese watchlist symbols and queue its analysis', async () => {
+		await page.goto(origin + '/market-data/watchlist');
+		await page.getByLabel('Market and provider').selectOption('jquants');
+		await page.getByRole('textbox', { name: 'Symbols', exact: true }).fill('99990, 99880, 706A0');
+		await page.getByRole('button', { name: 'Add symbols' }).click();
+		await expect(page.getByRole('status')).toHaveText('Added 3 symbols.');
+		await page.getByRole('link', { name: 'Private watchlist analysis' }).click();
+		const preparation = page.getByRole('region', { name: 'Preparation' });
+		await preparation.getByLabel('Trading date', { exact: true }).fill(lastSession);
+		await preparation.getByRole('button', { name: 'Prepare watchlist data' }).click();
+		await expect(preparation.getByRole('status')).toHaveText('Preparing');
+		await page.reload();
+		for (const step of ['TOPIX', 'first symbol', 'second symbol', 'third symbol']) {
+			await test.step('Advance ' + step, async () => {
+				await preparation.getByRole('button', { name: 'Advance preparation' }).click();
+			});
+		}
+		await expect(preparation.getByRole('status')).toHaveText('Ready');
+		const excluded = preparation.getByRole('row', { name: /706A0/ });
+		await expect(excluded).toContainText('Confirmed history');
+		await preparation.getByRole('button', { name: 'Queue analysis' }).click();
+		const run = new URL(page.url()).searchParams.get('run');
+		expect(run).toMatch(/^[a-f0-9]{64}$/);
+		const mismatched = new URL(page.url());
+		mismatched.searchParams.set('run', completedAnalysisRun);
+		expect((await page.request.get(mismatched.toString())).status()).toBe(404);
+		await expect(page.getByRole('region', { name: 'Analysis run' }).getByRole('status')).toHaveText(
+			'Queued'
+		);
+		await page.goto(origin + '/market-data/watchlist/analysis');
+		await expect(preparation.getByRole('status')).toHaveText('Ready');
+		await expect(page.getByLabel('Local worker command')).toHaveValue(
+			'pnpm analysis:private --run ' + run
+		);
+	});
+
+	await test.step('filter a stale private watchlist publication without renumbering ranks', async () => {
+		const ranking = page.getByRole('region', { name: 'Published watchlist ranking' });
+		await expect(ranking.getByText('Stale', { exact: true })).toBeVisible();
+		await expect(ranking.getByText('TOPIX', { exact: true })).toBeVisible();
+		await expect(ranking.getByRole('row', { name: /99990/ })).toBeVisible();
+		await ranking.getByLabel('Direction').selectOption('bear');
+		await ranking.getByRole('button', { name: 'Apply filter' }).click();
+		await expect(ranking.getByRole('row', { name: /99990/ })).toHaveCount(0);
+		const bearish = ranking.getByRole('row', { name: /99880/ });
+		await expect(bearish.getByRole('cell', { name: '2', exact: true })).toBeVisible();
+		await expect(bearish).toContainText('Bearish');
+		const date = ranking.getByLabel('Ranking trading date');
+		await date.fill(lastSession);
+		await ranking.getByRole('button', { name: 'Apply filter' }).click();
+		await expect(
+			ranking.getByText('No watchlist ranking was published for ' + lastSession + '.')
+		).toBeVisible();
+		await expect(page.getByRole('region', { name: 'Analysis run' })).toBeVisible();
+		await date.fill(firstSession);
+		await ranking.getByRole('button', { name: 'Apply filter' }).click();
+		await expect(bearish.getByRole('cell', { name: '2', exact: true })).toBeVisible();
 	});
 
 	await test.step('find a symbol from a completed Japan scan and open its chart', async () => {

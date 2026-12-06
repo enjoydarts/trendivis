@@ -37,6 +37,7 @@ before(async () => {
 	bucket = await runtime.getR2Bucket('HISTORY');
 	await applyMigration(db, '002_analysis_batch.sql');
 	await applyMigration(db, '020_analysis_source.sql');
+	await applyMigration(db, '021_analysis_scope.sql');
 	store = new AnalysisBatchStore(db, bucket, {
 		now: () => now,
 		leaseMs: 100,
@@ -389,6 +390,68 @@ test('fixture and private runs isolate identities, leases, staged snapshots, pub
 	assert.equal(await scoped.getCompletedAttempt(next.runKey, nextLease.leaseToken), null);
 });
 
+test('private watchlist runs cannot cross default run state, publications, or staleness', async () => {
+	const source = { source: 'private', now: () => now, leaseMs: 100 } as const;
+	const single = new AnalysisBatchStore<Snapshot>(db, bucket, source);
+	const watchlist = new AnalysisBatchStore<Snapshot>(db, bucket, { ...source, scope: 'watchlist' });
+	assert.throws(() => new AnalysisBatchStore(db, bucket, { scope: 'watchlist' }), /scope/i);
+	const manifest = input('2026-12-12', 'a');
+	const singleRun = await single.enqueue(manifest);
+	const watchlistRun = await watchlist.enqueue(manifest);
+	assert.notEqual(watchlistRun.runKey, singleRun.runKey);
+	assert.equal((await watchlist.enqueue(manifest)).runKey, watchlistRun.runKey);
+	assert.equal(await watchlist.getRun(singleRun.runKey), null);
+	assert.equal(await single.getRun(watchlistRun.runKey), null);
+	assert.deepEqual(
+		(await watchlist.listRuns('JP')).map(({ runKey }) => runKey),
+		[watchlistRun.runKey]
+	);
+	assert.equal(await single.claim(watchlistRun.runKey), null);
+	const lease = await watchlist.claim(watchlistRun.runKey);
+	assert.ok(lease);
+	assert.equal(await single.getActiveLease(watchlistRun.runKey, lease.leaseToken), null);
+	assert.equal(await single.heartbeat(watchlistRun.runKey, lease.leaseToken), null);
+	assert.equal(await single.fail(watchlistRun.runKey, lease.leaseToken, 'out of scope'), null);
+	assert.equal(await single.finish(watchlistRun.runKey, lease.leaseToken, snapshot()), null);
+	const completed = await watchlist.finish(
+		watchlistRun.runKey,
+		lease.leaseToken,
+		snapshot(undefined, ['0101'])
+	);
+	assert.equal(completed?.status, 'complete');
+	assert.deepEqual(
+		await watchlist.getCompletedAttempt(watchlistRun.runKey, lease.leaseToken),
+		completed
+	);
+	assert.equal(await single.getCompletedAttempt(watchlistRun.runKey, lease.leaseToken), null);
+	assert.equal(await single.getResult(watchlistRun.runKey), null);
+	assert.equal(await single.getPublished('JP', manifest.sessionDate), null);
+	assert.equal(
+		(await watchlist.getPublished('JP', manifest.sessionDate))?.run.runKey,
+		watchlistRun.runKey
+	);
+	assert.equal(
+		(
+			await bucket.list({
+				prefix: `analysis/v1/private/watchlist/staged/JP/${manifest.sessionDate}/${watchlistRun.runKey}/`
+			})
+		).objects.length,
+		1
+	);
+
+	const singleLease = await single.claim(singleRun.runKey);
+	assert.ok(singleLease);
+	await single.finish(singleRun.runKey, singleLease.leaseToken, snapshot(undefined, ['100A']));
+	const next = await watchlist.enqueue(input('2026-12-13', 'b'));
+	const nextLease = await watchlist.claim(next.runKey);
+	assert.ok(nextLease);
+	await watchlist.fail(next.runKey, nextLease.leaseToken, 'watchlist failure');
+	assert.equal(await single.retry(next.runKey), null);
+	assert.equal((await watchlist.getPublished('JP'))?.stale, true);
+	assert.equal((await single.getPublished('JP'))?.stale, false);
+	assert.equal((await single.getPublished('JP'))?.run.runKey, singleRun.runKey);
+});
+
 test('migration preserves a previous fixture pointer and enforces publication scope in D1', async () => {
 	const legacy = await runtime.getD1Database('LEGACY_DB');
 	await applyMigration(legacy, '002_analysis_batch.sql');
@@ -400,27 +463,65 @@ test('migration preserves a previous fixture pointer and enforces publication sc
 			(sequence, run_key, market, session_date, input_manifest_hash, input_cutoff_at,
 			 feature_version, strategy_version, eligible_ids_json, eligible_count, status, created_at)
 			VALUES (1, ?, 'JP', '2026-01-06', ?, '2026-01-06T00:00:00.000000Z',
+			 'features/1', 'strategies/1', '[]', 0, 'complete', '2026-01-06T00:00:00.000Z'),
+			(2, ?, 'JP', '2026-01-06', ?, '2026-01-06T00:00:00.000000Z',
 			 'features/1', 'strategies/1', '[]', 0, 'complete', '2026-01-06T00:00:00.000Z')`
 			)
-			.bind(runKey, 'a'.repeat(64)),
+			.bind(runKey, 'a'.repeat(64), '2'.repeat(64), 'b'.repeat(64)),
 		legacy.prepare("INSERT INTO analysis_publications VALUES ('JP', 1)")
 	]);
 	await applyMigration(legacy, '020_analysis_source.sql');
+	await legacy.batch([
+		legacy.prepare("UPDATE analysis_runs SET source = 'private' WHERE sequence = 2"),
+		legacy.prepare("INSERT INTO analysis_publications VALUES ('private', 'JP', 2)")
+	]);
+	await applyMigration(legacy, '021_analysis_scope.sql');
 	const scoped = new AnalysisBatchStore<Snapshot>(legacy, bucket, { source: 'private' });
 	const fixture = new AnalysisBatchStore<Snapshot>(legacy, bucket);
 	assert.equal((await fixture.getRun(runKey))?.status, 'complete');
 	assert.equal(await scoped.getRun(runKey), null);
 	assert.deepEqual(
-		(await legacy.prepare('SELECT source, market, run_sequence FROM analysis_publications').all())
-			.results,
-		[{ source: 'fixture', market: 'JP', run_sequence: 1 }]
+		(
+			await legacy
+				.prepare(
+					'SELECT source, scope, market, run_sequence FROM analysis_publications ORDER BY source'
+				)
+				.all()
+		).results,
+		[
+			{ source: 'fixture', scope: 'default', market: 'JP', run_sequence: 1 },
+			{ source: 'private', scope: 'default', market: 'JP', run_sequence: 2 }
+		]
 	);
 	await assert.rejects(
-		legacy.prepare("INSERT INTO analysis_publications VALUES ('private', 'JP', 1)").run(),
+		legacy
+			.prepare("INSERT INTO analysis_publications VALUES ('private', 'watchlist', 'JP', 2)")
+			.run(),
 		/foreign key/i
 	);
 	await assert.rejects(
-		legacy.prepare("INSERT INTO analysis_publications VALUES ('fixture', 'US', 1)").run(),
+		legacy
+			.prepare(
+				`UPDATE analysis_publications SET run_sequence = 2
+				WHERE source = 'fixture' AND scope = 'default' AND market = 'JP'`
+			)
+			.run(),
 		/foreign key/i
+	);
+	await assert.rejects(
+		legacy
+			.prepare("INSERT INTO analysis_publications VALUES ('private', 'default', 'US', 1)")
+			.run(),
+		/foreign key/i
+	);
+	await assert.rejects(
+		legacy
+			.prepare("INSERT INTO analysis_publications VALUES ('fixture', 'default', 'US', 1)")
+			.run(),
+		/foreign key/i
+	);
+	await assert.rejects(
+		legacy.prepare("UPDATE analysis_runs SET scope = 'watchlist' WHERE sequence = 1").run(),
+		/check constraint/i
 	);
 });

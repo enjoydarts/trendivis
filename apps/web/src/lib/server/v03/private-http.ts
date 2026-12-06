@@ -4,6 +4,7 @@ import type { PasskeySession } from '../passkeys.ts';
 import type { AnalysisBucket } from './artifacts.ts';
 import { PrivateAnalysisInputError } from './private-input.ts';
 import { PrivateAnalysisWorkspace } from './private-workspace.ts';
+import { WatchlistAnalysisWorkspace } from './watchlist-workspace.ts';
 import { AnalysisRequestError, dateField, readBody, textField } from './workspace.ts';
 
 const maximumFinishSize = 12_000_000;
@@ -17,7 +18,7 @@ type PrivateAnalysisEvent = Pick<RequestEvent, 'request' | 'params' | 'url'> & {
 	platform?: { env: { DB?: D1Database; HISTORY?: AnalysisBucket } };
 };
 
-function workspace({ platform }: PrivateAnalysisEvent) {
+function bindings({ platform }: PrivateAnalysisEvent) {
 	const env = platform?.env;
 	if (!env?.DB || !env.HISTORY) {
 		throw new AnalysisRequestError(
@@ -26,7 +27,20 @@ function workspace({ platform }: PrivateAnalysisEvent) {
 			'Analysis storage is unavailable'
 		);
 	}
-	return new PrivateAnalysisWorkspace(env.DB, env.HISTORY);
+	return { db: env.DB, bucket: env.HISTORY };
+}
+
+function workspace(event: PrivateAnalysisEvent) {
+	const { db, bucket } = bindings(event);
+	return new PrivateAnalysisWorkspace(db, bucket);
+}
+
+async function workspaceForWorker(event: PrivateAnalysisEvent, runKey: string) {
+	const { db, bucket } = bindings(event);
+	const watchlist = new WatchlistAnalysisWorkspace(db, bucket);
+	return (await watchlist.batch.getRun(runKey))
+		? watchlist
+		: new PrivateAnalysisWorkspace(db, bucket);
 }
 
 async function respond(run: () => Promise<Response>) {
@@ -121,11 +135,11 @@ export function privateAnalysisWorker(event: PrivateAnalysisEvent) {
 		}
 		const runKey = runKeyOf(event.params.run);
 		const { action } = event.params;
-		const service = workspace(event);
 		const body = await readBody(event.request, action === 'finish' ? maximumFinishSize : undefined);
 		if (action === 'claim') {
 			if (Object.keys(body).length > 0)
 				return apiError(400, 'invalid_request', 'Expected an empty JSON object');
+			const service = await workspaceForWorker(event, runKey);
 			const lease = await service.batch.claim(runKey);
 			return lease
 				? json(lease)
@@ -133,6 +147,7 @@ export function privateAnalysisWorker(event: PrivateAnalysisEvent) {
 		}
 		const { leaseToken } = body;
 		if (typeof leaseToken !== 'string' || !leaseToken || leaseToken.length > 128) invalidLease();
+		const service = await workspaceForWorker(event, runKey);
 		switch (action) {
 			case 'input':
 				return json(await service.inputForLease(runKey, leaseToken));

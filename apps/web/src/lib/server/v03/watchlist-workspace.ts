@@ -1,0 +1,172 @@
+import type { Instrument } from '@trendivis/contracts';
+import { V03_ANALYSIS_CONFIG } from '@trendivis/core';
+import { ANALYSIS_PREFIX, readArtifact, writeArtifact, type AnalysisBucket } from './artifacts.ts';
+import { AnalysisBatchStore, type AnalysisRun } from './batch.ts';
+import { OFFLINE_FEATURE_VERSION } from './fixture.ts';
+import {
+	finishPrivateAnalysis,
+	privateWorkerInput,
+	type PrivateComputedAnalysis,
+	type PrivateWorkerInput
+} from './private-workspace.ts';
+import {
+	PrivateWatchlistPreparationStore,
+	type PreparedWatchlist
+} from './watchlist-preparation.ts';
+import { AnalysisRequestError } from './workspace.ts';
+
+const manifestScope = 'private/watchlist/raw';
+
+export interface WatchlistAnalysisPublication extends PrivateComputedAnalysis {
+	instruments: Instrument[];
+	benchmark: Instrument;
+	requestedInstrumentIds: string[];
+	exclusions: PreparedWatchlist['exclusions'];
+}
+
+interface WatchlistManifest extends PrivateWorkerInput {
+	version: 1;
+	instruments: Instrument[];
+	benchmark: Instrument;
+	requestedInstrumentIds: string[];
+	exclusions: PreparedWatchlist['exclusions'];
+}
+
+function manifestFrom(prepared: PreparedWatchlist): WatchlistManifest {
+	const { stocks, benchmark, session, instrumentIds, exclusions } = prepared;
+	if (!stocks.length) {
+		throw new AnalysisRequestError(
+			409,
+			'watchlist_no_eligible_inputs',
+			'No watchlist stocks have confirmed history for this date'
+		);
+	}
+	const { calendar, benchmark_bars } = benchmark.input;
+	const instruments = stocks.map(({ instrument }) => instrument);
+	const series = stocks.flatMap(({ wire }) => wire.instruments);
+	const resolvedIds = [
+		...instruments.map(({ id }) => id),
+		...exclusions.map(({ instrumentId }) => instrumentId)
+	].sort();
+	const observedAt = Math.max(
+		Date.parse(benchmark.input.as_of),
+		...stocks.map(({ asOf }) => Date.parse(asOf))
+	);
+	if (
+		!benchmark_bars ||
+		benchmark_bars.length !== calendar.length ||
+		calendar.at(-1)?.date !== session ||
+		observedAt > Date.parse(prepared.asOf) ||
+		JSON.stringify(resolvedIds) !== JSON.stringify(instrumentIds) ||
+		series.length !== instruments.length ||
+		series.some(({ id }, index) => id !== instruments[index].id) ||
+		stocks.some(
+			(stock) =>
+				stock.session !== session ||
+				JSON.stringify(stock.wire.calendar) !== JSON.stringify(calendar)
+		)
+	) {
+		throw new Error('Watchlist inputs do not share a confirmed session calendar and cutoff');
+	}
+	const asOf = new Date(observedAt).toISOString();
+	return {
+		version: 1,
+		market: 'JP',
+		session,
+		asOf,
+		wire: { as_of: asOf, calendar, instruments: series, benchmark_bars },
+		instruments,
+		benchmark: benchmark.instrument,
+		requestedInstrumentIds: instrumentIds,
+		exclusions
+	};
+}
+
+export class WatchlistAnalysisWorkspace {
+	readonly batch: AnalysisBatchStore<WatchlistAnalysisPublication>;
+	readonly preparation: PrivateWatchlistPreparationStore;
+	private readonly bucket: AnalysisBucket;
+
+	constructor(db: D1Database, bucket: AnalysisBucket) {
+		this.bucket = bucket;
+		this.batch = new AnalysisBatchStore(db, bucket, {
+			source: 'private',
+			scope: 'watchlist',
+			leaseMs: 120_000
+		});
+		this.preparation = new PrivateWatchlistPreparationStore(db, bucket);
+	}
+
+	async queue(preparationId: string) {
+		const attachment = (await this.preparation.get(preparationId))?.runKey;
+		if (attachment) {
+			const run = await this.batch.getRun(attachment);
+			if (run) return run;
+			throw new Error('Attached watchlist analysis run is unavailable');
+		}
+		const prepared = await this.preparation.readPrepared(preparationId);
+		if (!prepared) {
+			throw new AnalysisRequestError(
+				409,
+				'watchlist_preparation_incomplete',
+				'Finish preparing the watchlist first'
+			);
+		}
+		const manifest = manifestFrom(prepared);
+		const artifact = await writeArtifact(this.bucket, manifestScope, manifest);
+		const run = await this.batch.enqueue({
+			market: manifest.market,
+			sessionDate: manifest.session,
+			inputManifestHash: artifact.hash,
+			inputCutoffAt: manifest.asOf,
+			manifestKey: artifact.key,
+			eligibleInstrumentIds: manifest.instruments.map(({ id }) => id),
+			featureVersion: OFFLINE_FEATURE_VERSION,
+			strategyVersion: V03_ANALYSIS_CONFIG.version
+		});
+		await this.preparation.attachRun(preparationId, run.runKey);
+		return run;
+	}
+
+	private async manifest(run: AnalysisRun): Promise<WatchlistManifest> {
+		const key = `${ANALYSIS_PREFIX}${manifestScope}/${run.inputManifestHash}.json.gz`;
+		if (run.manifestKey !== key) throw new Error('Missing private watchlist manifest');
+		const manifest = await readArtifact<WatchlistManifest>(this.bucket, key);
+		if (
+			manifest.version !== 1 ||
+			manifest.market !== run.market ||
+			manifest.session !== run.sessionDate ||
+			Date.parse(manifest.asOf) !== Date.parse(run.inputCutoffAt) ||
+			manifest.asOf !== manifest.wire.as_of ||
+			JSON.stringify(manifest.instruments.map(({ id }) => id)) !==
+				JSON.stringify(run.eligibleInstrumentIds)
+		) {
+			throw new Error('Watchlist manifest does not match its run');
+		}
+		return manifest;
+	}
+
+	inputForLease(runKey: string, leaseToken: string) {
+		return privateWorkerInput(this.batch, runKey, leaseToken, (run) => this.manifest(run));
+	}
+
+	complete(runKey: string, leaseToken: string, result: Record<string, unknown>) {
+		return finishPrivateAnalysis({
+			batch: this.batch,
+			bucket: this.bucket,
+			scope: 'watchlist',
+			runKey,
+			leaseToken,
+			result,
+			load: (run) => this.manifest(run),
+			instruments: ({ instruments }) => instruments,
+			publication: ({ instruments, benchmark, requestedInstrumentIds, exclusions }, computed) => ({
+				instruments,
+				benchmark,
+				requestedInstrumentIds,
+				exclusions,
+				...computed
+			})
+		});
+	}
+}

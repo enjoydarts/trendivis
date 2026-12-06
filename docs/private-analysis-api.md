@@ -15,6 +15,8 @@ Sign in to the installation with a passkey. Send mutations from the same origin.
 
 An input readiness error can include `preparation` with the number of required and confirmed sessions. Current private inputs use imported J-Quants stocks and ETFs in JPY. An optional benchmark must be an imported Japanese index with confirmed observations for the same sessions.
 
+The owner page at `/market-data/watchlist/analysis` prepares and queues private watchlist runs. These runs have a distinct publication history. Their run IDs work with the same worker commands below.
+
 ## Worker requests
 
 Configure `ANALYSIS_WORKER_KEY` as a distinct installation secret and send it in the request’s `Authorization: Bearer …` header. Use the installation origin and send JSON to the run’s worker endpoints. The worker key authorizes the five commands below. Owner sessions authorize the separate owner endpoints.

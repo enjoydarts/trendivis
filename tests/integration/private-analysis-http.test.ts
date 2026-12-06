@@ -82,8 +82,12 @@ test('requires a configured analysis key supplied only through the Bearer header
 
 test('keeps fixture and unrelated market routes outside the private owner scope', () => {
 	const ui = '/market-data/jquants%3A72030/analysis?session=2026-12-07';
+	const watchlist = '/market-data/watchlist/analysis?date=2026-12-07';
 	assert.equal(isPrivateAnalysisOwnerPath(new URL(ui, origin).pathname), true);
 	assert.equal(privateAnalysisPageTarget(ui), ui);
+	assert.equal(isPrivateAnalysisOwnerPath(new URL(watchlist, origin).pathname), true);
+	assert.equal(privateAnalysisPageTarget(watchlist), watchlist);
+	assert.equal(isPrivateAnalysisOwnerPath('/market-data/watchlist'), false);
 	assert.equal(isPrivateAnalysisOwnerPath('/api/v1/private-analysis/runs'), true);
 	assert.equal(isPrivateAnalysisOwnerPath('/market-data/jquants%3A72030/analysis-input'), false);
 	assert.equal(isPrivateAnalysisOwnerPath('/market-data/jquants%3A72030'), false);

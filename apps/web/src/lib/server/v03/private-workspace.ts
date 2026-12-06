@@ -1,5 +1,6 @@
 import type { Instrument } from '@trendivis/contracts';
 import { analyzeV03Market, V03_ANALYSIS_CONFIG, type V03MarketAnalysis } from '@trendivis/core';
+import type { MarketAnalysisInput } from '../market-analysis-input.ts';
 import { MarketImportStore } from '../market-import-store.ts';
 import { ANALYSIS_PREFIX, readArtifact, writeArtifact, type AnalysisBucket } from './artifacts.ts';
 import { AnalysisBatchStore, type AnalysisRun } from './batch.ts';
@@ -20,6 +21,105 @@ export interface PrivateAnalysisPublication {
 	analysis: V03MarketAnalysis;
 	historyKey: string;
 	partitions: PartitionReference[];
+}
+
+export interface PrivateWorkerInput {
+	market: 'JP';
+	session: string;
+	asOf: string;
+	wire: MarketAnalysisInput;
+}
+
+export type PrivateComputedAnalysis = Pick<
+	PrivateAnalysisPublication,
+	'analysis' | 'historyKey' | 'partitions'
+>;
+
+export async function privateWorkerInput<TResult>(
+	batch: AnalysisBatchStore<TResult>,
+	runKey: string,
+	leaseToken: string,
+	load: (run: AnalysisRun) => Promise<PrivateWorkerInput>
+) {
+	const lease = await batch.getActiveLease(runKey, leaseToken);
+	if (!lease)
+		throw new AnalysisRequestError(409, 'invalid_lease', 'Analysis lease is no longer active');
+	const manifest = await load(lease.run);
+	return { manifestHash: lease.run.inputManifestHash, input: manifest.wire };
+}
+
+export async function finishPrivateAnalysis<TManifest extends PrivateWorkerInput, TResult>({
+	batch,
+	bucket,
+	scope,
+	runKey,
+	leaseToken,
+	result,
+	load,
+	instruments,
+	publication
+}: {
+	batch: AnalysisBatchStore<TResult>;
+	bucket: AnalysisBucket;
+	scope: 'private' | 'watchlist';
+	runKey: string;
+	leaseToken: string;
+	result: Record<string, unknown>;
+	load: (run: AnalysisRun) => Promise<TManifest>;
+	instruments: (manifest: TManifest) => Instrument[];
+	publication: (manifest: TManifest, computed: PrivateComputedAnalysis) => TResult;
+}) {
+	const replay = await batch.getCompletedAttempt(runKey, leaseToken);
+	if (replay?.status === 'complete' || replay?.status === 'partial') return replay;
+	const lease = await batch.getActiveLease(runKey, leaseToken);
+	if (!lease)
+		throw new AnalysisRequestError(409, 'invalid_lease', 'Analysis lease is no longer active');
+	const { run } = lease;
+	if (result.manifestHash !== run.inputManifestHash) {
+		throw new AnalysisRequestError(
+			422,
+			'invalid_manifest',
+			'Worker result belongs to a different analysis input'
+		);
+	}
+	const manifest = await load(run);
+	const { market, session, asOf, wire } = manifest;
+	const { histories, failures } = acceptPrivateFeatures(
+		instruments(manifest),
+		wire,
+		result.snapshots,
+		result.failures
+	);
+	const partitions = await persistPartitions(bucket, run, histories, result.partitions, scope);
+	const prefix = scope === 'watchlist' ? 'private/watchlist' : 'private';
+	const featureArtifact = await writeArtifact(
+		bucket,
+		`${prefix}/features/${run.runKey}`,
+		histories
+	);
+	const analysis = analyzeV03Market({
+		market,
+		session,
+		asOf,
+		sessions: wire.calendar.map(({ date }) => date),
+		instruments: wire.instruments
+			.filter(({ id }) => Object.hasOwn(histories, id))
+			.map(({ id, bars }) => ({ instrument_id: id, bars, snapshots: histories[id] }))
+	});
+	const finished = await batch.finish(runKey, leaseToken, {
+		completedInstrumentIds: Object.keys(histories),
+		failures,
+		candidateCount: analysis.rankings.length,
+		result: publication(manifest, { analysis, historyKey: featureArtifact.key, partitions })
+	});
+	if (!finished || (finished.status !== 'complete' && finished.status !== 'partial')) {
+		throw new AnalysisRequestError(
+			409,
+			'invalid_lease',
+			'Analysis lease expired before publishing'
+		);
+	}
+	return finished;
 }
 
 export class PrivateAnalysisWorkspace {
@@ -72,69 +172,21 @@ export class PrivateAnalysisWorkspace {
 		return manifest;
 	}
 
-	async inputForLease(runKey: string, leaseToken: string) {
-		const lease = await this.batch.getActiveLease(runKey, leaseToken);
-		if (!lease)
-			throw new AnalysisRequestError(409, 'invalid_lease', 'Analysis lease is no longer active');
-		const manifest = await this.manifest(lease.run);
-		return { manifestHash: lease.run.inputManifestHash, input: manifest.wire };
+	inputForLease(runKey: string, leaseToken: string) {
+		return privateWorkerInput(this.batch, runKey, leaseToken, (run) => this.manifest(run));
 	}
 
-	async complete(runKey: string, leaseToken: string, result: Record<string, unknown>) {
-		const replay = await this.batch.getCompletedAttempt(runKey, leaseToken);
-		if (replay?.status === 'complete' || replay?.status === 'partial') return replay;
-		const lease = await this.batch.getActiveLease(runKey, leaseToken);
-		if (!lease)
-			throw new AnalysisRequestError(409, 'invalid_lease', 'Analysis lease is no longer active');
-		const { run } = lease;
-		if (result.manifestHash !== run.inputManifestHash) {
-			throw new AnalysisRequestError(
-				422,
-				'invalid_manifest',
-				'Worker result belongs to a different analysis input'
-			);
-		}
-		const { instrument, benchmark, market, session, asOf, wire } = await this.manifest(run);
-		const { histories, failures } = acceptPrivateFeatures(
-			instrument,
-			wire,
-			result.snapshots,
-			result.failures
-		);
-		const partitions = await persistPartitions(
-			this.bucket,
-			run,
-			histories,
-			result.partitions,
-			'private'
-		);
-		const featureArtifact = await writeArtifact(
-			this.bucket,
-			`private/features/${run.runKey}`,
-			histories
-		);
-		const analysis = analyzeV03Market({
-			market,
-			session,
-			asOf,
-			sessions: wire.calendar.map(({ date }) => date),
-			instruments: wire.instruments
-				.filter(({ id }) => Object.hasOwn(histories, id))
-				.map(({ id, bars }) => ({ instrument_id: id, bars, snapshots: histories[id] }))
+	complete(runKey: string, leaseToken: string, result: Record<string, unknown>) {
+		return finishPrivateAnalysis({
+			batch: this.batch,
+			bucket: this.bucket,
+			scope: 'private',
+			runKey,
+			leaseToken,
+			result,
+			load: (run) => this.manifest(run),
+			instruments: ({ instrument }) => [instrument],
+			publication: ({ instrument, benchmark }, computed) => ({ instrument, benchmark, ...computed })
 		});
-		const finished = await this.batch.finish(runKey, leaseToken, {
-			completedInstrumentIds: Object.keys(histories),
-			failures,
-			candidateCount: analysis.rankings.length,
-			result: { instrument, benchmark, analysis, historyKey: featureArtifact.key, partitions }
-		});
-		if (!finished || (finished.status !== 'complete' && finished.status !== 'partial')) {
-			throw new AnalysisRequestError(
-				409,
-				'invalid_lease',
-				'Analysis lease expired before publishing'
-			);
-		}
-		return finished;
 	}
 }

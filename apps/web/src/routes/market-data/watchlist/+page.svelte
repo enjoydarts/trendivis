@@ -2,6 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { messages, number } from '$lib/ui';
 	import { marketDataMessages, providerNames } from '../messages';
+	import { watchlistAnalysisMessages } from './analysis/messages';
 	import type { PageProps } from './$types';
 
 	const copy = {
@@ -104,7 +105,12 @@
 		<h1>{t.title}</h1>
 		<p>{t.description}</p>
 	</div>
-	<a class="button" href={resolve('/market-data')}>{market.title}</a>
+	<div class="watchlist-links">
+		<a class="button" href={resolve('/market-data/watchlist/analysis')}>
+			{watchlistAnalysisMessages[data.locale].title}
+		</a>
+		<a class="button" href={resolve('/market-data')}>{market.title}</a>
+	</div>
 </div>
 
 {#if form?.error}
@@ -227,6 +233,11 @@
 </section>
 
 <style>
+	.watchlist-links {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
 	.scan-history {
 		margin-block-start: 16px;
 	}

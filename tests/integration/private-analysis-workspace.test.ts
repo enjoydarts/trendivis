@@ -92,7 +92,8 @@ before(async () => {
 		'016_market_jquants_pages.sql',
 		'018_market_jquants_symbol_index.sql',
 		'019_market_combined_history.sql',
-		'020_analysis_source.sql'
+		'020_analysis_source.sql',
+		'021_analysis_scope.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${filename}`, import.meta.url), 'utf8');
 		await db.batch(

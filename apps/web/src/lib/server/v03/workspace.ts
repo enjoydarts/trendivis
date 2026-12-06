@@ -306,58 +306,70 @@ export function acceptFeatures(
 }
 
 export function acceptPrivateFeatures(
-	instrument: Instrument,
+	instruments: readonly Instrument[],
 	wire: MarketAnalysisInput,
 	value: unknown,
 	failures: unknown
 ): { histories: FeatureHistory; failures: Record<string, string> } {
 	const submitted = record(value);
 	const reported = record(failures ?? {});
-	const id = instrument.id;
-	if ([...Object.keys(submitted), ...Object.keys(reported)].some((key) => key !== id)) {
+	const byId = new Map(instruments.map((instrument) => [instrument.id, instrument]));
+	if ([...Object.keys(submitted), ...Object.keys(reported)].some((key) => !byId.has(key))) {
 		throw new AnalysisRequestError(
 			422,
 			'unexpected_instrument',
 			'Worker returned an unexpected instrument'
 		);
 	}
-	if (!Object.hasOwn(submitted, id) && reported[id] === 'feature_input_invalid') {
-		return { histories: {}, failures: { [id]: 'feature_input_invalid' } };
-	}
-	const rows: unknown = submitted[id];
-	const bars = wire.instruments[0]?.bars;
+	const histories: FeatureHistory = {};
+	const rejected: Record<string, string> = {};
 	const sessions = new Set(wire.calendar.map(({ date }) => date));
-	if (Object.hasOwn(reported, id) || !bars || !Array.isArray(rows) || rows.length !== bars.length) {
-		throw new AnalysisRequestError(
-			422,
-			'invalid_features',
-			'Worker returned incomplete private features'
-		);
-	}
-	let expectedAt = 0;
-	for (const [index, bar] of bars.entries()) {
-		const row: unknown = rows[index];
-		const session = wire.calendar[index];
-		const comparison = wire.benchmark_bars?.[index];
-		expectedAt = Math.max(
-			expectedAt,
-			Date.parse(session.closes_at),
-			Date.parse(bar.available_at),
-			comparison ? Date.parse(comparison.available_at) : 0
-		);
+	const series = new Map(wire.instruments.map(({ id, bars }) => [id, bars]));
+	for (const [id, instrument] of byId) {
+		if (!Object.hasOwn(submitted, id) && reported[id] === 'feature_input_invalid') {
+			rejected[id] = 'feature_input_invalid';
+			continue;
+		}
+		const rows: unknown = submitted[id];
+		const bars = series.get(id);
 		if (
-			!isSnapshot(row, instrument, wire.as_of, sessions, bar.adjustment_policy) ||
-			row.session !== bar.session ||
-			Date.parse(row.available_at) !== expectedAt
+			Object.hasOwn(reported, id) ||
+			!bars ||
+			!Array.isArray(rows) ||
+			rows.length !== bars.length
 		) {
 			throw new AnalysisRequestError(
 				422,
 				'invalid_features',
-				'Features do not match the stored analysis input'
+				'Worker returned incomplete private features'
 			);
 		}
+		let expectedAt = 0;
+		for (const [index, bar] of bars.entries()) {
+			const row: unknown = rows[index];
+			const session = wire.calendar[index];
+			const comparison = wire.benchmark_bars?.[index];
+			expectedAt = Math.max(
+				expectedAt,
+				Date.parse(session.closes_at),
+				Date.parse(bar.available_at),
+				comparison ? Date.parse(comparison.available_at) : 0
+			);
+			if (
+				!isSnapshot(row, instrument, wire.as_of, sessions, bar.adjustment_policy) ||
+				row.session !== bar.session ||
+				Date.parse(row.available_at) !== expectedAt
+			) {
+				throw new AnalysisRequestError(
+					422,
+					'invalid_features',
+					'Features do not match the stored analysis input'
+				);
+			}
+		}
+		histories[id] = rows;
 	}
-	return { histories: { [id]: rows }, failures: {} };
+	return { histories, failures: rejected };
 }
 
 export async function persistPartitions(
@@ -365,7 +377,7 @@ export async function persistPartitions(
 	run: AnalysisRun,
 	histories: FeatureHistory,
 	parts: unknown,
-	source: 'fixture' | 'private' = 'fixture'
+	source: 'fixture' | 'private' | 'watchlist' = 'fixture'
 ): Promise<PartitionReference[]> {
 	const expected = new Map<string, number>();
 	for (const snapshots of Object.values(histories)) {
@@ -382,6 +394,7 @@ export async function persistPartitions(
 		);
 	}
 	const references: PartitionReference[] = [];
+	const directory = { fixture: '', private: 'private/', watchlist: 'private/watchlist/' }[source];
 	for (const raw of parts) {
 		const part = record(raw);
 		const month = textField(part.month, 'partition month', 7);
@@ -407,8 +420,7 @@ export async function persistPartitions(
 			throw new AnalysisRequestError(422, 'invalid_parquet', 'Invalid Parquet header');
 		}
 		const hash = await sha256(bytes);
-		const prefix = source === 'private' ? `${ANALYSIS_PREFIX}private/` : ANALYSIS_PREFIX;
-		const key = `${prefix}normalized/${run.market}/${month.replace('-', '/')}/${hash}.parquet`;
+		const key = `${ANALYSIS_PREFIX}${directory}normalized/${run.market}/${month.replace('-', '/')}/${hash}.parquet`;
 		await bucket.put(key, bytes, {
 			onlyIf: { etagDoesNotMatch: '*' },
 			httpMetadata: { contentType: 'application/vnd.apache.parquet' },

@@ -57,6 +57,8 @@ Manual imports run when the owner submits the form. The separate scheduled Worke
 
 For a Japanese stock or ETF with enough confirmed history, the symbol detail can also queue a private run. A trusted local analysis process computes the result with the offline Python engine. See the [runner setup](workers/analysis/README.md#run-private-analysis-on-saved-japanese-prices) and [private analysis API](docs/private-analysis-api.md).
 
+Open the private analysis from **Market data → Watchlist** to rank up to five enabled Japanese symbols against TOPIX. Preparation fixes the symbols, trading date, and data cutoff. The completed run stores the ranking and its coverage, including the symbols excluded for missing or unverified data.
+
 ## Self-hosting and contributions
 
 See the [self-hosting guide](docs/self-hosting.md), [contribution guide](CONTRIBUTING.md), and [security policy](SECURITY.md).

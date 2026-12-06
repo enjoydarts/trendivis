@@ -48,6 +48,7 @@ export function isPrivateAnalysisOwnerPath(pathname: string) {
 }
 
 function isPrivateAnalysisPagePath(pathname: string) {
+	if (pathname === '/market-data/watchlist/analysis') return true;
 	const match = privateAnalysisPageRoute.exec(pathname);
 	if (!match) return false;
 	try {

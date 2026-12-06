@@ -2,6 +2,7 @@ import type { Market } from '@trendivis/contracts';
 
 export type AnalysisRunStatus = 'queued' | 'active' | 'complete' | 'partial' | 'failed';
 export type AnalysisSource = 'fixture' | 'private';
+export type AnalysisScope = 'default' | 'watchlist';
 
 export interface AnalysisBatchInput {
 	market: Market;
@@ -63,6 +64,7 @@ export interface AnalysisPublished<TResult> {
 
 interface BatchOptions {
 	source?: AnalysisSource;
+	scope?: AnalysisScope;
 	now?: () => number;
 	leaseMs?: number;
 	maxAttempts?: number;
@@ -181,6 +183,7 @@ export class AnalysisBatchStore<TResult> {
 	private readonly db: D1Database;
 	private readonly bucket: AnalysisSnapshotBucket;
 	private readonly source: AnalysisSource;
+	private readonly scope: AnalysisScope;
 	private readonly now: () => number;
 	private readonly leaseMs: number;
 	private readonly maxAttempts: number;
@@ -191,6 +194,7 @@ export class AnalysisBatchStore<TResult> {
 		this.db = db;
 		this.bucket = bucket;
 		this.source = options.source ?? 'fixture';
+		this.scope = options.scope ?? 'default';
 		this.now = options.now ?? Date.now;
 		this.leaseMs = options.leaseMs ?? 5 * 60_000;
 		this.maxAttempts = options.maxAttempts ?? 3;
@@ -199,6 +203,9 @@ export class AnalysisBatchStore<TResult> {
 		if (this.source !== 'fixture' && this.source !== 'private') {
 			throw new Error('Invalid batch source');
 		}
+		if (this.scope !== 'default' && (this.scope !== 'watchlist' || this.source !== 'private')) {
+			throw new Error('Invalid batch scope');
+		}
 		if (![this.leaseMs, this.maxAttempts, this.retryBaseMs].every(positiveInteger)) {
 			throw new Error('Invalid batch lease or retry settings');
 		}
@@ -206,8 +213,8 @@ export class AnalysisBatchStore<TResult> {
 
 	private async findRun(runKey: string): Promise<RunRow | null> {
 		return this.db
-			.prepare('SELECT * FROM analysis_runs WHERE run_key = ? AND source = ?')
-			.bind(runKey, this.source)
+			.prepare('SELECT * FROM analysis_runs WHERE run_key = ? AND source = ? AND scope = ?')
+			.bind(runKey, this.source, this.scope)
 			.first();
 	}
 
@@ -234,24 +241,27 @@ export class AnalysisBatchStore<TResult> {
 		if (eligibleIds.some((id, index) => !id.trim() || id === eligibleIds[index - 1])) {
 			throw new Error('Invalid batch ranking scope: empty or duplicate instrument ID');
 		}
-		const scope = JSON.stringify(eligibleIds);
+		const eligibleIdsJson = JSON.stringify(eligibleIds);
 		const identity = [market, sessionDate, inputManifestHash, featureVersion, strategyVersion];
+		const namespace =
+			this.scope === 'watchlist' ? 'analysis-private-watchlist-v1' : 'analysis-private-v1';
 		const runKey = await digest(
-			encode(this.source === 'fixture' ? identity : ['analysis-private-v1', ...identity])
+			encode(this.source === 'fixture' ? identity : [namespace, ...identity])
 		);
 		const createdAt = isoAt(this.now());
 		const cutoff = normalizeCutoff(input.inputCutoffAt ?? createdAt);
 		await this.db
 			.prepare(
 				`INSERT INTO analysis_runs
-					(run_key, source, market, session_date, input_manifest_hash, manifest_key, input_cutoff_at,
+					(run_key, source, scope, market, session_date, input_manifest_hash, manifest_key, input_cutoff_at,
 					 feature_version, strategy_version, eligible_ids_json, eligible_count, status, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
 				ON CONFLICT (run_key) DO NOTHING`
 			)
 			.bind(
 				runKey,
 				this.source,
+				this.scope,
 				market,
 				sessionDate,
 				inputManifestHash,
@@ -259,7 +269,7 @@ export class AnalysisBatchStore<TResult> {
 				cutoff,
 				featureVersion,
 				strategyVersion,
-				scope,
+				eligibleIdsJson,
 				eligibleIds.length,
 				createdAt
 			)
@@ -267,7 +277,7 @@ export class AnalysisBatchStore<TResult> {
 		const run = await this.findRun(runKey);
 		if (!run) throw new Error('Enqueued batch run is missing');
 		if (
-			run.eligible_ids_json !== scope ||
+			run.eligible_ids_json !== eligibleIdsJson ||
 			run.manifest_key !== manifestKey ||
 			(input.inputCutoffAt !== undefined && run.input_cutoff_at !== cutoff)
 		) {
@@ -285,10 +295,10 @@ export class AnalysisBatchStore<TResult> {
 		if (!positiveInteger(limit) || limit > 100) throw new Error('Invalid batch run limit');
 		const { results } = await this.db
 			.prepare(
-				`SELECT * FROM analysis_runs WHERE source = ?1 AND (?2 IS NULL OR market = ?2)
-				ORDER BY sequence DESC LIMIT ?3`
+				`SELECT * FROM analysis_runs WHERE source = ?1 AND scope = ?2 AND (?3 IS NULL OR market = ?3)
+				ORDER BY sequence DESC LIMIT ?4`
 			)
-			.bind(this.source, market ?? null, limit)
+			.bind(this.source, this.scope, market ?? null, limit)
 			.all<RunRow>();
 		return results.map(toRun);
 	}
@@ -305,9 +315,9 @@ export class AnalysisBatchStore<TResult> {
 					lease_token = NULL, lease_expires_at = NULL, failed_count = eligible_count,
 					error = 'Analysis lease expired on the final attempt'
 				WHERE run_key = ?2 AND status = 'active' AND lease_expires_at <= ?1 AND attempts >= ?3
-					AND source = ?4`
+					AND source = ?4 AND scope = ?5`
 				)
-				.bind(at, runKey, this.maxAttempts, this.source),
+				.bind(at, runKey, this.maxAttempts, this.source, this.scope),
 			this.db
 				.prepare(
 					`UPDATE analysis_runs SET status = 'active', lease_token = ?1, lease_expires_at = ?2,
@@ -315,12 +325,12 @@ export class AnalysisBatchStore<TResult> {
 					retry_after_at = NULL, completion_token = NULL, finished_at = NULL, error = NULL,
 					completed_count = 0, failed_count = 0, candidate_count = 0, failures_json = '{}',
 					snapshot_key = NULL, snapshot_sha256 = NULL
-				WHERE run_key = ?4 AND attempts < ?5 AND source = ?6 AND
+				WHERE run_key = ?4 AND attempts < ?5 AND source = ?6 AND scope = ?7 AND
 					((status = 'queued' AND (retry_after_at IS NULL OR retry_after_at <= ?3)) OR
 					 (status = 'active' AND lease_expires_at <= ?3))
 				RETURNING *`
 				)
-				.bind(leaseToken, leaseExpiresAt, at, runKey, this.maxAttempts, this.source)
+				.bind(leaseToken, leaseExpiresAt, at, runKey, this.maxAttempts, this.source, this.scope)
 		]);
 		const row = claim.results[0];
 		return row ? { run: toRun(row), leaseToken, leaseExpiresAt } : null;
@@ -332,10 +342,10 @@ export class AnalysisBatchStore<TResult> {
 			.prepare(
 				`UPDATE analysis_runs SET lease_expires_at = ?1, heartbeat_at = ?2
 			WHERE run_key = ?3 AND status = 'active' AND lease_token = ?4 AND lease_expires_at > ?2
-				AND source = ?5
+				AND source = ?5 AND scope = ?6
 			RETURNING lease_expires_at`
 			)
-			.bind(isoAt(now + this.leaseMs), isoAt(now), runKey, leaseToken, this.source)
+			.bind(isoAt(now + this.leaseMs), isoAt(now), runKey, leaseToken, this.source, this.scope)
 			.first('lease_expires_at');
 	}
 
@@ -350,10 +360,10 @@ export class AnalysisBatchStore<TResult> {
 			.prepare(
 				`UPDATE analysis_runs SET status = 'queued', completion_token = NULL
 			WHERE run_key = ? AND status IN ('partial', 'failed') AND retry_after_at IS NOT NULL
-				AND attempts < ? AND source = ?
+				AND attempts < ? AND source = ? AND scope = ?
 			RETURNING *`
 			)
-			.bind(runKey, this.maxAttempts, this.source)
+			.bind(runKey, this.maxAttempts, this.source, this.scope)
 			.first<RunRow>();
 		return row && toRun(row);
 	}
@@ -376,9 +386,9 @@ export class AnalysisBatchStore<TResult> {
 	private completedAttempt(runKey: string, leaseToken: string): D1PreparedStatement {
 		return this.db
 			.prepare(
-				'SELECT * FROM analysis_runs WHERE run_key = ? AND completion_token = ? AND source = ?'
+				'SELECT * FROM analysis_runs WHERE run_key = ? AND completion_token = ? AND source = ? AND scope = ?'
 			)
-			.bind(runKey, leaseToken, this.source);
+			.bind(runKey, leaseToken, this.source, this.scope);
 	}
 
 	async getCompletedAttempt(runKey: string, leaseToken: string): Promise<AnalysisRun | null> {
@@ -403,7 +413,7 @@ export class AnalysisBatchStore<TResult> {
 				completion_token = ?1, finished_at = ?2, last_failed_at = ?2, failed_count = eligible_count,
 				error = ?3, retry_after_at = ?4
 			WHERE run_key = ?5 AND status = 'active' AND lease_token = ?1 AND lease_expires_at > ?2
-				AND source = ?6`
+				AND source = ?6 AND scope = ?7`
 			)
 			.bind(
 				leaseToken,
@@ -411,7 +421,8 @@ export class AnalysisBatchStore<TResult> {
 				error,
 				retryable ? this.retryAfter(now, before.attempts) : null,
 				runKey,
-				this.source
+				this.source,
+				this.scope
 			);
 		return this.finishAttempt([update], runKey, leaseToken);
 	}
@@ -475,7 +486,7 @@ export class AnalysisBatchStore<TResult> {
 					published_at = CASE WHEN ?1 = 'complete' THEN ?3 ELSE NULL END,
 					retry_after_at = ?10
 				WHERE run_key = ?11 AND status = 'active' AND lease_token = ?2 AND lease_expires_at > ?3
-					AND source = ?12`
+					AND source = ?12 AND scope = ?13`
 				)
 				.bind(
 					status,
@@ -489,7 +500,8 @@ export class AnalysisBatchStore<TResult> {
 					sha256,
 					status === 'partial' ? this.retryAfter(now, before.attempts) : null,
 					runKey,
-					this.source
+					this.source,
+					this.scope
 				)
 		];
 		if (status === 'complete') statements.push(this.advanceMarketPublication(runKey, leaseToken));
@@ -510,21 +522,22 @@ export class AnalysisBatchStore<TResult> {
 	private advanceMarketPublication(runKey: string, leaseToken: string): D1PreparedStatement {
 		return this.db
 			.prepare(
-				`INSERT INTO analysis_publications (source, market, run_sequence)
-				SELECT source, market, sequence FROM analysis_runs
-				WHERE run_key = ?1 AND completion_token = ?2 AND status = 'complete' AND source = ?3
-				ON CONFLICT (source, market) DO UPDATE SET run_sequence = excluded.run_sequence
+				`INSERT INTO analysis_publications (source, scope, market, run_sequence)
+				SELECT source, scope, market, sequence FROM analysis_runs
+				WHERE run_key = ?1 AND completion_token = ?2 AND status = 'complete' AND source = ?3 AND scope = ?4
+				ON CONFLICT (source, scope, market) DO UPDATE SET run_sequence = excluded.run_sequence
 				WHERE (SELECT session_date, input_cutoff_at, sequence FROM analysis_runs
-						WHERE sequence = excluded.run_sequence) >
+						WHERE sequence = excluded.run_sequence AND source = ?3 AND scope = ?4) >
 					  (SELECT session_date, input_cutoff_at, sequence FROM analysis_runs
-						WHERE sequence = analysis_publications.run_sequence)`
+						WHERE sequence = analysis_publications.run_sequence AND source = ?3 AND scope = ?4)`
 			)
-			.bind(runKey, leaseToken, this.source);
+			.bind(runKey, leaseToken, this.source, this.scope);
 	}
 
 	private snapshotKey(run: RunRow, sha256: string): string {
-		const prefix = this.source === 'fixture' ? 'staged' : 'private/staged';
-		return `analysis/v${snapshotVersion}/${prefix}/${run.market}/${run.session_date}/${run.run_key}/${sha256}.json`;
+		const scope = this.scope === 'watchlist' ? 'private/watchlist/' : 'private/';
+		const prefix = this.source === 'fixture' ? '' : scope;
+		return `analysis/v${snapshotVersion}/${prefix}staged/${run.market}/${run.session_date}/${run.run_key}/${sha256}.json`;
 	}
 
 	private async readSnapshot(run: RunRow, key: string, sha256: string): Promise<TResult> {
@@ -565,19 +578,19 @@ export class AnalysisBatchStore<TResult> {
 			.prepare(
 				`SELECT run.*, EXISTS (
 				SELECT 1 FROM analysis_runs AS candidate
-				WHERE candidate.source = run.source AND candidate.market = run.market
+				WHERE candidate.source = run.source AND candidate.scope = run.scope AND candidate.market = run.market
 					AND candidate.last_failed_at IS NOT NULL
 					AND candidate.status != 'complete' AND (?2 IS NULL OR candidate.session_date = run.session_date)
 					AND (candidate.session_date, candidate.input_cutoff_at, candidate.sequence) >
 						(run.session_date, run.input_cutoff_at, run.sequence)
 			) AS stale
 			FROM analysis_runs AS run
-			WHERE run.market = ?1 AND run.source = ?3 AND ((?2 IS NULL AND run.sequence =
-					(SELECT run_sequence FROM analysis_publications WHERE market = ?1 AND source = ?3))
+			WHERE run.market = ?1 AND run.source = ?3 AND run.scope = ?4 AND ((?2 IS NULL AND run.sequence =
+					(SELECT run_sequence FROM analysis_publications WHERE market = ?1 AND source = ?3 AND scope = ?4))
 				OR (run.session_date = ?2 AND run.published_at IS NOT NULL))
 			ORDER BY run.input_cutoff_at DESC, run.sequence DESC LIMIT 1`
 			)
-			.bind(market, sessionDate ?? null, this.source)
+			.bind(market, sessionDate ?? null, this.source, this.scope)
 			.first<RunRow & { stale: number }>();
 		if (!row) return null;
 		if (!row.snapshot_key || !row.snapshot_sha256 || !row.published_at) {
