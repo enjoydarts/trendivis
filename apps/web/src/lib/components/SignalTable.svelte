@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { instrumentName } from '@trendivis/providers/names';
 	import Icon from '$lib/components/Icon.svelte';
 	import { families, messages, number, type Locale } from '$lib/ui';
 	import type { SignalRow } from '$lib/workbench';
@@ -29,7 +30,8 @@
 								<strong>{signal.instrument.symbol}</strong>
 								<span
 									>{signal.instrument.market}
-									<span class="instrument-name">· {signal.instrument.name}</span></span
+									<span class="instrument-name">· {instrumentName(signal.instrument, locale)}</span
+									></span
 								>
 							</a>
 						</td>

@@ -9,6 +9,7 @@ export interface Instrument {
 	provider: string;
 	symbol: string;
 	name: string;
+	localizedNames?: Partial<Record<'ja' | 'en', string>>;
 	market: Market;
 	mic: string;
 	currency: string;

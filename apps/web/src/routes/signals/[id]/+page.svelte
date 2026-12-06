@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
+	import { instrumentName } from '@trendivis/providers/names';
 	import Icon from '$lib/components/Icon.svelte';
 	import PriceChart from '$lib/components/PriceChart.svelte';
 	import {
@@ -46,7 +47,7 @@
 			</span>
 		</div>
 		<p>
-			{signal.instrument.name} <span aria-hidden="true">·</span>
+			{instrumentName(signal.instrument, locale)} <span aria-hidden="true">·</span>
 			{t[signal.instrument.market]} <span aria-hidden="true">·</span>
 			{signal.instrument.currency}
 		</p>
@@ -60,16 +61,16 @@
 	</div>
 </div>
 
+<PriceChart
+	daily={detail.daily}
+	weekly={detail.weekly}
+	session={signal.session}
+	currency={signal.instrument.currency}
+	{locale}
+/>
+
 <div class="data-layout">
 	<div class="panel-stack">
-		<PriceChart
-			daily={detail.daily}
-			weekly={detail.weekly}
-			session={signal.session}
-			currency={signal.instrument.currency}
-			{locale}
-		/>
-
 		<section class="panel">
 			<div class="panel-head">
 				<div>

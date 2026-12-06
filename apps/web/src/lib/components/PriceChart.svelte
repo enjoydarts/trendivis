@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { messages, number, type Locale } from '$lib/ui';
 	import type { ChartPoint } from '@trendivis/contracts';
+	import { messages, number, type Locale } from '$lib/ui';
+	import { createPriceChart, paneWeights, timeAxisHeight } from './price-chart';
 
 	let {
 		daily,
@@ -15,122 +16,59 @@
 		currency: string;
 		locale: Locale;
 	} = $props();
-	let timeframe = $state<'daily' | 'weekly'>('daily');
-	let selection = $state<number | null>(null);
-	let chartWidth = $state(0);
-	let t = $derived(messages[locale]);
-	let points = $derived((timeframe === 'daily' ? daily : weekly).slice(-60));
-	let tick = $derived(points[selection ?? points.length - 1]);
-	let selectedIndex = $derived(selection ?? points.length - 1);
 
-	let width = $derived(Math.max(275, chartWidth || 740));
-	const plotStart = 7;
-	let plotEnd = $derived(width - 64);
-	let plotWidth = $derived(plotEnd - plotStart);
-	const plotTop = 19;
-	const priceBottom = 172;
-	const volumeBottom = 223;
-	const rsiTop = 246;
-	const rsiBottom = 292;
-	const macdTop = 310;
-	const macdBottom = 362;
-	const height = 392;
-
-	const movingAverages = [
-		{ key: 'sma20', label: 'SMA 20', line: 'sma20' },
-		{ key: 'sma50', label: 'SMA 50', line: 'sma50' },
-		{ key: 'sma200', label: 'SMA 200', line: 'sma200' }
+	const labels = {
+		en: {
+			open: 'Open',
+			high: 'High',
+			low: 'Low',
+			macdSignal: 'Signal line',
+			histogram: 'MACD histogram'
+		},
+		ja: {
+			open: '始値',
+			high: '高値',
+			low: '安値',
+			macdSignal: 'シグナル線',
+			histogram: 'MACD ヒストグラム'
+		}
+	};
+	const averages = [
+		{ key: 'sma20', label: 'SMA 20', color: 'a' },
+		{ key: 'sma50', label: 'SMA 50', color: 'b' },
+		{ key: 'sma200', label: 'SMA 200', color: 'c' }
 	] as const;
-	const priceTicks = [0, 0.25, 0.5, 0.75, 1];
 
-	let spread = $derived.by(() => {
-		const values = points.flatMap((point) =>
-			[point.low, point.high, point.sma20, point.sma50, point.sma200].filter(
-				(value) => value !== null
-			)
-		);
-		if (!values.length) return { low: 0, high: 1 };
-		const minimum = Math.min(...values);
-		const maximum = Math.max(...values);
-		const padding = (maximum - minimum || Math.max(1, Math.abs(maximum) * 0.04)) * 0.07;
-		return { low: minimum - padding, high: maximum + padding };
-	});
-
-	let step = $derived(plotWidth / Math.max(1, points.length));
-	let maxVolume = $derived(Math.max(1, ...points.map((point) => point.volume ?? 0)));
-	let maxMacd = $derived(
-		Math.max(
-			0.000001,
-			...points.flatMap((point) =>
-				[point.macd, point.macdSignal, point.macdHistogram].map((value) => Math.abs(value ?? 0))
-			)
-		)
-	);
-	let marker = $derived(points.findIndex((point) => point.session === session));
-	let labels = $derived(
-		[...new Set([0, Math.floor(points.length / 2), points.length - 1])].filter(
-			(index) => index >= 0
-		)
-	);
-	let candles = $derived(
-		points.map((point, index) => ({
-			point,
-			x: x(index),
-			open: priceY(point.open),
-			close: priceY(point.close),
-			high: priceY(point.high),
-			low: priceY(point.low)
-		}))
-	);
+	let timeframe = $state<'daily' | 'weekly'>('daily');
+	let selection = $state.raw<{ points: ChartPoint[]; index: number }>();
+	let controller: ReturnType<typeof createPriceChart> | undefined;
+	let t = $derived(messages[locale]);
+	let chartLabels = $derived(labels[locale]);
+	let points = $derived(timeframe === 'daily' ? daily : weekly);
+	let selectedIndex = $derived(selection?.points === points ? selection.index : points.length - 1);
+	let bar = $derived(points[selectedIndex]);
+	let signalDate = $derived(points.find((point) => point.session === session)?.session);
 
 	function setFrame(frame: 'daily' | 'weekly') {
+		if (frame === timeframe) return;
 		timeframe = frame;
-		selection = null;
-	}
-	function x(index: number) {
-		return plotStart + (index + 0.5) * step;
-	}
-	function priceY(value: number) {
-		return (
-			priceBottom - ((value - spread.low) / (spread.high - spread.low)) * (priceBottom - plotTop)
-		);
-	}
-	function rsiY(value: number) {
-		return rsiBottom - (value / 100) * (rsiBottom - rsiTop);
-	}
-	function macdY(value: number) {
-		return (macdTop + macdBottom) / 2 - (value / maxMacd) * ((macdBottom - macdTop) / 2);
+		selection = undefined;
 	}
 
-	function line(
-		field: 'sma20' | 'sma50' | 'sma200' | 'rsi14' | 'macd' | 'macdSignal',
-		ordinate: (value: number) => number
-	) {
-		let path = '';
-		let starts = true;
-		for (const [index, point] of points.entries()) {
-			const value = point[field];
-			if (value === null) {
-				starts = true;
-				continue;
-			}
-			path += (starts ? 'M' : 'L') + x(index) + ' ' + ordinate(value) + ' ';
-			starts = false;
-		}
-		return path;
-	}
-
-	function inspect(event: PointerEvent & { currentTarget: SVGSVGElement }) {
-		if (event.pointerType === 'touch') return;
-		const rect = event.currentTarget.getBoundingClientRect();
-		const offset = ((event.clientX - rect.left) * width) / rect.width;
-		if (offset >= plotStart && offset <= plotEnd) {
-			selection = Math.min(points.length - 1, Math.floor((offset - plotStart) / step));
-		}
+	function attachChart(host: HTMLElement) {
+		const instance = createPriceChart(host, (index) => {
+			selection = { points, index };
+		});
+		controller = instance;
+		$effect(() => instance.setData(points, signalDate, locale));
+		return () => {
+			instance.destroy();
+			controller = undefined;
+		};
 	}
 </script>
 
-<section class="panel">
+<section class="panel price-chart">
 	<div class="panel-head">
 		<div>
 			<h2>{t.priceHistory}</h2>
@@ -146,294 +84,273 @@
 		</div>
 	</div>
 
-	{#if tick}
-		<div class="chart-body">
-			<div class="readout numeric" aria-hidden="true">
-				<b>{tick.session}</b>
-				<span>O <b>{number(tick.open, locale, 2)}</b></span>
-				<span>H <b>{number(tick.high, locale, 2)}</b></span>
-				<span>L <b>{number(tick.low, locale, 2)}</b></span>
-				<span>C <b>{number(tick.close, locale, 2)}</b></span>
-			</div>
-			<div class="legend small">
-				{#each movingAverages as average (average.key)}
-					<span class={average.line}
-						>{average.label} <b class="numeric">{number(tick[average.key], locale, 2)}</b></span
-					>
+	{#if bar}
+		<div class="chart-readout">
+			<time class="numeric" datetime={bar.session}>{bar.session}</time>
+			<dl class="values">
+				<div>
+					<dt>{chartLabels.open}</dt>
+					<dd>{number(bar.open, locale, 2)}</dd>
+				</div>
+				<div>
+					<dt>{chartLabels.high}</dt>
+					<dd>{number(bar.high, locale, 2)}</dd>
+				</div>
+				<div>
+					<dt>{chartLabels.low}</dt>
+					<dd>{number(bar.low, locale, 2)}</dd>
+				</div>
+				<div>
+					<dt>{t.price}</dt>
+					<dd>{number(bar.close, locale, 2)}</dd>
+				</div>
+			</dl>
+			<dl class="values moving-averages">
+				{#each averages as average (average.key)}
+					<div class={average.color}>
+						<dt class="swatch">{average.label}</dt>
+						<dd>{number(bar[average.key], locale, 2)}</dd>
+					</div>
 				{/each}
-				{#if marker >= 0}<span class="signal-legend">{t.signalMarker}</span>{/if}
+				{#if signalDate}
+					<div class="signal">
+						<dt class="dot">{t.signalMarker}</dt>
+						<dd><time class="numeric" datetime={signalDate}>{signalDate}</time></dd>
+					</div>
+				{/if}
+			</dl>
+		</div>
+
+		<div class="plots">
+			<div
+				class="chart"
+				role="img"
+				aria-label={timeframe === 'daily' ? t.dailyChart : t.weeklyChart}
+				{@attach attachChart}
+			></div>
+			<div
+				class="pane-readouts"
+				style:grid-template-rows={paneWeights.map((weight) => weight + 'fr').join(' ')}
+				style:bottom={timeAxisHeight + 'px'}
+			>
+				<dl class="values volume">
+					<div>
+						<dt>{t.volume}</dt>
+						<dd>{number(bar.volume, locale)}</dd>
+					</div>
+				</dl>
+				<dl class="values rsi">
+					<div class="b">
+						<dt class="swatch">{t.rsi}</dt>
+						<dd>{number(bar.rsi14, locale, 1)}</dd>
+					</div>
+				</dl>
+				<dl class="values macd">
+					<div class="c">
+						<dt class="swatch">{t.macd}</dt>
+						<dd>{number(bar.macd, locale, 2)}</dd>
+					</div>
+					<div class="a">
+						<dt class="swatch">{chartLabels.macdSignal}</dt>
+						<dd>{number(bar.macdSignal, locale, 2)}</dd>
+					</div>
+					<div>
+						<dt class="blocks">{chartLabels.histogram}</dt>
+						<dd>{number(bar.macdHistogram, locale, 2)}</dd>
+					</div>
+				</dl>
 			</div>
+		</div>
 
-			<div bind:clientWidth={chartWidth}>
-				<svg
-					class="chart"
-					role="img"
-					aria-label={timeframe === 'daily' ? t.dailyChart : t.weeklyChart}
-					viewBox={'0 0 ' + width + ' ' + height}
-					preserveAspectRatio="none"
-					onpointermove={inspect}
-				>
-					{#each priceTicks as rate (rate)}
-						{@const y = plotTop + rate * (priceBottom - plotTop)}
-						<path class="grid-line" d={'M' + plotStart + ' ' + y + 'H' + plotEnd} />
-						<text x={plotEnd + 9} y={y + 4} class="axis"
-							>{number(spread.high - rate * (spread.high - spread.low), locale, 2)}</text
-						>
-					{/each}
-
-					<path
-						class="grid-line"
-						d={'M' +
-							plotStart +
-							' ' +
-							volumeBottom +
-							'H' +
-							plotEnd +
-							' M' +
-							plotStart +
-							' ' +
-							macdBottom +
-							'H' +
-							plotEnd}
-					/>
-					<path
-						class="grid-line dashed"
-						d={'M' +
-							plotStart +
-							' ' +
-							rsiY(70) +
-							'H' +
-							plotEnd +
-							' M' +
-							plotStart +
-							' ' +
-							rsiY(30) +
-							'H' +
-							plotEnd +
-							' M' +
-							plotStart +
-							' ' +
-							macdY(0) +
-							'H' +
-							plotEnd}
-					/>
-					<text x={plotEnd + 9} y={volumeBottom - 20} class="axis">{t.volume}</text>
-					<text x={plotEnd + 9} y={rsiY(70) + 3} class="axis">70</text>
-					<text x={plotEnd + 9} y={rsiY(30) + 3} class="axis">30</text>
-					<text x={plotEnd + 9} y={macdY(0) + 4} class="axis">0</text>
-					<text x={plotStart + 4} y={rsiTop - 6} class="axis indicator"
-						>{t.rsi} {number(tick.rsi14, locale, 1)}</text
-					>
-					<text x={plotStart + 4} y={macdTop - 5} class="axis indicator"
-						>{t.macd} {number(tick.macd, locale, 2)}</text
-					>
-
-					{#if marker >= 0}
-						<path class="signal-line" d={'M' + x(marker) + ' ' + plotTop + 'V' + macdBottom} />
-					{/if}
-					<path class="guide-line" d={'M' + x(selectedIndex) + ' ' + plotTop + 'V' + macdBottom} />
-
-					{#each candles as candle (candle.point.session)}
-						{@const volumeHeight = ((candle.point.volume ?? 0) * 36) / maxVolume}
-						{@const histogram = candle.point.macdHistogram}
-						{@const body = Math.max(2, step * 0.57)}
-						{@const y = Math.min(candle.open, candle.close)}
-						<g class={candle.point.close >= candle.point.open ? 'gain' : 'loss'}>
-							<path class="wick" d={'M' + candle.x + ' ' + candle.high + 'V' + candle.low} />
-							<rect
-								x={candle.x - body / 2}
-								{y}
-								width={body}
-								height={Math.max(1, Math.abs(candle.open - candle.close))}
-								rx=".7"
-							/>
-							{#if volumeHeight}<rect
-									class="volume"
-									x={candle.x - body / 2}
-									y={volumeBottom - volumeHeight}
-									width={body}
-									height={volumeHeight}
-								/>{/if}
-						</g>
-						{#if histogram !== null}
-							<rect
-								class={['histogram', histogram >= 0 ? 'gain' : 'loss']}
-								x={candle.x - body / 2}
-								y={Math.min(macdY(histogram), macdY(0))}
-								width={body}
-								height={Math.abs(macdY(histogram) - macdY(0))}
-							/>
-						{/if}
-					{/each}
-
-					{#each movingAverages as average (average.key)}
-						<path class={['series', average.line]} d={line(average.key, priceY)} />
-					{/each}
-					<path class="series sma50" d={line('rsi14', rsiY)} />
-					<path class="series sma200" d={line('macd', macdY)} />
-					<path class="series sma20" d={line('macdSignal', macdY)} />
-
-					{#each labels as index (index)}
-						<text
-							x={x(index)}
-							y={height - 7}
-							text-anchor={index === 0 ? 'start' : index === points.length - 1 ? 'end' : 'middle'}
-							class="axis">{points[index]?.session}</text
-						>
-					{/each}
-				</svg>
-			</div>
+		<footer class="chart-foot">
 			<label class="chart-control">
 				<span>{t.chartSession}</span>
 				<input
 					type="range"
 					min="0"
-					max={points.length - 1}
+					max={Math.max(0, points.length - 1)}
 					value={selectedIndex}
-					aria-valuetext={tick.session +
+					aria-valuetext={bar.session +
 						', ' +
 						t.price +
 						' ' +
-						number(tick.close, locale, 2) +
+						number(bar.close, locale, 2) +
 						' ' +
 						currency}
 					oninput={(event) => {
-						selection = Number(event.currentTarget.value);
+						const index = Number(event.currentTarget.value);
+						selection = { points, index };
+						controller?.select(index);
 					}}
 				/>
 			</label>
-		</div>
+			<small class="credit">
+				<a href="https://www.tradingview.com/">TradingView Lightweight Charts™</a><span
+					>Copyright (с) 2025 TradingView, Inc.</span
+				>
+			</small>
+		</footer>
 	{:else}
 		<p class="empty">{t.chartEmpty}</p>
 	{/if}
 </section>
 
 <style>
-	.chart-body {
-		padding: 11px 13px 7px;
+	.price-chart {
+		margin-bottom: 16px;
 	}
-	.readout,
-	.legend {
+	.chart-readout {
+		display: grid;
+		gap: 8px;
+		padding: 12px 18px;
+		font-size: 13px;
+		border-bottom: 1px solid var(--border);
+	}
+	.chart-readout > time {
+		font-weight: 700;
+	}
+	.values {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 4px 12px;
-		padding: 0 5px;
+		gap: 4px 15px;
+		margin: 0;
+		font-size: 12px;
+		line-height: 1.45;
+	}
+	.values div {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 5px;
+		white-space: nowrap;
+	}
+	.values dt {
 		color: var(--muted);
 	}
-	.readout {
-		font-size: 11px;
-	}
-	.readout b {
+	.values dd {
+		margin: 0;
 		color: var(--text);
+		font-family: var(--mono);
+		font-weight: 650;
 	}
-	.legend {
-		margin-top: 7px;
-		font-size: 11px;
+	.moving-averages {
+		padding-top: 2px;
 	}
-	.legend span::before {
+	.a {
+		--swatch: var(--chart-a);
+	}
+	.b {
+		--swatch: var(--chart-b);
+	}
+	.c {
+		--swatch: var(--chart-c);
+	}
+	.swatch::before,
+	.dot::before,
+	.blocks::before {
 		content: '';
 		display: inline-block;
-		width: 10px;
-		margin-right: 4px;
-		border-top: 2px solid currentColor;
+		width: 11px;
+		height: 2px;
+		margin-inline-end: 5px;
 		vertical-align: middle;
+		background: var(--swatch);
 	}
-	.signal-legend {
-		color: var(--brand);
+	.dot::before {
+		width: 7px;
+		height: 7px;
+		border-radius: 100%;
+		background: var(--brand);
 	}
-	.signal-legend::before {
-		border-top-style: dashed !important;
+	.blocks::before {
+		height: 6px;
+		background: linear-gradient(
+			90deg,
+			var(--positive) 0 42%,
+			transparent 42% 58%,
+			var(--negative) 58%
+		);
+	}
+	.plots {
+		position: relative;
 	}
 	.chart {
-		display: block;
+		position: relative;
+		isolation: isolate;
+		height: clamp(540px, 62vh, 630px);
 		width: 100%;
-		height: 367px;
+		min-width: 0;
 		overflow: hidden;
-		margin-top: 4px;
 	}
-	.axis {
-		fill: var(--muted);
-		font: 11px var(--mono);
+	.pane-readouts {
+		position: absolute;
+		z-index: 1;
+		inset: 0 69px 30px 0;
+		display: grid;
+		pointer-events: none;
 	}
-	.indicator {
-		font: 11px var(--font);
+	.pane-readouts .values {
+		justify-self: start;
+		align-self: start;
+		margin: 5px 0 0 12px;
+		padding: 2px 6px;
+		border-radius: 4px;
+		background: var(--surface);
 	}
-	.grid-line {
-		stroke: var(--border);
-		stroke-width: 1;
-		vector-effect: non-scaling-stroke;
+	.volume {
+		grid-row: 2;
 	}
-	.dashed,
-	.signal-line {
-		stroke-dasharray: 4 4;
+	.rsi {
+		grid-row: 3;
 	}
-	.signal-line {
-		stroke: var(--brand);
-		opacity: 0.75;
-		vector-effect: non-scaling-stroke;
+	.macd {
+		grid-row: 4;
 	}
-	.guide-line {
-		stroke: var(--muted);
-		opacity: 0.48;
-		vector-effect: non-scaling-stroke;
-	}
-	.gain {
-		color: var(--positive);
-	}
-	.loss {
-		color: var(--negative);
-	}
-	.volume,
-	.histogram {
-		opacity: 0.34;
-	}
-	rect {
-		fill: currentColor;
-	}
-	.wick,
-	.series {
-		fill: none;
-		stroke: currentColor;
-		vector-effect: non-scaling-stroke;
-	}
-	.series {
-		stroke-width: 1.45;
-	}
-	.sma20 {
-		color: var(--chart-a);
-	}
-	.sma50 {
-		color: var(--chart-b);
-	}
-	.sma200 {
-		color: var(--chart-c);
+	.chart-foot {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0 20px;
+		padding: 0 18px 8px;
+		border-top: 1px solid var(--border);
 	}
 	.chart-control {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		justify-content: space-between;
-		gap: 8px;
-		padding: 0 5px;
+		gap: 0 12px;
+		color: var(--muted);
+		font-size: 12px;
+	}
+	.chart-control input {
+		inline-size: clamp(100px, 15vw, 225px);
+		min-block-size: 44px;
+		margin: 0;
+		accent-color: var(--brand);
+	}
+	.credit {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0 8px;
+		padding-block: 3px;
 		color: var(--muted);
 		font-size: 11px;
 	}
-	.chart-control input {
-		min-height: 44px;
-		width: 50%;
-		accent-color: var(--brand);
+	.credit a {
+		text-decoration: underline;
+		text-underline-offset: 2px;
 	}
 	@media (max-width: 767px) {
+		.chart-readout,
+		.chart-foot {
+			padding-inline: 12px;
+		}
 		.chart {
-			height: 282px;
+			height: 556px;
 		}
-		.axis {
-			font-size: 13px;
-		}
-		.indicator {
-			font-size: 13px;
-		}
-		.chart-body {
-			padding-inline: 8px;
+		.pane-readouts .values {
+			gap: 1px 9px;
+			margin-inline-start: 6px;
 		}
 	}
 </style>

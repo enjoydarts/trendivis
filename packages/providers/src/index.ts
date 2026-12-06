@@ -10,6 +10,7 @@ import type {
 	Session
 } from '@trendivis/contracts';
 import { FIXTURE_CUTOFF, fixtureCalendar, marketConfig } from './calendar.ts';
+import { fixtureJapaneseName } from './names.ts';
 import { type CsvMetadata, parseFixtureCsv, validateBar } from './csv.ts';
 
 export { FIXTURE_CUTOFF, FIXTURE_EVALUATION, fixtureCalendar } from './calendar.ts';
@@ -38,12 +39,15 @@ function scenario(
 	omitLatest = false
 ): Scenario {
 	const { mic, currency, timezone } = marketConfig[market];
+	const provider = market === 'US' ? 'eodhd-fixture' : 'jquants-fixture';
+	const japaneseName = fixtureJapaneseName(provider, symbol);
 	return {
 		instrument: {
 			id: `00000000-0000-4000-8000-${String(id).padStart(12, '0')}`,
-			provider: market === 'US' ? 'eodhd-fixture' : 'jquants-fixture',
+			provider,
 			symbol,
 			name,
+			localizedNames: { en: name, ja: japaneseName },
 			market,
 			mic,
 			currency,
