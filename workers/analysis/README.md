@@ -134,6 +134,8 @@ Open **Market data → Watchlist → Private watchlist analysis** and choose the
 
 When preparation completes, review the exclusions and queue the eligible symbols. Run the same `pnpm analysis:private --run <run-id>` command on the trusted machine. This computes the eligible stocks as one group and uses their comparison with the same TOPIX history for relative strength. The ranking displays candidates with available scores. A newer failed or partial calculation leaves the previous complete watchlist ranking available and marks it stale.
 
+To pick up queued watchlist work from a trusted machine without copying a run ID, use `pnpm analysis:private --next-watchlist`. Each invocation claims and processes at most one ready watchlist run. It exits successfully without starting Docker when the queue is idle.
+
 A local Docker and Miniflare probe used five synthetic stocks and TOPIX with 301 sessions and variable prices and volumes. It produced 1,505 feature snapshots and 16 monthly partitions. The completion JSON was 4.09 MB, and the largest base64 partition was 18.45 kB. The Python calculation and partition encoding took 210 ms. These measurements cover the bounded private runner on the test machine. Hosted request timing and storage costs require measurements in the deployment environment.
 
 ## Synthetic batch benchmark

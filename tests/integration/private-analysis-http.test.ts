@@ -7,14 +7,17 @@ import {
 	matchesAnalysisWorkerKey,
 	privateAnalysisPageTarget
 } from '../../apps/web/src/lib/server/auth.ts';
+import { AnalysisBatchStore, type AnalysisLease } from '../../apps/web/src/lib/server/v03/batch.ts';
 import {
 	privateAnalysisRun,
 	privateAnalysisRuns,
-	privateAnalysisWorker
+	privateAnalysisWorker,
+	privateAnalysisWorkerClaimNext
 } from '../../apps/web/src/lib/server/v03/private-http.ts';
 
 const key = 'analysis-token-is-valid-and-only-for-this-worker';
 const url = '/api/v1/private-analysis/worker/' + 'a'.repeat(64);
+const claimNext = '/api/v1/private-analysis/worker/claim-next';
 const origin = new URL('https://trendivis.example');
 
 function requestEvent(
@@ -55,6 +58,8 @@ function requestEvent(
 }
 
 test('limits machine authentication to canonical run commands sent as POST', () => {
+	assert.equal(isPrivateAnalysisWorkerRequest('POST', claimNext), true);
+	assert.equal(isPrivateAnalysisWorkerRequest('GET', claimNext), false);
 	for (const action of ['claim', 'input', 'heartbeat', 'finish', 'fail']) {
 		assert.equal(isPrivateAnalysisWorkerRequest('POST', `${url}/${action}`), true);
 	}
@@ -62,6 +67,10 @@ test('limits machine authentication to canonical run commands sent as POST', () 
 		`${url}/retry`,
 		`${url}/claim/`,
 		`${url}/claim/extra`,
+		`${claimNext}/`,
+		`${claimNext}/input`,
+		`${url}/claim-next`,
+		claimNext.replace('claim-next', 'claim%2Dnext'),
 		`${url.replace(/a{64}/, 'A'.repeat(64))}/claim`,
 		'/api/v1/private-analysis/runs',
 		'/api/v1/analysis/runs/fixture/claim'
@@ -145,4 +154,39 @@ test('handler identity fences keep an owner session and the worker identity sepa
 		})
 	);
 	assert.equal(badClaim.status, 400);
+});
+
+test('claim-next accepts an empty worker request and returns either a lease or no content', async (t) => {
+	const lease: AnalysisLease = {
+		run: { runKey: 'b'.repeat(64) } as AnalysisLease['run'],
+		leaseToken: 'example-lease',
+		leaseExpiresAt: '2026-12-07T09:00:00.000Z'
+	};
+	const replies = [lease, null];
+	const claim = t.mock.method(
+		AnalysisBatchStore.prototype,
+		'claimNext',
+		async () => replies.shift() ?? null
+	);
+	const owner = await privateAnalysisWorkerClaimNext(
+		requestEvent(claimNext, { owner: true, body: {} })
+	);
+	assert.equal(owner.status, 401);
+	const extra = await privateAnalysisWorkerClaimNext(
+		requestEvent(claimNext, { worker: true, body: { credential: key } })
+	);
+	assert.equal(extra.status, 400);
+	assert.equal((await extra.text()).includes(key), false);
+	assert.equal(claim.mock.callCount(), 0);
+	const available = await privateAnalysisWorkerClaimNext(
+		requestEvent(claimNext, { worker: true, body: {} })
+	);
+	assert.equal(available.status, 200);
+	assert.deepEqual(await available.json(), lease);
+	const empty = await privateAnalysisWorkerClaimNext(
+		requestEvent(claimNext, { worker: true, body: {} })
+	);
+	assert.equal(empty.status, 204);
+	assert.equal(await empty.text(), '');
+	assert.equal(claim.mock.callCount(), 2);
 });

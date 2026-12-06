@@ -11,10 +11,11 @@ type Snapshot = { rankings: string[] };
 const runtime = new Miniflare({
 	modules: true,
 	script: 'export default { fetch() { return new Response(null); } }',
-	d1Databases: ['DB', 'LEGACY_DB'],
+	d1Databases: ['DB', 'LEGACY_DB', 'DISCOVERY_DB'],
 	r2Buckets: ['HISTORY']
 });
 let db: Awaited<ReturnType<typeof runtime.getD1Database>>;
+let discoveryDb: Awaited<ReturnType<typeof runtime.getD1Database>>;
 let bucket: Awaited<ReturnType<typeof runtime.getR2Bucket>>;
 let store: AnalysisBatchStore<Snapshot>;
 let now = Date.parse('2026-12-01T00:00:00Z');
@@ -38,6 +39,10 @@ before(async () => {
 	await applyMigration(db, '002_analysis_batch.sql');
 	await applyMigration(db, '020_analysis_source.sql');
 	await applyMigration(db, '021_analysis_scope.sql');
+	discoveryDb = await runtime.getD1Database('DISCOVERY_DB');
+	await applyMigration(discoveryDb, '002_analysis_batch.sql');
+	await applyMigration(discoveryDb, '020_analysis_source.sql');
+	await applyMigration(discoveryDb, '021_analysis_scope.sql');
 	store = new AnalysisBatchStore(db, bucket, {
 		now: () => now,
 		leaseMs: 100,
@@ -112,6 +117,104 @@ test('the same input enqueues once and only one concurrent worker can claim it',
 	assert.deepEqual(await store.enqueue(manifest), finished);
 	assert.equal((await bucket.list({ prefix: 'analysis/v1/staged/' })).objects.length, 1);
 	assert.deepEqual((await store.getPublished('JP'))?.result, { rankings: [] });
+});
+
+test('claimNext atomically takes different queued runs in order and cannot reach another scope', async () => {
+	let clock = now;
+	const discovery = new AnalysisBatchStore<Snapshot>(discoveryDb, bucket, {
+		source: 'private',
+		scope: 'watchlist',
+		now: () => clock,
+		leaseMs: 100
+	});
+	const single = new AnalysisBatchStore<Snapshot>(discoveryDb, bucket, {
+		source: 'private',
+		now: () => clock,
+		leaseMs: 100,
+		maxAttempts: 1
+	});
+	const fixture = new AnalysisBatchStore<Snapshot>(discoveryDb, bucket, { now: () => now });
+	const singleRun = await single.enqueue(input('2026-12-10', 'a'));
+	assert.ok(await single.claim(singleRun.runKey));
+	const fixtureRun = await fixture.enqueue(input('2026-12-10', 'a'));
+	clock += 100;
+	const first = await discovery.enqueue(input('2026-12-11', 'a'));
+	const second = await discovery.enqueue(input('2026-12-10', 'a'));
+	const third = await discovery.enqueue(input('2026-12-09', 'a'));
+	const firstLease = await discovery.claimNext();
+	assert.equal(firstLease?.run.runKey, first.runKey);
+	const remaining = (
+		await Promise.all([discovery.claimNext(), discovery.claimNext(), discovery.claimNext()])
+	).filter((lease) => lease !== null);
+	assert.deepEqual(
+		remaining.map(({ run }) => run.runKey).sort(),
+		[second.runKey, third.runKey].sort()
+	);
+	assert.notEqual(remaining[0].leaseToken, remaining[1].leaseToken);
+	assert.equal(await discovery.claimNext(), null);
+	assert.equal((await single.getRun(singleRun.runKey))?.status, 'active');
+	assert.equal((await fixture.getRun(fixtureRun.runKey))?.status, 'queued');
+	assert.ok(firstLease);
+	for (const lease of [firstLease, ...remaining]) {
+		assert.equal(lease.run.attempts, 1);
+		assert.equal(
+			(await discovery.finish(lease.run.runKey, lease.leaseToken, snapshot()))?.status,
+			'complete'
+		);
+	}
+});
+
+test('claimNext respects retry backoff and reclaims expired leases without letting exhausted runs block work', async () => {
+	const discovery = new AnalysisBatchStore<Snapshot>(discoveryDb, bucket, {
+		source: 'private',
+		scope: 'watchlist',
+		now: () => now,
+		leaseMs: 100,
+		maxAttempts: 2,
+		retryBaseMs: 20,
+		random: () => 0
+	});
+	const exhausted = await discovery.enqueue(input('2026-12-12', 'a'));
+	assert.ok(await discovery.claim(exhausted.runKey));
+	now += 100;
+	const finalLease = await discovery.claim(exhausted.runKey);
+	assert.equal(finalLease?.run.attempts, 2);
+	const reclaim = await discovery.enqueue(input('2026-12-13', 'a'));
+	const originalLease = await discovery.claim(reclaim.runKey);
+	assert.ok(originalLease);
+	const retry = await discovery.enqueue(input('2026-12-14', 'a'));
+	const failedLease = await discovery.claim(retry.runKey);
+	assert.ok(failedLease);
+	await discovery.fail(retry.runKey, failedLease.leaseToken, 'retry later');
+	assert.equal(await discovery.claimNext(), null);
+	assert.equal((await discovery.retry(retry.runKey))?.status, 'queued');
+	assert.equal(await discovery.claimNext(), null);
+	now += 10;
+	const due = await discovery.claimNext();
+	assert.equal(due?.run.runKey, retry.runKey);
+	assert.ok(due);
+	assert.equal(
+		(await discovery.finish(retry.runKey, due.leaseToken, snapshot()))?.status,
+		'complete'
+	);
+
+	const waiting = await discovery.enqueue(input('2026-12-16', 'a'));
+	now += 90;
+	const fresh = await discovery.enqueue(input('2026-12-15', 'a'));
+	assert.equal((await discovery.claimNext())?.run.runKey, waiting.runKey);
+	const reclaimed = await discovery.claimNext();
+	assert.equal(reclaimed?.run.runKey, reclaim.runKey);
+	assert.equal(reclaimed?.run.attempts, 2);
+	assert.notEqual(reclaimed?.leaseToken, originalLease.leaseToken);
+	assert.equal(await discovery.finish(reclaim.runKey, originalLease.leaseToken, snapshot()), null);
+	assert.partialDeepStrictEqual(await discovery.getRun(exhausted.runKey), {
+		status: 'failed',
+		error: 'Analysis lease expired on the final attempt',
+		leaseExpiresAt: null
+	});
+	assert.equal(await discovery.retry(exhausted.runKey), null);
+	assert.equal((await discovery.claimNext())?.run.runKey, fresh.runKey);
+	assert.equal(await discovery.claimNext(), null);
 });
 
 test('a lease can heartbeat, then be recovered after expiration without allowing a stale writer', async () => {

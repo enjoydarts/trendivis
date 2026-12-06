@@ -304,33 +304,55 @@ export class AnalysisBatchStore<TResult> {
 	}
 
 	async claim(runKey: string): Promise<AnalysisLease | null> {
+		return typeof runKey === 'string' ? this.claimReady(runKey) : null;
+	}
+
+	claimNext(): Promise<AnalysisLease | null> {
+		return this.claimReady(null);
+	}
+
+	private async claimReady(runKey: string | null): Promise<AnalysisLease | null> {
 		const now = this.now();
 		const at = isoAt(now);
 		const leaseToken = crypto.randomUUID();
 		const leaseExpiresAt = isoAt(now + this.leaseMs);
+		const scope = 'source = ?1 AND scope = ?2';
+		const ready = `${scope} AND attempts < ?4 AND
+			((status = 'queued' AND (retry_after_at IS NULL OR retry_after_at <= ?3)) OR
+			 (status = 'active' AND lease_expires_at <= ?3))`;
+		// Select the oldest eligible run inside the update so concurrent pollers take different leases.
+		const claimTarget =
+			runKey === null
+				? `sequence = (
+					SELECT sequence FROM analysis_runs WHERE ${ready}
+					ORDER BY CASE status WHEN 'queued' THEN coalesce(retry_after_at, created_at)
+						ELSE lease_expires_at END, sequence LIMIT 1
+				)`
+				: `${ready} AND run_key = ?7`;
+		const expireTarget = runKey === null ? '' : 'AND run_key = ?5';
+		const parameters = [this.source, this.scope, at, this.maxAttempts];
+		const explicitKey = runKey === null ? [] : [runKey];
 		const [, claim] = await this.db.batch<RunRow>([
 			this.db
 				.prepare(
-					`UPDATE analysis_runs SET status = 'failed', finished_at = ?1, last_failed_at = ?1,
+					`UPDATE analysis_runs SET status = 'failed', finished_at = ?3, last_failed_at = ?3,
 					lease_token = NULL, lease_expires_at = NULL, failed_count = eligible_count,
 					error = 'Analysis lease expired on the final attempt'
-				WHERE run_key = ?2 AND status = 'active' AND lease_expires_at <= ?1 AND attempts >= ?3
-					AND source = ?4 AND scope = ?5`
+					WHERE ${scope} AND status = 'active' AND lease_expires_at <= ?3
+						AND attempts >= ?4 ${expireTarget}`
 				)
-				.bind(at, runKey, this.maxAttempts, this.source, this.scope),
+				.bind(...parameters, ...explicitKey),
 			this.db
 				.prepare(
-					`UPDATE analysis_runs SET status = 'active', lease_token = ?1, lease_expires_at = ?2,
+					`UPDATE analysis_runs SET status = 'active', lease_token = ?5, lease_expires_at = ?6,
 					started_at = COALESCE(started_at, ?3), heartbeat_at = ?3, attempts = attempts + 1,
 					retry_after_at = NULL, completion_token = NULL, finished_at = NULL, error = NULL,
 					completed_count = 0, failed_count = 0, candidate_count = 0, failures_json = '{}',
 					snapshot_key = NULL, snapshot_sha256 = NULL
-				WHERE run_key = ?4 AND attempts < ?5 AND source = ?6 AND scope = ?7 AND
-					((status = 'queued' AND (retry_after_at IS NULL OR retry_after_at <= ?3)) OR
-					 (status = 'active' AND lease_expires_at <= ?3))
+					WHERE ${claimTarget}
 				RETURNING *`
 				)
-				.bind(leaseToken, leaseExpiresAt, at, runKey, this.maxAttempts, this.source, this.scope)
+				.bind(...parameters, leaseToken, leaseExpiresAt, ...explicitKey)
 		]);
 		const row = claim.results[0];
 		return row ? { run: toRun(row), leaseToken, leaseExpiresAt } : null;

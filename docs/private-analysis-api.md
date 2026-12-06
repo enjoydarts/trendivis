@@ -19,7 +19,9 @@ The owner page at `/market-data/watchlist/analysis` prepares and queues private 
 
 ## Worker requests
 
-Configure `ANALYSIS_WORKER_KEY` as a distinct installation secret and send it in the request’s `Authorization: Bearer …` header. Use the installation origin and send JSON to the run’s worker endpoints. The worker key authorizes the five commands below. Owner sessions authorize the separate owner endpoints.
+Configure `ANALYSIS_WORKER_KEY` as a distinct installation secret and send it in the request’s `Authorization: Bearer …` header. Use the installation origin and send JSON to the worker endpoints. The worker key authorizes discovery and the per-run commands. Owner sessions authorize the separate owner endpoints.
+
+Send `POST /api/v1/private-analysis/worker/claim-next` with `{}` to claim the next ready private watchlist run. A `200` response contains the run and its lease. A `204` response means no watchlist run is ready. The lease then uses the per-run commands below.
 
 All commands use `POST /api/v1/private-analysis/worker/{run}/{action}`.
 

@@ -124,15 +124,31 @@ function invalidLease(): never {
 	throw new AnalysisRequestError(409, 'invalid_lease', 'Analysis lease is no longer active');
 }
 
+function assertWorker(event: PrivateAnalysisEvent) {
+	if (!event.locals.privateAnalysisWorker) {
+		throw new AnalysisRequestError(
+			401,
+			'analysis_worker_authentication_required',
+			'Analysis worker authentication required'
+		);
+	}
+}
+
+export function privateAnalysisWorkerClaimNext(event: PrivateAnalysisEvent) {
+	return respond(async () => {
+		assertWorker(event);
+		const body = await readBody(event.request);
+		if (Object.keys(body).length > 0)
+			return apiError(400, 'invalid_request', 'Expected an empty JSON object');
+		const { db, bucket } = bindings(event);
+		const lease = await new WatchlistAnalysisWorkspace(db, bucket).batch.claimNext();
+		return lease ? json(lease) : new Response(null, { status: 204 });
+	});
+}
+
 export function privateAnalysisWorker(event: PrivateAnalysisEvent) {
 	return respond(async () => {
-		if (!event.locals.privateAnalysisWorker) {
-			return apiError(
-				401,
-				'analysis_worker_authentication_required',
-				'Analysis worker authentication required'
-			);
-		}
+		assertWorker(event);
 		const runKey = runKeyOf(event.params.run);
 		const { action } = event.params;
 		const body = await readBody(event.request, action === 'finish' ? maximumFinishSize : undefined);

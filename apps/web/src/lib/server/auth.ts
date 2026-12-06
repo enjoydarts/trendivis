@@ -8,6 +8,7 @@ export interface AuthBindings {
 const secretKeyPattern = /^[a-zA-Z0-9_-]{32,128}$/;
 const privateAnalysisWorkerRoute =
 	/^\/api\/v1\/private-analysis\/worker\/[0-9a-f]{64}\/(claim|input|heartbeat|finish|fail)$/;
+const privateAnalysisClaimNextRoute = '/api/v1/private-analysis/worker/claim-next';
 const privateAnalysisOwnerRoute = /^\/api\/v1\/private-analysis\/runs(?:\/[0-9a-f]{64})?$/;
 const privateAnalysisPageRoute = /^\/market-data\/([^/]+)\/analysis$/;
 const privateAnalysisPageInstrument = /^(?:jquants|eodhd):[a-zA-Z0-9.:_-]{1,70}$/;
@@ -79,7 +80,10 @@ export function isPrivateAnalysisWorkerPath(pathname: string) {
 }
 
 export function isPrivateAnalysisWorkerRequest(method: string, pathname: string) {
-	return method === 'POST' && privateAnalysisWorkerRoute.test(pathname);
+	return (
+		method === 'POST' &&
+		(pathname === privateAnalysisClaimNextRoute || privateAnalysisWorkerRoute.test(pathname))
+	);
 }
 
 export function authCookies(origin: URL) {

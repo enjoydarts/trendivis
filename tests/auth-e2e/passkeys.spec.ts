@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, request, test, type Page } from '@playwright/test';
 import type { Bar, Instrument } from '@trendivis/contracts';
 import { exchangeSessions } from '@trendivis/providers';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -21,6 +21,7 @@ import { PrivateAnalysisWorkspace } from '../../apps/web/src/lib/server/v03/priv
 import { WatchlistAnalysisWorkspace } from '../../apps/web/src/lib/server/v03/watchlist-workspace.ts';
 
 const setupKey = 'local-playwright-test-fixture-token-00001';
+const analysisWorkerKey = randomBytes(32).toString('base64url');
 const api = '/api/v1/auth/';
 const protectedApi = '/api/v1/analysis/runs';
 const connectionApi = '/api/v1/market-connection';
@@ -482,6 +483,8 @@ test.beforeAll(async () => {
 			'--var',
 			'AUTH_SETUP_KEY:' + setupKey,
 			'--var',
+			'ANALYSIS_WORKER_KEY:' + analysisWorkerKey,
+			'--var',
 			'MARKET_DATA_VAULT_KEY:' + randomBytes(32).toString('base64')
 		],
 		{ ...options, stdio: ['ignore', 'pipe', 'pipe'] }
@@ -791,6 +794,49 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await date.fill(firstSession);
 		await ranking.getByRole('button', { name: 'Apply filter' }).click();
 		await expect(bearish.getByRole('cell', { name: '2', exact: true })).toBeVisible();
+	});
+
+	await test.step('claim the queued watchlist with machine authentication only', async () => {
+		const claimPath = '/api/v1/private-analysis/worker/claim-next';
+		const runKey = new URL(page.url()).searchParams.get('run');
+		expect(runKey).toMatch(/^[a-f0-9]{64}$/);
+
+		const ownerOnly = await page.request.post(origin + claimPath, {
+			headers: { origin },
+			data: {}
+		});
+		expect(ownerOnly.status()).toBe(401);
+
+		const machine = await request.newContext({ baseURL: origin });
+		try {
+			const authorization = 'Bearer ' + analysisWorkerKey;
+			const wrongOrigin = await machine.post(claimPath, {
+				headers: { authorization, origin: 'https://untrusted.invalid' },
+				data: {}
+			});
+			expect(wrongOrigin.status()).toBe(403);
+			const wrongKey = await machine.post(claimPath, {
+				headers: { authorization: 'Bearer ' + randomBytes(32).toString('base64url') },
+				data: {}
+			});
+			expect(wrongKey.status()).toBe(401);
+
+			const claim = await machine.post(claimPath, { headers: { authorization }, data: {} });
+			expect(claim.status()).toBe(200);
+			expect(claim.headers()['cache-control']).toContain('no-store');
+			expect(await claim.json()).toMatchObject({
+				run: {
+					runKey,
+					status: 'active',
+					eligibleInstrumentIds: ['jquants:99880', 'jquants:99990']
+				},
+				leaseToken: expect.any(String)
+			});
+			const idle = await machine.post(claimPath, { headers: { authorization }, data: {} });
+			expect(idle.status()).toBe(204);
+		} finally {
+			await machine.dispose();
+		}
 	});
 
 	await test.step('find a symbol from a completed Japan scan and open its chart', async () => {
