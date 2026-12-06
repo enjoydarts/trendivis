@@ -16,7 +16,7 @@ function price(Code = baseCode, Date = date) {
 	return { Date, Code, O: 125, H: 128, L: 122, C: 126, Vo: 800, Va: 100400, AdjC: 63 };
 }
 
-function provider(bodies: unknown[], maxCalls = 5) {
+function provider(bodies: unknown[], maxCalls = 5, observedAt = observation) {
 	const requests: URL[] = [];
 	const fetch: typeof globalThis.fetch = async (input, options) => {
 		assert.equal(new Headers(options?.headers).get('x-api-key'), testKey);
@@ -29,7 +29,7 @@ function provider(bodies: unknown[], maxCalls = 5) {
 		return response instanceof Response ? response : Response.json(response);
 	};
 	return {
-		client: createJQuantsProvider({ apiKey: testKey, fetch, maxCalls, now: () => observation }),
+		client: createJQuantsProvider({ apiKey: testKey, fetch, maxCalls, now: () => observedAt }),
 		requests
 	};
 }
@@ -103,6 +103,89 @@ test('finds a historical listing by exact requested code and date across pages',
 			['/v2/equities/master', { code: '99990', date }]
 		]
 	);
+});
+
+test('loads TOPIX from the dedicated paginated index endpoint and keeps stable raw revisions', async () => {
+	const nextDay = '2026-05-13';
+	const first = { Date: date, O: 125, H: 128, L: 122, C: 126 };
+	const second = { ...first, Date: nextDay, C: 127 };
+	const { client, requests } = provider([
+		{ data: [second], pagination_key: 'opaque+/=' },
+		{ data: [first] }
+	]);
+	const index = await client.instrument(' topix ', date);
+	assert.ok(index);
+	assert.partialDeepStrictEqual(index, {
+		id: 'jquants:TOPIX',
+		symbol: 'TOPIX',
+		provider: 'jquants',
+		market: 'JP',
+		currency: 'JPY',
+		asset: 'index'
+	});
+	assert.equal(requests.length, 0);
+	assert.throws(() => jQuantsIssueCode('TOPIX'), /issue code/i);
+	const bars = await client.bars(index, date, nextDay);
+	assert.deepEqual(
+		bars.map(({ session }) => session),
+		[date, nextDay]
+	);
+	assert.deepEqual(bars[0], {
+		session: date,
+		open: 125,
+		high: 128,
+		low: 122,
+		close: 126,
+		volume: null,
+		availableAt: observation.toISOString(),
+		adjustedClose: null,
+		basis: 'raw',
+		revision: bars[0].revision
+	});
+	assert.match(bars[0].revision, /^jquants-v2-[a-f0-9]{64}$/);
+	const later = new Date('2026-05-15T12:00:00.000Z');
+	const corrected = await provider(
+		[{ data: [first, { ...second, C: 128 }] }],
+		5,
+		later
+	).client.bars(index, date, nextDay);
+	assert.equal(corrected[0].availableAt, later.toISOString());
+	assert.equal(corrected[0].revision, bars[0].revision);
+	assert.notEqual(corrected[1].revision, bars[1].revision);
+	assert.deepEqual(
+		requests.map((url) => [url.pathname, Object.fromEntries(url.searchParams)]),
+		[
+			['/v2/indices/bars/daily/topix', { from: date, to: nextDay }],
+			['/v2/indices/bars/daily/topix', { from: date, to: nextDay, pagination_key: 'opaque+/=' }]
+		]
+	);
+});
+
+test('rejects invalid TOPIX rows, duplicate sessions, and pagination beyond the call budget', async () => {
+	const row = { Date: date, O: 125, H: 128, L: 122, C: 126 };
+	const index = await provider([]).client.instrument('TOPIX', date);
+	assert.ok(index);
+	for (const data of [
+		[{ ...row, Date: '2026-05-13' }],
+		[{ ...row, H: null }],
+		[{ ...row, L: 127 }],
+		[row, row]
+	]) {
+		await assert.rejects(provider([{ data }]).client.bars(index, date, date), {
+			code: 'invalid_response'
+		});
+	}
+	await assert.rejects(
+		provider([{ data: [row], pagination_key: 'more' }, { data: [row] }]).client.bars(
+			index,
+			date,
+			date
+		),
+		{ code: 'invalid_response', message: /duplicate/i }
+	);
+	const bounded = provider([{ data: [], pagination_key: 'more' }], 1);
+	await assert.rejects(bounded.client.bars(index, date, date), { code: 'budget_exhausted' });
+	assert.equal(bounded.requests.length, 1);
 });
 
 test('rejects a substituted listing date or issue code and enforces the lookup request budget', async () => {

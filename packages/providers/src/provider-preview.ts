@@ -1,5 +1,5 @@
 import { createEodhdProvider, eodhdTicker } from './eodhd.ts';
-import { createJQuantsProvider, jQuantsIssueCode } from './jquants.ts';
+import { createJQuantsProvider, jQuantsInstrumentSymbol } from './jquants.ts';
 import { isProviderSession, ProviderError } from './live-http.ts';
 import { normalizeV03Bars } from './normalize-v03.ts';
 
@@ -47,7 +47,7 @@ export function marketPreviewRequest(
 	}
 	return {
 		provider,
-		symbol: provider === 'jquants' ? jQuantsIssueCode(symbol) : eodhdTicker(symbol),
+		symbol: provider === 'jquants' ? jQuantsInstrumentSymbol(symbol) : eodhdTicker(symbol),
 		from,
 		to,
 		maxCalls: limit

@@ -7,6 +7,7 @@ import { PrivateAnalysisWorkspace } from '$lib/server/v03/private-workspace.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 const runKeyPattern = /^[a-f0-9]{64}$/;
+const topixId = 'jquants:TOPIX';
 
 function selection(url: URL) {
 	const session = url.searchParams.get('session');
@@ -53,18 +54,33 @@ async function scopedRun(
 	return selected;
 }
 
+async function topixBenchmark(store: MarketImportStore) {
+	const index = await store.getInstrument(topixId);
+	return index?.id === topixId &&
+		index.market === 'JP' &&
+		index.currency === 'JPY' &&
+		index.asset === 'index'
+		? topixId
+		: null;
+}
+
 export const load: PageServerLoad = async (event) => {
 	const { env, store } = requireMarketData(event);
 	const { id } = event.params;
 	const { session, runKey } = selection(event.url);
-	const instrument = await privateInstrument(store, id);
-	if (!runKey) return { instrument, session: session ?? '', run: null, summary: null };
+	const [instrument, benchmarkOption] = await Promise.all([
+		privateInstrument(store, id),
+		topixBenchmark(store).catch(() => error(503, 'Market data storage is unavailable'))
+	]);
+	if (!runKey)
+		return { instrument, benchmarkOption, session: session ?? '', run: null, summary: null };
 
 	const { batch } = new PrivateAnalysisWorkspace(env.DB, env.HISTORY);
 	const selected = await scopedRun(batch, id, session, runKey);
 	const { status, sessionDate, inputCutoffAt, strategyVersion, retryAfterAt } = selected;
 	const run = { runKey, status, inputCutoffAt, strategyVersion, retryAfterAt };
-	if (status !== 'complete') return { instrument, session: sessionDate, run, summary: null };
+	if (status !== 'complete')
+		return { instrument, benchmarkOption, session: sessionDate, run, summary: null };
 
 	const publication = await batch
 		.getResult(runKey)
@@ -87,15 +103,21 @@ export const load: PageServerLoad = async (event) => {
 
 	return {
 		instrument,
+		benchmarkOption,
 		session: sessionDate,
 		run,
-		summary: { features, scoring, eligibility: eligibility.status }
+		summary: {
+			features,
+			scoring,
+			eligibility: eligibility.status,
+			benchmark: result.benchmark ?? null
+		}
 	};
 };
 
 export const actions = {
 	queue: async (event) => {
-		const { env } = requireMarketData(event);
+		const { env, store } = requireMarketData(event);
 		if (event.request.headers.get('origin') !== event.locals.authOrigin?.origin) {
 			error(403, 'Request origin does not match');
 		}
@@ -103,21 +125,41 @@ export const actions = {
 		if (id.length > 80 || !id.startsWith('jquants:')) error(404, 'Instrument not found');
 		const form = await event.request.formData().catch(() => null);
 		const session = form?.get('session');
-		if (!isProviderSession(session)) return fail(400, { queueError: 'invalidDate' } as const);
+		const benchmarks = form?.getAll('benchmarkId') ?? [];
+		const benchmarkId = benchmarks[0] ?? '';
+		if (benchmarks.length > 1 || (benchmarkId !== '' && benchmarkId !== topixId)) {
+			return fail(400, {
+				queueError: 'invalidBenchmark',
+				session: isProviderSession(session) ? session : undefined
+			} as const);
+		}
+		if (!isProviderSession(session))
+			return fail(400, { queueError: 'invalidDate', benchmarkId } as const);
 
 		let runKey: string;
 		try {
+			if (benchmarkId && !(await topixBenchmark(store))) {
+				return fail(409, { queueError: 'benchmarkNotReady', session, benchmarkId } as const);
+			}
 			({ runKey } = await new PrivateAnalysisWorkspace(env.DB, env.HISTORY).enqueue(
 				id,
 				session,
-				new Date().toISOString()
+				new Date().toISOString(),
+				benchmarkId || undefined
 			));
 		} catch (cause) {
 			if (cause instanceof PrivateAnalysisInputError) {
-				if (cause.code === 'private_analysis_input_not_ready') {
+				if (
+					cause.code === 'private_analysis_input_not_ready' ||
+					cause.code === 'private_analysis_benchmark_not_ready'
+				) {
 					return fail(409, {
-						queueError: 'notReady',
+						queueError:
+							cause.code === 'private_analysis_benchmark_not_ready'
+								? 'benchmarkNotReady'
+								: 'notReady',
 						session,
+						benchmarkId,
 						preparation: cause.preparation
 					} as const);
 				}
@@ -125,7 +167,7 @@ export const actions = {
 					error(404, 'Instrument not found');
 				}
 			}
-			return fail(503, { queueError: 'unavailable', session } as const);
+			return fail(503, { queueError: 'unavailable', session, benchmarkId } as const);
 		}
 		redirect(303, `${event.url.pathname}?${new URLSearchParams({ session, run: runKey })}`);
 	},

@@ -53,6 +53,15 @@
 					{t.session}
 					<input name="session" type="date" value={selectedSession} required />
 				</label>
+				{#if data.benchmarkOption}
+					<label>
+						{t.benchmarkOption}
+						<select name="benchmarkId" value={form?.benchmarkId ?? ''}>
+							<option value="">{t.noBenchmark}</option>
+							<option value={data.benchmarkOption}>TOPIX</option>
+						</select>
+					</label>
+				{/if}
 				<button class="button" type="submit">{t.queue}</button>
 			</form>
 			{#if form?.queueError}
@@ -106,6 +115,12 @@
 									{localDateTime(run.retryAfterAt, instrument.timezone, locale)}
 								</time>
 							</dd>
+						</div>
+					{/if}
+					{#if data.summary?.benchmark}
+						<div>
+							<dt>{t.benchmark}</dt>
+							<dd>{instrumentName(data.summary.benchmark, locale)}</dd>
 						</div>
 					{/if}
 				</dl>
@@ -187,7 +202,8 @@
 		display: grid;
 		gap: 4px;
 	}
-	input {
+	input,
+	select {
 		min-height: 38px;
 		min-width: 0;
 		padding: 4px 8px;

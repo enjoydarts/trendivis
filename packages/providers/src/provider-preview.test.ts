@@ -59,6 +59,27 @@ test('rejects an invalid date, overlong history range and out-of-bounds call all
 	);
 });
 
+test('previews TOPIX using index bars without a listing call or traded volume', async () => {
+	const day = '2026-08-19';
+	const request = marketPreviewRequest('jquants', ' topix ', day, day, 2);
+	assert.equal(request.symbol, 'TOPIX');
+	const preview = await previewMarketHistory(request, 'synthetic-preview-key', async (input) => {
+		const { pathname, searchParams } = new URL(String(input));
+		assert.equal(pathname, '/v2/indices/bars/daily/topix');
+		assert.deepEqual(Object.fromEntries(searchParams), { from: day, to: day });
+		return Response.json({ data: [{ Date: day, O: 100, H: 103, L: 97, C: 102 }] });
+	});
+	assert.partialDeepStrictEqual(preview, {
+		symbol: 'TOPIX',
+		currency: 'JPY',
+		requests: 1,
+		bars: 1,
+		firstSession: day,
+		lastSession: day,
+		rawVolumeBars: 0
+	});
+});
+
 test('revalidates preview requests before fetching and accepts the EODHD market suffix', async () => {
 	const request = marketPreviewRequest('eodhd', 'aapl.US', '2026-08-19', '2026-08-21');
 	assert.equal(request.symbol, 'AAPL');

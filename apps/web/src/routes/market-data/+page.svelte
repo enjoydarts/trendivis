@@ -151,7 +151,7 @@
 								<input
 									bind:value={symbol}
 									placeholder={providerSamples[provider]}
-									aria-describedby={provider === 'eodhd' ? 'import-symbol-help' : undefined}
+									aria-describedby="import-symbol-help"
 									spellcheck="false"
 									autocapitalize="characters"
 									autocomplete="off"
@@ -159,9 +159,9 @@
 									required
 								/>
 							</label>
-							{#if provider === 'eodhd'}
-								<p id="import-symbol-help" class="small muted">{t.eodhdExamples}</p>
-							{/if}
+							<p id="import-symbol-help" class="small muted">
+								{provider === 'jquants' ? t.jquantsExamples : t.eodhdExamples}
+							</p>
 						</div>
 						<div class="dates">
 							<label>

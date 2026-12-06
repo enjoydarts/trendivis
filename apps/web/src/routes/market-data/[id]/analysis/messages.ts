@@ -3,6 +3,9 @@ export const privateAnalysisMessages = {
 		title: 'Private offline analysis',
 		description: 'Choose a trading date and run the analysis with the local worker.',
 		session: 'Trading date',
+		benchmark: 'Benchmark',
+		benchmarkOption: 'Benchmark (optional)',
+		noBenchmark: 'None',
 		queue: 'Queue offline analysis',
 		run: 'Analysis run',
 		runId: 'Run ID',
@@ -27,6 +30,8 @@ export const privateAnalysisMessages = {
 		excluded: 'Excluded from scoring',
 		queueError: {
 			invalidDate: 'Choose a valid trading date.',
+			invalidBenchmark: 'Choose TOPIX or leave the benchmark blank.',
+			benchmarkNotReady: 'Confirmed TOPIX history is needed for this trading date.',
 			notReady: 'Confirmed history is needed for this trading date.',
 			unavailable: 'Analysis storage is unavailable. Try again later.'
 		}
@@ -35,6 +40,9 @@ export const privateAnalysisMessages = {
 		title: '非公開のオフライン分析',
 		description: '取引日を選び、ローカルワーカーで分析を実行します。',
 		session: '取引日',
+		benchmark: 'ベンチマーク',
+		benchmarkOption: 'ベンチマーク（任意）',
+		noBenchmark: 'なし',
 		queue: 'オフライン分析を登録',
 		run: '分析の実行状況',
 		runId: '実行 ID',
@@ -59,6 +67,8 @@ export const privateAnalysisMessages = {
 		excluded: 'スコアリング対象外',
 		queueError: {
 			invalidDate: '有効な取引日を選んでください。',
+			invalidBenchmark: 'ベンチマークは TOPIX または「なし」を選んでください。',
+			benchmarkNotReady: 'この取引日の分析には、確認済みの TOPIX の価格履歴が必要です。',
 			notReady: 'この取引日の分析には、確認済みの価格履歴が必要です。',
 			unavailable: '分析ストレージを利用できません。時間をおいて再試行してください。'
 		}

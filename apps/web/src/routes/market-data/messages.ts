@@ -80,6 +80,8 @@ export const marketDataMessages = {
 		importBudget: (day: string, month: string) =>
 			`Trendivis import budget (UTC) · ${day} left today · ${month} left this month`,
 		symbol: 'Symbol',
+		jquantsExamples:
+			'Enter 7203 for a stock or TOPIX for the index. TOPIX requires Light or higher.',
 		eodhdExamples:
 			'Enter AAPL.US for a stock or SOX.INDX for an index. Supported U.S. indices are shown in points.',
 		indexLabel: 'Index',
@@ -167,6 +169,8 @@ export const marketDataMessages = {
 		importBudget: (day: string, month: string) =>
 			`Trendivis の取り込みリクエスト残数（UTC） · 本日${day}件 · 今月${month}件`,
 		symbol: '銘柄コード',
+		jquantsExamples:
+			'株式は7203などのコード、指数はTOPIXを入力します。TOPIXはLight以上で取得できます。',
 		eodhdExamples:
 			'入力例は株式なら AAPL.US、指数なら SOX.INDX です。対応する米国の指数はポイントで表示します。',
 		indexLabel: '指数',

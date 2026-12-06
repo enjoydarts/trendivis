@@ -5,6 +5,8 @@ import { isProviderSession, marketDataRequest, ProviderError } from './live-http
 const origin = 'https://api.jquants.com';
 const masterEndpoint = '/v2/equities/master';
 const barsEndpoint = '/v2/equities/bars/daily';
+const topixEndpoint = '/v2/indices/bars/daily/topix';
+const topixSymbol = 'TOPIX';
 const market = 'JP';
 const provider = 'jquants';
 const maxHistoryDays = 20 * 366;
@@ -77,6 +79,10 @@ export function jQuantsIssueCode(symbol: string): string {
 	if (!/^[A-Za-z0-9]{4}[0-9]?$/.test(trimmed)) throw invalidRequest('Invalid J-Quants issue code');
 	const normalized = trimmed.toUpperCase();
 	return normalized.length === 4 ? `${normalized}0` : normalized;
+}
+
+export function jQuantsInstrumentSymbol(symbol: string): string {
+	return symbol.trim().toUpperCase() === topixSymbol ? topixSymbol : jQuantsIssueCode(symbol);
 }
 
 function invalidRequest(message: string) {
@@ -213,6 +219,22 @@ function parsePrice(value: unknown): PriceEntry {
 	};
 }
 
+function parseTopixPrice(value: unknown): PriceEntry {
+	const { Date: session, O: open, H: high, L: low, C: close } = object(value);
+	if (!isProviderSession(session)) throw invalidResponse('Invalid TOPIX bar session');
+	if (
+		!positiveNumber(open) ||
+		!positiveNumber(high) ||
+		!positiveNumber(low) ||
+		!positiveNumber(close) ||
+		high < Math.max(open, close) ||
+		low > Math.min(open, close)
+	) {
+		throw invalidResponse('Invalid TOPIX OHLC');
+	}
+	return { code: topixSymbol, session, prices: { open, high, low, close, volume: null } };
+}
+
 async function toBar(
 	{ code, session, prices }: PriceEntry,
 	availableAt: string
@@ -347,14 +369,31 @@ export function createJQuantsProvider(config: JQuantsProviderConfig): JQuantsPro
 		},
 		async instrument(symbol, date) {
 			if (!isProviderSession(date)) throw invalidRequest('Invalid J-Quants master date');
-			const code = jQuantsIssueCode(symbol);
+			const code = jQuantsInstrumentSymbol(symbol);
+			if (code === topixSymbol) {
+				return {
+					id: instrumentId(code),
+					provider,
+					symbol: code,
+					name: 'TOPIX',
+					localizedNames: { en: 'TOPIX', ja: '東証株価指数' },
+					market,
+					mic: marketConfig.JP.mic,
+					currency: marketConfig.JP.currency,
+					timezone: marketConfig.JP.timezone,
+					asset: 'index'
+				};
+			}
 			const entries = await loadMaster({ code, date });
 			return entries.get(code) ?? null;
 		},
 		async bars(instrument, from, to) {
 			const code = instrument.symbol;
+			const topix = code === topixSymbol;
 			if (
-				!issueCode.test(code) ||
+				(topix
+					? instrument.asset !== 'index' || instrument.currency !== marketConfig.JP.currency
+					: !issueCode.test(code)) ||
 				instrument.provider !== provider ||
 				instrument.market !== market ||
 				instrument.id !== instrumentId(code)
@@ -371,11 +410,14 @@ export function createJQuantsProvider(config: JQuantsProviderConfig): JQuantsPro
 			}
 			const seen = new Set<string>();
 			const bars: Bar[] = [];
+			const endpoint = topix ? topixEndpoint : barsEndpoint;
+			const query: Record<string, string> = topix ? { from, to } : { code, from, to };
+			const parse = topix ? parseTopixPrice : parsePrice;
 			await consumePages(async (cursor) => {
-				const result = await page(barsEndpoint, { code, from, to }, cursor);
+				const result = await page(endpoint, query, cursor);
 				const observedAt = now().toISOString();
 				const mapped = result.data.map((row) => {
-					const price = parsePrice(row);
+					const price = parse(row);
 					if (price.code !== code) throw invalidResponse('Mismatched J-Quants history issue code');
 					if (price.session < from || price.session > to)
 						throw invalidResponse('Mismatched J-Quants history date range');

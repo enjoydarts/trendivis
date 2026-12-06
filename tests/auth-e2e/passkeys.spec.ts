@@ -27,6 +27,7 @@ const importApi = '/api/v1/market-import';
 const splitApi = '/api/v1/market-splits';
 const importedSymbol = 'eodhd:US:AAPL';
 const scheduledSymbol = '706A0';
+const topixId = 'jquants:TOPIX';
 const chartPath = '/market-data/' + importedSymbol;
 const indexPath = '/market-data/eodhd:INDX:SOX';
 const analysisPath = '/market-data/jquants:99990/analysis-input?session=2026-08-20';
@@ -116,7 +117,8 @@ async function seedScheduledHistory({ DB, HISTORY }: { DB: D1Database; HISTORY: 
 
 async function seedCompletedAnalysis(
 	{ DB, HISTORY }: { DB: D1Database; HISTORY: R2Bucket },
-	instrument: Instrument
+	instrument: Instrument,
+	benchmark: Instrument
 ) {
 	const { batch } = new PrivateAnalysisWorkspace(DB, HISTORY);
 	const featureVersion = 'browser-test';
@@ -137,6 +139,7 @@ async function seedCompletedAnalysis(
 		candidateCount: 0,
 		result: {
 			instrument,
+			benchmark,
 			historyKey: 'synthetic-private-history',
 			partitions: [],
 			analysis: {
@@ -240,7 +243,7 @@ async function seedImportedHistory(configPath: string, directory: string) {
 			requests: 2,
 			observedAt
 		});
-		const japan = exchangeSessions('JP', '2025-01-01', lastSession)?.slice(-301);
+		const japan = exchangeSessions('JP', '2025-01-01', lastSession)?.slice(-302);
 		if (!japan?.length) throw new Error('Missing synthetic analysis schedule');
 		const jpStock: Instrument = {
 			id: 'jquants:99990',
@@ -257,7 +260,8 @@ async function seedImportedHistory(configPath: string, directory: string) {
 			instrument: jpStock,
 			bars: japan.map(({ date }, index) => {
 				const { open, high, low, close, volume } = bars[0];
-				const factor = index >= 251 ? 0.5 : 1;
+				const splitIndex = japan.length - 50;
+				const factor = index >= splitIndex ? 0.5 : 1;
 				return {
 					...bars[0],
 					session: date,
@@ -266,7 +270,8 @@ async function seedImportedHistory(configPath: string, directory: string) {
 					low: low * factor,
 					close: close * factor,
 					volume: volume === null ? null : volume / factor,
-					adjustment: index === 251 ? { factor: 0.5, kind: 'split' } : { factor: 1, kind: 'none' }
+					adjustment:
+						index === splitIndex ? { factor: 0.5, kind: 'split' } : { factor: 1, kind: 'none' }
 				};
 			}),
 			from: japan[0].date,
@@ -274,7 +279,22 @@ async function seedImportedHistory(configPath: string, directory: string) {
 			requests: 2,
 			observedAt
 		});
-		completedAnalysisRun = await seedCompletedAnalysis(proxy.env, jpStock);
+		const topix: Instrument = {
+			...jpStock,
+			id: topixId,
+			symbol: 'TOPIX',
+			name: 'TOPIX',
+			asset: 'index'
+		};
+		await store.save({
+			instrument: topix,
+			bars: japan.slice(1).map(({ date }) => ({ ...bars[0], session: date, volume: null })),
+			from: japan[1].date,
+			to: lastSession,
+			requests: 1,
+			observedAt
+		});
+		completedAnalysisRun = await seedCompletedAnalysis(proxy.env, jpStock, topix);
 		const { batch } = new PrivateAnalysisWorkspace(proxy.env.DB, proxy.env.HISTORY);
 		const offered = await batch.enqueue({
 			market: 'JP',
@@ -631,21 +651,24 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		).toBeVisible();
 	});
 
+	let runWithoutBenchmark: string | null = null;
 	await test.step('queue an offline analysis for the selected Japanese trading date', async () => {
 		await page.goto(origin + '/market-data/jquants:99990');
 		await page.getByRole('link', { name: 'Private offline analysis' }).click();
 		await expect(page.getByLabel('Trading date')).toHaveValue(lastSession);
-		await page.getByLabel('Trading date').fill(firstSession);
+		const dateWithShortHistory = '2026-08-18';
+		await page.getByLabel('Trading date').fill(dateWithShortHistory);
 		await page.getByRole('button', { name: 'Queue offline analysis' }).click();
 		await expect(page.getByRole('alert')).toContainText(
 			'Confirmed history is needed for this trading date.'
 		);
-		await expect(page.getByLabel('Trading date')).toHaveValue(firstSession);
+		await expect(page.getByLabel('Trading date')).toHaveValue(dateWithShortHistory);
 		await page.getByLabel('Trading date').fill(lastSession);
 		await page.getByRole('button', { name: 'Queue offline analysis' }).click();
 		await expect(page.getByRole('status')).toHaveText('Queued');
 		const runUrl = new URL(page.url());
 		const run = runUrl.searchParams.get('run');
+		runWithoutBenchmark = run;
 		expect(run).toMatch(/^[a-f0-9]{64}$/);
 		expect(runUrl.searchParams.get('session')).toBe(lastSession);
 		await expect(page.getByLabel('Local worker command')).toHaveValue(
@@ -659,12 +682,42 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		expect(otherSymbol.status()).toBe(404);
 	});
 
+	await test.step('queue a separate run with the stored TOPIX benchmark', async () => {
+		const path = origin + '/market-data/jquants:99990/analysis';
+		await page.goto(path + '?session=' + lastSession);
+		const benchmark = page.getByLabel('Benchmark (optional)');
+		await expect(benchmark).toHaveValue('');
+		const invalidBenchmark = await page.request.post(path + '?/queue', {
+			headers: { origin, accept: 'text/html' },
+			form: { session: lastSession, benchmarkId: 'jquants:99990' },
+			maxRedirects: 0
+		});
+		expect(invalidBenchmark.status()).toBe(400);
+		expect(await invalidBenchmark.text()).toContain('Choose TOPIX or leave the benchmark blank.');
+		await benchmark.selectOption(topixId);
+		await page.getByLabel('Trading date').fill(firstSession);
+		await page.getByRole('button', { name: 'Queue offline analysis' }).click();
+		await expect(page.getByRole('alert')).toContainText(
+			'Confirmed TOPIX history is needed for this trading date.'
+		);
+		await expect(benchmark).toHaveValue(topixId);
+		await page.getByLabel('Trading date').fill(lastSession);
+		await page.getByRole('button', { name: 'Queue offline analysis' }).click();
+		await expect(page.getByRole('status')).toHaveText('Queued');
+		const run = new URL(page.url()).searchParams.get('run');
+		expect(run).toMatch(/^[a-f0-9]{64}$/);
+		expect(run).not.toBe(runWithoutBenchmark);
+	});
+
 	await test.step('review the published private indicators and scores', async () => {
 		const response = await page.goto(
 			origin + '/market-data/jquants:99990/analysis?run=' + completedAnalysisRun
 		);
 		expect(response?.headers()['cache-control']).toContain('no-store');
 		await expect(page.getByRole('status')).toHaveText('Complete');
+		await expect(
+			page.getByRole('region', { name: 'Analysis run' }).getByText('TOPIX', { exact: true })
+		).toBeVisible();
 		const indicators = page.getByRole('region', { name: 'Indicators' });
 		await expect(indicators.getByText('61.5', { exact: true })).toBeVisible();
 		const scores = page.getByRole('region', { name: 'Scores' });

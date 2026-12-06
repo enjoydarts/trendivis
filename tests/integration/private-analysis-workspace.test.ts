@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import type { Bar, FeatureSnapshot, Instrument } from '@trendivis/contracts';
-import { exchangeSessions } from '@trendivis/providers';
+import { createJQuantsProvider, exchangeSessions } from '@trendivis/providers';
 import { Miniflare } from 'miniflare';
 import { MarketImportStore } from '../../apps/web/src/lib/server/market-import-store.ts';
 import { readArtifact } from '../../apps/web/src/lib/server/v03/artifacts.ts';
@@ -18,6 +18,7 @@ const runtime = new Miniflare({
 });
 const session = '2026-12-07';
 const observedAt = `${session}T08:30:00.000Z`;
+const benchmarkObservedAt = `${session}T08:45:00.000Z`;
 const cutoff = `${session}T09:00:00.000Z`;
 const instrument: Instrument = {
 	id: 'jquants:706A0',
@@ -103,7 +104,9 @@ before(async () => {
 	}
 	const calendar = exchangeSessions('JP', '2025-01-01', session);
 	assert.ok(calendar);
-	const bars = calendar.slice(-301).map(({ date }, index): Bar => {
+	const market = new MarketImportStore(db, bucket);
+	const schedule = calendar.slice(-301);
+	const bars = schedule.map(({ date }, index): Bar => {
 		const split = date === session;
 		const close = split ? 100 : 200;
 		return {
@@ -123,7 +126,7 @@ before(async () => {
 	});
 	assert.equal(
 		(
-			await new MarketImportStore(db, bucket).save({
+			await market.save({
 				instrument,
 				bars,
 				from: bars[0].session,
@@ -134,16 +137,58 @@ before(async () => {
 		).stored,
 		301
 	);
+
+	let observation = observedAt;
+	const topix = createJQuantsProvider({
+		apiKey: 'synthetic-only',
+		now: () => new Date(observation),
+		fetch: async (input) => {
+			const url = new URL(String(input));
+			assert.equal(url.pathname, '/v2/indices/bars/daily/topix');
+			const rows = schedule.map(({ date }, index) => {
+				const close = 1000 + index;
+				return { Date: date, O: close, H: close + 2, L: close - 2, C: close };
+			});
+			if (url.searchParams.get('pagination_key') === 'final-session') {
+				observation = benchmarkObservedAt;
+				return Response.json({ data: rows.slice(-1) });
+			}
+			return Response.json({ data: rows.slice(0, -1), pagination_key: 'final-session' });
+		}
+	});
+	const benchmark = await topix.instrument('TOPIX', session);
+	assert.ok(benchmark);
+	const benchmarkBars = await topix.bars(benchmark, schedule[0].date, session);
+	for (const batch of [benchmarkBars.slice(0, -1), benchmarkBars.slice(-1)]) {
+		const latest = batch.at(-1);
+		assert.ok(latest);
+		assert.equal(
+			(
+				await market.save({
+					instrument: benchmark,
+					bars: batch,
+					from: batch[0].session,
+					to: latest.session,
+					requests: 1,
+					observedAt: latest.availableAt
+				})
+			).stored,
+			batch.length
+		);
+	}
 });
 
 after(() => runtime.dispose());
 
-function syntheticFeatures(sessions: readonly string[]): FeatureSnapshot[] {
+function syntheticFeatures(
+	sessions: readonly string[],
+	finalObservation = observedAt
+): FeatureSnapshot[] {
 	return sessions.map((date) => ({
 		instrument_id: instrument.id,
 		market: 'JP',
 		session: date,
-		available_at: observedAt,
+		available_at: date === session ? finalObservation : observedAt,
 		feature_version: OFFLINE_FEATURE_VERSION,
 		input_revision: `sha256:${'0'.repeat(64)}`,
 		price_basis: 'split_adjusted',
@@ -242,5 +287,77 @@ test('runs a private analysis against confirmed split-adjusted history without p
 	assert.deepEqual(await fixtures.batch.listRuns(), []);
 	assert.equal(await fixtures.batch.getResult(run.runKey), null);
 	assert.equal(await fixtures.batch.getPublished('JP'), null);
+	assert.equal(await fixtures.batch.getPublished('JP', session), null);
+});
+
+test('publishes a private TOPIX comparison only after the aligned benchmark was observed', async () => {
+	const workspace = new PrivateAnalysisWorkspace(db, bucket);
+	const fixtures = new AnalysisWorkspace(db, bucket);
+	const benchmarkId = 'jquants:TOPIX';
+	await assert.rejects(
+		workspace.enqueue(instrument.id, session, `${session}T08:40:00.000Z`, benchmarkId),
+		{ status: 409, code: 'private_analysis_benchmark_not_ready' }
+	);
+
+	const stockOnly = await workspace.enqueue(instrument.id, session, cutoff);
+	const run = await workspace.enqueue(instrument.id, session, cutoff, benchmarkId);
+	assert.notEqual(run.runKey, stockOnly.runKey);
+	assert.deepEqual(await workspace.enqueue(instrument.id, session, cutoff, benchmarkId), run);
+	assert.deepEqual(run.eligibleInstrumentIds, [instrument.id]);
+	assert.equal(Date.parse(run.inputCutoffAt), Date.parse(benchmarkObservedAt));
+
+	const lease = await workspace.batch.claim(run.runKey);
+	assert.ok(lease);
+	const { manifestHash, input } = await workspace.inputForLease(run.runKey, lease.leaseToken);
+	const sessions = input.calendar.map(({ date }) => date);
+	assert.equal(sessions.length, 301);
+	assert.deepEqual(
+		input.instruments[0].bars.map(({ session }) => session),
+		sessions
+	);
+	const benchmarkBars = input.benchmark_bars;
+	assert.ok(benchmarkBars);
+	assert.deepEqual(
+		benchmarkBars.map(({ session }) => session),
+		sessions
+	);
+	assert.equal(input.as_of, benchmarkObservedAt);
+	assert.equal(input.instruments[0].bars.at(-1)?.available_at, observedAt);
+	assert.equal(benchmarkBars[0].available_at, observedAt);
+	assert.partialDeepStrictEqual(benchmarkBars.at(-1), {
+		instrument_id: benchmarkId,
+		available_at: benchmarkObservedAt,
+		close: 1300,
+		currency: 'JPY',
+		adjustment_policy: 'raw',
+		volume_raw: null
+	});
+
+	const snapshots = syntheticFeatures(sessions, benchmarkObservedAt);
+	const result = {
+		manifestHash,
+		snapshots: { [instrument.id]: snapshots },
+		failures: {},
+		partitions: partitionEnvelopes(sessions)
+	};
+	await assert.rejects(
+		workspace.complete(run.runKey, lease.leaseToken, {
+			...result,
+			snapshots: { [instrument.id]: syntheticFeatures(sessions) }
+		}),
+		{ status: 422, code: 'invalid_features' }
+	);
+	const completed = await workspace.complete(run.runKey, lease.leaseToken, result);
+	assert.equal(completed.status, 'complete');
+	const publication = await workspace.batch.getPublished('JP', session);
+	assert.equal(publication?.run.runKey, run.runKey);
+	assert.partialDeepStrictEqual(publication.result.benchmark, {
+		id: benchmarkId,
+		provider: 'jquants',
+		symbol: 'TOPIX',
+		asset: 'index'
+	});
+	assert.deepEqual(await readArtifact(bucket, publication.result.historyKey), result.snapshots);
+	assert.equal(await fixtures.batch.getResult(run.runKey), null);
 	assert.equal(await fixtures.batch.getPublished('JP', session), null);
 });

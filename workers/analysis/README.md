@@ -122,7 +122,9 @@ Sign in with a passkey and open **Market data**. Choose a Japanese stock or ETF 
 pnpm analysis:private --run <run-id>
 ```
 
-The default target is `http://localhost:5173`. Add `--url https://your-installation.example` for a deployment whose configured installation origin matches. The runner claims the single run, reads its frozen inputs, maintains the lease, computes in an offline Docker container, and returns the result to the same installation. Refresh the owner page to see completion and the signal summary. A verified JP/JPY benchmark is required for relative-strength scores. The owner API accepts an explicit benchmark if one is already available in private storage.
+The default target is `http://localhost:5173`. Add `--url https://your-installation.example` for a deployment whose configured installation origin matches. The runner claims the single run, reads its frozen inputs, maintains the lease, computes in an offline Docker container, and returns the result to the same installation. Refresh the owner page to see completion and the signal summary.
+
+Import `TOPIX` with J-Quants under **Market data** to use it for relative-strength scores. Select TOPIX on the private analysis form once the same 301 trading sessions are confirmed in both the stock and index histories. Individual imports cover up to 31 calendar days. Use monthly history consolidation if the analysis form reports a history read limit.
 
 The runner uses no market-data provider requests. Completed private runs, normalized partitions, and feature history belong to the passkey-protected installation. The synthetic workspace retains its own publication history.
 

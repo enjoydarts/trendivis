@@ -179,6 +179,69 @@ test('an empty daily response is recorded as a completed import with zero bars',
 	});
 });
 
+test('an owner can import paginated TOPIX data and settle the exact provider call count', async () => {
+	const nextDay = '2026-08-20';
+	let spent = 0;
+	const response = await postMarketImport(
+		request({ provider: 'jquants', symbol: 'TOPIX', from: day, to: nextDay, maxCalls: 2 }),
+		{
+			...owner,
+			budget: {
+				reserve: owner.budget!.reserve,
+				settle: async ({ provider, cap }, calls) => {
+					assert.equal(provider, 'jquants');
+					assert.equal(cap, 2);
+					spent = calls;
+				}
+			},
+			store: {
+				save: async ({ instrument, bars, from, to, observedAt, requests }) => {
+					assert.equal(instrument.id, 'jquants:TOPIX');
+					assert.equal(instrument.asset, 'index');
+					assert.equal(requests, 2);
+					assert.deepEqual(
+						bars.map(({ session, basis, volume }) => ({ session, basis, volume })),
+						[
+							{ session: day, basis: 'raw', volume: null },
+							{ session: nextDay, basis: 'raw', volume: null }
+						]
+					);
+					return {
+						id: 'topix-import',
+						instrument,
+						from,
+						to,
+						requests,
+						observedAt,
+						received: 2,
+						stored: 2,
+						duplicates: 0
+					};
+				}
+			}
+		},
+		async (input, init) => {
+			assert.equal(new Headers(init?.headers).get('x-api-key'), apiKey);
+			const url = new URL(String(input));
+			assert.equal(url.pathname, '/v2/indices/bars/daily/topix');
+			assert.equal(url.searchParams.get('from'), day);
+			assert.equal(url.searchParams.get('to'), nextDay);
+			assert.equal(url.searchParams.has('code'), false);
+			const row = { O: 100, H: 110, L: 95, C: 108 };
+			return url.searchParams.get('pagination_key') === 'next'
+				? Response.json({ data: [{ ...row, Date: nextDay }] })
+				: Response.json({ data: [{ ...row, Date: day }], pagination_key: 'next' });
+		}
+	);
+	assert.equal(response.status, 200);
+	assert.equal(spent, 2);
+	assert.partialDeepStrictEqual(await response.json(), {
+		id: 'topix-import',
+		requests: 2,
+		stored: 2
+	});
+});
+
 test('a paginated import that exhausts its call budget writes no partial records', async () => {
 	let calls = 0;
 	let writes = 0;
