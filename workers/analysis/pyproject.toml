@@ -1,0 +1,16 @@
+[project]
+name = "trendivis-analysis-poc"
+version = "0.1.0"
+description = "Offline technical analysis compatibility probe"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pandas-ta-openbb[performance]==0.4.25",
+    "duckdb",
+    "pyarrow",
+]
+
+[project.optional-dependencies]
+openbb = [
+    "openbb-core[pandas]==2.0.1",
+    "openbb-technical==2.0.1",
+]
