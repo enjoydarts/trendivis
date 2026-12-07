@@ -145,6 +145,24 @@ test('first passkey creates the only owner and returns a revocable session', asy
 	assert.equal(await store.session('wrong'), null);
 });
 
+test('setup and additional passkeys offer ES256 first and omit ML-DSA', async () => {
+	const expected = [-7, -8, -257]; // ES256, EdDSA, RS256.
+	const setup = await store.begin('setup');
+	assert.ok('pubKeyCredParams' in setup.options);
+	assert.deepEqual(
+		setup.options.pubKeyCredParams.map(({ alg }) => alg),
+		expected
+	);
+
+	const { session } = await enrollOwner();
+	const add = await store.begin('add', session);
+	assert.ok('pubKeyCredParams' in add.options);
+	assert.deepEqual(
+		add.options.pubKeyCredParams.map(({ alg }) => alg),
+		expected
+	);
+});
+
 test('only one registration can create the owner when setup finishes concurrently', async () => {
 	const [first, second] = await Promise.all([store.begin('setup'), store.begin('setup')]);
 	const results = await Promise.allSettled([

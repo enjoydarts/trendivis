@@ -8,6 +8,7 @@ import {
 	type RegistrationResponseJSON,
 	type WebAuthnCredential
 } from '@simplewebauthn/server';
+import { COSEALG } from '@simplewebauthn/server/helpers';
 
 export const PASSKEY_SESSION_MAX_AGE = 12 * 60 * 60;
 export const PASSKEY_FLOW_MAX_AGE = 5 * 60;
@@ -15,6 +16,8 @@ export const PASSKEY_FRESH_MAX_AGE = 5 * 60;
 const freshDuration = PASSKEY_FRESH_MAX_AGE * 1000;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const encodedPattern = /^[A-Za-z0-9_-]+$/;
+// Some authenticators can enroll ML-DSA credentials that they cannot use to sign in.
+const registrationAlgorithms = [COSEALG.ES256, COSEALG.EdDSA, COSEALG.RS256];
 
 export type PasskeyKind = 'setup' | 'login' | 'add';
 
@@ -243,6 +246,7 @@ export class PasskeyStore {
 						userName: 'owner',
 						userDisplayName: 'Trendivis owner',
 						attestationType: 'none',
+						supportedAlgorithmIDs: registrationAlgorithms,
 						authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' },
 						excludeCredentials: credentials,
 						timeout: PASSKEY_FLOW_MAX_AGE * 1000
@@ -368,6 +372,7 @@ export class PasskeyStore {
 				expectedChallenge: challenge,
 				expectedOrigin: this.origin,
 				expectedRPID: this.rpID,
+				supportedAlgorithmIDs: registrationAlgorithms,
 				requireUserPresence: true,
 				requireUserVerification: true
 			});
