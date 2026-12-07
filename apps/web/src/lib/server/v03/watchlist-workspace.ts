@@ -1,7 +1,13 @@
 import type { Instrument } from '@trendivis/contracts';
 import { V03_ANALYSIS_CONFIG } from '@trendivis/core';
 import { ANALYSIS_PREFIX, readArtifact, writeArtifact, type AnalysisBucket } from './artifacts.ts';
-import { AnalysisBatchStore, type AnalysisRun } from './batch.ts';
+import {
+	AnalysisBatchStore,
+	AnalysisSnapshotIntegrityError,
+	type AnalysisRun,
+	type WatchlistCompactPublicationDescriptor,
+	type WatchlistCompactPartialDescriptor
+} from './batch.ts';
 import { OFFLINE_FEATURE_VERSION } from './fixture.ts';
 import {
 	finishPrivateAnalysis,
@@ -9,6 +15,7 @@ import {
 	type PrivateWorkerInput
 } from './private-workspace.ts';
 import {
+	assertWatchlistManifestHash,
 	chunkedManifestKey,
 	chunkedWatchlistManifestScope,
 	WatchlistChunkAnalysis,
@@ -19,6 +26,10 @@ import {
 	PrivateWatchlistPreparationStore,
 	type PreparedWatchlist
 } from './watchlist-preparation.ts';
+import {
+	WatchlistRankingIndex,
+	type WatchlistRankingDirection
+} from './watchlist-ranking-index.ts';
 import { AnalysisRequestError } from './workspace.ts';
 
 const manifestScope = 'private/watchlist/raw';
@@ -31,6 +42,10 @@ interface SingleWatchlistPublication extends PrivateComputedAnalysis {
 }
 
 export type WatchlistAnalysisPublication = SingleWatchlistPublication | ChunkedWatchlistPublication;
+export type WatchlistStoredPublication =
+	| WatchlistAnalysisPublication
+	| WatchlistCompactPublicationDescriptor
+	| WatchlistCompactPartialDescriptor;
 
 interface WatchlistManifest extends PrivateWorkerInput {
 	version: 1;
@@ -91,25 +106,31 @@ function manifestFrom(prepared: PreparedWatchlist): WatchlistManifest {
 }
 
 export class WatchlistAnalysisWorkspace {
-	readonly batch: AnalysisBatchStore<WatchlistAnalysisPublication>;
+	readonly batch: AnalysisBatchStore<WatchlistStoredPublication>;
 	readonly preparation: PrivateWatchlistPreparationStore;
 	private readonly bucket: AnalysisBucket;
 	private readonly chunks: WatchlistChunkAnalysis;
+	private readonly rankingIndex: WatchlistRankingIndex;
 
-	constructor(db: D1Database, bucket: AnalysisBucket) {
+	constructor(
+		db: D1Database,
+		bucket: AnalysisBucket,
+		{ maxInstruments }: { maxInstruments?: number } = {}
+	) {
 		this.bucket = bucket;
 		this.batch = new AnalysisBatchStore(db, bucket, {
 			source: 'private',
 			scope: 'watchlist',
 			leaseMs: 120_000,
-			publicationEvents: ({ analysis }) => analysis.events
+			publicationEvents: (result) => ('analysis' in result ? result.analysis.events : [])
 		});
-		this.preparation = new PrivateWatchlistPreparationStore(db, bucket);
+		this.preparation = new PrivateWatchlistPreparationStore(db, bucket, { maxInstruments });
 		this.chunks = new WatchlistChunkAnalysis(db, bucket, this.preparation);
+		this.rankingIndex = new WatchlistRankingIndex(db);
 	}
 
 	async queue(preparationId: string) {
-		const attachment = (await this.preparation.get(preparationId))?.runKey;
+		const attachment = await this.preparation.getAttachedRunKey(preparationId);
 		if (attachment) {
 			const run = await this.batch.getRun(attachment);
 			if (run) return run;
@@ -148,6 +169,66 @@ export class WatchlistAnalysisWorkspace {
 		});
 		await this.preparation.attachRun(preparationId, run.runKey);
 		return run;
+	}
+
+	async rankingPage({
+		session,
+		runKey,
+		direction,
+		after,
+		limit
+	}: {
+		session?: string;
+		runKey?: string;
+		direction: WatchlistRankingDirection | null;
+		after: number;
+		limit: number;
+	}) {
+		const published = await this.batch.getPublishedReference('JP', session, runKey);
+		if (!published) {
+			if (runKey)
+				throw new AnalysisRequestError(
+					400,
+					'invalid_cursor',
+					'Cursor belongs to a different ranking'
+				);
+			return { items: [], nextRank: null, meta: null };
+		}
+		const { run, stale, publishedAt } = published;
+		let items = await this.rankingIndex.page(run.runKey, direction, after, limit + 1);
+		if (!items) {
+			const snapshot = await this.batch.getResult(run.runKey);
+			if (!snapshot || 'format' in snapshot.result)
+				throw new AnalysisSnapshotIntegrityError('Published watchlist snapshot is missing');
+			const instruments = new Map(snapshot.result.instruments.map((row) => [row.id, row]));
+			items = snapshot.result.analysis.rankings
+				.filter((row) => row.rank > after && (!direction || row.direction === direction))
+				.slice(0, limit + 1)
+				.map((ranking) => {
+					const instrument = instruments.get(ranking.instrument_id);
+					if (!instrument)
+						throw new AnalysisSnapshotIntegrityError('Ranking instrument is missing');
+					return { instrument, ranking };
+				});
+		}
+		const nextRank = items.length > limit ? items[limit - 1].ranking.rank : null;
+		return {
+			items: items.slice(0, limit),
+			nextRank,
+			meta: {
+				runKey: run.runKey,
+				market: run.market,
+				session: run.sessionDate,
+				asOf: run.inputCutoffAt,
+				dataRevision: run.inputManifestHash,
+				featureVersion: run.featureVersion,
+				strategyVersion: run.strategyVersion,
+				eligibleCount: run.eligibleCount,
+				candidateCount: run.candidateCount,
+				publishedAt,
+				stale
+			}
+		};
 	}
 
 	private async manifest(run: AnalysisRun): Promise<WatchlistManifest> {
@@ -190,19 +271,33 @@ export class WatchlistAnalysisWorkspace {
 	async complete(runKey: string, leaseToken: string, result: Record<string, unknown>) {
 		const run = await this.batch.getRun(runKey);
 		if (run && run.manifestKey === chunkedManifestKey(run)) {
-			const replay = await this.batch.getCompletedAttempt(runKey, leaseToken);
-			if (replay?.status === 'complete' || replay?.status === 'partial') return replay;
-			const active = await this.activeRun(runKey, leaseToken);
-			const output = await this.chunks.finalize(active, result);
-			const finished = await this.batch.finish(runKey, leaseToken, output);
-			if (!finished || (finished.status !== 'complete' && finished.status !== 'partial')) {
-				throw new AnalysisRequestError(
-					409,
-					'invalid_lease',
-					'Analysis lease expired before publishing'
-				);
+			const incremental = result.finalization === 'incremental';
+			const lease = await this.batch.getActiveLease(runKey, leaseToken);
+			if (lease) {
+				const output = incremental
+					? await this.chunks.finalizeIncrementally(lease.run, result)
+					: await this.chunks.finalize(lease.run, result);
+				if ('state' in output) {
+					if (await this.batch.getActiveLease(runKey, leaseToken)) return output;
+				} else {
+					let finished: AnalysisRun | null;
+					if (!('manifestHash' in output)) {
+						finished = await this.batch.finish(runKey, leaseToken, output);
+					} else if ('candidateCount' in output) {
+						finished = await this.batch.finishCompact(runKey, leaseToken, output);
+					} else {
+						finished = await this.batch.finishCompactPartial(runKey, leaseToken, output);
+					}
+					if (finished?.status === 'complete' || finished?.status === 'partial') return finished;
+				}
 			}
-			return finished;
+			// A concurrent request can finish with this token before or during the lease lookup.
+			const replay = await this.batch.getCompletedAttempt(runKey, leaseToken);
+			if (replay?.status === 'complete' || replay?.status === 'partial') {
+				if (incremental) assertWatchlistManifestHash(replay, result.manifestHash);
+				return replay;
+			}
+			throw new AnalysisRequestError(409, 'invalid_lease', 'Analysis lease is no longer active');
 		}
 		return finishPrivateAnalysis({
 			batch: this.batch,

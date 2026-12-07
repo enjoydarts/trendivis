@@ -97,9 +97,164 @@ export interface V03BacktestReport {
 	limitations: readonly string[];
 }
 
+export const V03_HOLDOUT_VERSION = 'chronological-holdout-v1';
+
+export interface V03HoldoutSettings {
+	firstSession: string;
+	validationFrom: string;
+	testFrom: string;
+	lastSession: string;
+	embargoSessions: number;
+}
+
+interface V03HoldoutCohort {
+	kind: 'trigger' | 'trigger_score';
+	observationCount: number;
+	horizons: (V03HorizonSummary & { decisionCount: number; purged: number })[];
+}
+
+interface V03HoldoutFold {
+	kind: 'train' | 'validation' | 'test';
+	fromSession: string;
+	toSession: string;
+	labelAsOf: string;
+	observationCount: number;
+	cohorts: V03HoldoutCohort[];
+}
+
+interface V03HoldoutEmbargo {
+	before: 'validation' | 'test';
+	fromSession: string;
+	toSession: string;
+	observationCount: number;
+}
+
+export interface V03HoldoutReport {
+	version: typeof V03_HOLDOUT_VERSION;
+	settings: V03HoldoutSettings;
+	asOf: string;
+	costBps: number;
+	slippageBps: number;
+	scoreThreshold: number;
+	folds: V03HoldoutFold[];
+	embargoes: V03HoldoutEmbargo[];
+}
+
+export interface V03ProspectiveOutcome {
+	sessions: Horizon;
+	status: 'completed' | 'unfilled' | 'missing' | 'censored';
+	directionalReturnPct: number | null;
+	benchmarkExcessPct: number | null;
+	closeToClosePct: number | null;
+	mfePct: number | null;
+	maePct: number | null;
+}
+
+export interface V03ProspectiveEvent {
+	eventId: string;
+	score: number | null;
+	offlineMockReviewSupport?: boolean;
+	outcomes: readonly V03ProspectiveOutcome[];
+}
+
+export interface V03ProspectiveHorizon {
+	sessions: Horizon;
+	completed: number;
+	pending: number;
+	unfilled: number;
+	missing: number;
+	censored: number;
+	benchmarkCount: number;
+	closeToCloseCount: number;
+	coverage: number | null;
+	meanNetPct: number | null;
+	medianNetPct: number | null;
+	p25NetPct: number | null;
+	p75NetPct: number | null;
+	positiveRate: number | null;
+	meanNetBenchmarkExcessPct: number | null;
+	meanMfePct: number | null;
+	meanMaePct: number | null;
+	meanCloseToClosePct: number | null;
+}
+
+export interface V03ProspectiveCohort {
+	kind: CohortKind;
+	eventCount: number;
+	horizons: V03ProspectiveHorizon[];
+}
+
+export const V03_PROSPECTIVE_HOLDOUT_VERSION = 'prospective-witnessed-holdout-v1';
+
+type V03ProspectiveHoldoutOutcome = V03ProspectiveOutcome & {
+	entryDate: string | null;
+	exitDate: string | null;
+	dueAt: string;
+	evaluatedAt: string;
+	witnessedAt: string | null;
+};
+
+export interface V03ProspectiveHoldoutEvent {
+	eventId: string;
+	score: number | null;
+	eventDate: string;
+	observedAt: string | null;
+	firstPublishedAt: string;
+	publicationWitnessedAt: string | null;
+	reviewWitnessedAt: string | null;
+	outcomes: readonly V03ProspectiveHoldoutOutcome[];
+}
+
+interface V03ProspectiveHoldoutInput extends OutcomeSettings {
+	calendar: readonly Session[];
+	asOf: string;
+	decisionBefore: string;
+	events: readonly V03ProspectiveHoldoutEvent[];
+}
+
+interface V03ProspectiveHoldoutEvidence {
+	sourceEvents: number;
+	verified: number;
+	unverifiedPublication: number;
+	unverifiedEntry: number;
+	outsideWindow: number;
+}
+
+interface V03ProspectiveHoldoutCohort extends Omit<V03ProspectiveCohort, 'horizons'> {
+	horizons: (V03ProspectiveHorizon & {
+		decisionCount: number;
+		purged: number;
+		unverified: number;
+	})[];
+}
+
+export interface V03ProspectiveHoldoutReport extends OutcomeSettings {
+	version: typeof V03_PROSPECTIVE_HOLDOUT_VERSION;
+	settings: V03HoldoutSettings;
+	asOf: string;
+	decisionBefore: string;
+	evidence: V03ProspectiveHoldoutEvidence;
+	folds: (Omit<V03HoldoutFold, 'cohorts'> & { cohorts: V03ProspectiveHoldoutCohort[] })[];
+	embargoes: V03HoldoutEmbargo[];
+}
+
+interface OutcomeSettings {
+	scoreThreshold: number;
+	costBps: number;
+	slippageBps: number;
+}
+
 interface MarketDay extends Session {
 	close: string;
 	open: string | null;
+}
+
+function validSettings({ costBps, slippageBps, scoreThreshold }: OutcomeSettings) {
+	return (
+		[costBps, slippageBps, scoreThreshold].every((value) => Number.isFinite(value) && value >= 0) &&
+		scoreThreshold <= 100 &&
+		costBps + slippageBps <= 10_000
+	);
 }
 
 function instant(value: string | undefined | null): string | null {
@@ -210,6 +365,18 @@ function summarize(rows: readonly V03OutcomeRow[]): V03HorizonSummary[] {
 	});
 }
 
+function observedInstant(event: SignalEvent, sessions: ReadonlyMap<string, MarketDay>) {
+	return event.observed_at === undefined
+		? (sessions.get(event.observed_date)?.close ?? null)
+		: instant(event.observed_at);
+}
+
+function firstEntryIndex(calendar: readonly MarketDay[], eventDate: string, decisionAt: string) {
+	return calendar.findIndex(
+		(day) => day.date > eventDate && day.close > decisionAt && (!day.open || day.open > decisionAt)
+	);
+}
+
 function evaluateObservation(
 	observation: V03BacktestObservation,
 	observedAt: string,
@@ -231,12 +398,7 @@ function evaluateObservation(
 	const eventIndex = calendar.findIndex(({ date }) => date === event.event_date);
 	const entryIndex = awaitingPublication
 		? -1
-		: calendar.findIndex(
-				(day) =>
-					day.date > event.event_date &&
-					day.close > executableAfter &&
-					(!day.open || day.open > executableAfter)
-			);
+		: firstEntryIndex(calendar, event.event_date, executableAfter);
 	const entry = calendar[entryIndex];
 	const researchAt = instant(observation.researchAvailableAt);
 	const aiAvailableAtEntry = Boolean(
@@ -359,14 +521,7 @@ function evaluateObservation(
 export function evaluateV03Backtest(input: V03BacktestInput): V03BacktestReport {
 	const { costBps = 0, slippageBps = 0, scoreThreshold = 60 } = input;
 	const asOf = instant(input.asOf);
-	if (
-		!asOf ||
-		![costBps, slippageBps, scoreThreshold].every(
-			(value) => Number.isFinite(value) && value >= 0
-		) ||
-		scoreThreshold > 100 ||
-		costBps + slippageBps > 10_000
-	) {
+	if (!asOf || !validSettings({ costBps, slippageBps, scoreThreshold })) {
 		throw new Error('Invalid backtest cutoff, costs or score threshold');
 	}
 	const calendar = marketDays(input.calendar);
@@ -375,10 +530,7 @@ export function evaluateV03Backtest(input: V03BacktestInput): V03BacktestReport 
 	const observations = input.observations
 		.flatMap((observation) => {
 			const { event } = observation;
-			const observedAt =
-				event.observed_at === undefined
-					? sessions.get(event.observed_date)?.close
-					: instant(event.observed_at);
+			const observedAt = observedInstant(event, sessions);
 			return observedAt && observedAt <= asOf ? [{ observation, observedAt }] : [];
 		})
 		.sort(({ observation: a }, { observation: b }) =>
@@ -428,5 +580,555 @@ export function evaluateV03Backtest(input: V03BacktestInput): V03BacktestReport 
 			'Cohorts share the same observation universe and calendar. Their different inclusion rates affect comparisons.',
 			'Coverage depends on the supplied point-in-time universe and available delisting records.'
 		]
+	};
+}
+
+function instantBefore(at: string): string {
+	const seconds = at.slice(0, 19);
+	const microseconds = Number(at.slice(20, 26));
+	if (microseconds > 0) return `${seconds}.${String(microseconds - 1).padStart(6, '0')}Z`;
+	const previous = new Date(Date.parse(`${seconds}Z`) - 1000).toISOString().slice(0, 19);
+	return `${previous}.999999Z`;
+}
+
+interface HoldoutDecision {
+	observation: V03BacktestObservation;
+	observedAt: string;
+	decisionAt: string;
+}
+
+function chronologicalDecisions(
+	observations: readonly V03BacktestObservation[],
+	sessions: ReadonlyMap<string, MarketDay>
+): HoldoutDecision[] {
+	const ids = new Set<string>();
+	const decisions = observations.map((observation) => {
+		const { event, publishedAt } = observation;
+		if (typeof event.event_id !== 'string' || !event.event_id.trim())
+			throw new Error('Invalid holdout event ID');
+		if (ids.has(event.event_id)) throw new Error('Duplicate event ID in holdout input');
+		ids.add(event.event_id);
+		const observedAt = observedInstant(event, sessions);
+		const publication = instant(publishedAt);
+		if (!observedAt) throw new Error('Invalid holdout observation timestamp');
+		if (publishedAt !== undefined && !publication)
+			throw new Error('Invalid holdout publication timestamp');
+		return {
+			observation,
+			observedAt,
+			decisionAt: publication && publication > observedAt ? publication : observedAt
+		};
+	});
+	return decisions.sort(({ observation: { event: left } }, { observation: { event: right } }) =>
+		left.event_id < right.event_id ? -1 : Number(left.event_id > right.event_id)
+	);
+}
+
+function summarizeHoldoutCohort(
+	kind: V03HoldoutCohort['kind'],
+	rows: readonly V03OutcomeRow[],
+	sessions: ReadonlyMap<string, MarketDay>,
+	exclusionOpen: string | null
+): V03HoldoutCohort {
+	const purged = new Map<Horizon, number>();
+	const retained = rows.filter(({ exitSession, horizon }) => {
+		const exitClose = exitSession ? sessions.get(exitSession)?.close : null;
+		if (!exclusionOpen || !exitClose || exitClose < exclusionOpen) return true;
+		purged.set(horizon, (purged.get(horizon) ?? 0) + 1);
+		return false;
+	});
+	return {
+		kind,
+		observationCount: rows.length / horizons.length,
+		horizons: summarize(retained).map((summary) => {
+			const count = purged.get(summary.horizon) ?? 0;
+			return { ...summary, decisionCount: summary.total + count, purged: count };
+		})
+	};
+}
+
+function holdoutSchedule(
+	inputCalendar: readonly Session[],
+	asOf: string,
+	settings: V03HoldoutSettings
+) {
+	const { firstSession, validationFrom, testFrom, lastSession, embargoSessions } = settings;
+	if (!Number.isSafeInteger(embargoSessions) || embargoSessions < 0)
+		throw new Error('Invalid holdout embargo');
+
+	const calendar = marketDays(inputCalendar);
+	const indexes = new Map(calendar.map(({ date }, index) => [date, index]));
+	const first = indexes.get(firstSession) ?? -1;
+	const validation = indexes.get(validationFrom) ?? -1;
+	const test = indexes.get(testFrom) ?? -1;
+	const last = indexes.get(lastSession) ?? -1;
+	const excludeValidation = validation - embargoSessions;
+	const excludeTest = test - embargoSessions;
+	if (
+		first < 0 ||
+		first >= excludeValidation ||
+		validation >= excludeTest ||
+		test > last ||
+		calendar[last].close > asOf ||
+		calendar
+			.slice(first, last + 1)
+			.some(({ open }, index) => !open || (index > 0 && open <= calendar[first + index - 1].close))
+	)
+		throw new Error('Invalid holdout sessions, trading opens or embargo');
+
+	const sessions = new Map(calendar.map((day) => [day.date, day]));
+	const spans = [
+		{
+			kind: 'train',
+			from: first,
+			to: excludeValidation - 1,
+			exclusion: calendar[excludeValidation]
+		},
+		{ kind: 'validation', from: validation, to: excludeTest - 1, exclusion: calendar[excludeTest] },
+		{ kind: 'test', from: test, to: last, exclusion: null }
+	] as const;
+	const embargoes =
+		embargoSessions === 0
+			? []
+			: ([
+					{ before: 'validation', from: excludeValidation, until: validation },
+					{ before: 'test', from: excludeTest, until: test }
+				] as const);
+	return {
+		calendar,
+		sessions,
+		indexes,
+		first,
+		last,
+		spans,
+		embargoes,
+		settings: { firstSession, validationFrom, testFrom, lastSession, embargoSessions }
+	};
+}
+
+function holdoutEmbargoes(
+	schedule: ReturnType<typeof holdoutSchedule>,
+	decisions: readonly { decisionAt: string }[]
+): V03HoldoutEmbargo[] {
+	return schedule.embargoes.map(({ before, from, until }) => ({
+		before,
+		fromSession: schedule.calendar[from].date,
+		toSession: schedule.calendar[until - 1].date,
+		observationCount: decisions.filter(
+			({ decisionAt }) =>
+				decisionAt >= schedule.calendar[from].open! && decisionAt < schedule.calendar[until].open!
+		).length
+	}));
+}
+
+export function evaluateV03Holdout(
+	input: V03BacktestInput,
+	settings: V03HoldoutSettings
+): V03HoldoutReport {
+	const { costBps = 0, slippageBps = 0, scoreThreshold = 60 } = input;
+	const asOf = instant(input.asOf);
+	if (!asOf || !validSettings({ costBps, slippageBps, scoreThreshold }))
+		throw new Error('Invalid holdout cutoff, costs or score threshold');
+
+	const schedule = holdoutSchedule(input.calendar, asOf, settings);
+	const { calendar, sessions, last, spans } = schedule;
+	const decisions = chronologicalDecisions(input.observations, sessions);
+	const folds: V03HoldoutFold[] = spans.map(({ kind, from, to, exclusion }) => {
+		const exclusionOpen = exclusion?.open ?? null;
+		const cutoff = exclusionOpen ? instantBefore(exclusionOpen) : asOf;
+		const group = decisions.filter(
+			({ decisionAt }) =>
+				decisionAt >= calendar[from].open! &&
+				(exclusionOpen ? decisionAt < exclusionOpen : decisionAt <= calendar[last].close)
+		);
+		const benchmark = [...visibleHistory(input.benchmark, sessions, cutoff).values()];
+		const rows = group.flatMap(({ observation, observedAt }) =>
+			evaluateObservation(
+				observation,
+				observedAt,
+				calendar,
+				sessions,
+				benchmark,
+				cutoff,
+				(costBps + slippageBps) / 100
+			)
+		);
+		const scored = rows.filter(({ score }) => score !== null && score >= scoreThreshold);
+		return {
+			kind,
+			fromSession: calendar[from].date,
+			toSession: calendar[to].date,
+			labelAsOf: exclusionOpen ? cutoff : input.asOf,
+			observationCount: group.length,
+			cohorts: [
+				summarizeHoldoutCohort('trigger', rows, sessions, exclusionOpen),
+				summarizeHoldoutCohort('trigger_score', scored, sessions, exclusionOpen)
+			]
+		};
+	});
+	return {
+		version: V03_HOLDOUT_VERSION,
+		settings: schedule.settings,
+		asOf: input.asOf,
+		costBps,
+		slippageBps,
+		scoreThreshold,
+		folds,
+		embargoes: holdoutEmbargoes(schedule, decisions)
+	};
+}
+
+function validateProspectiveEvents(events: readonly V03ProspectiveEvent[]) {
+	const eventIds = new Set<string>();
+	for (const { eventId, score, offlineMockReviewSupport, outcomes } of events) {
+		if (
+			typeof eventId !== 'string' ||
+			!eventId.trim() ||
+			(score !== null && (!Number.isFinite(score) || score < 0 || score > 100)) ||
+			(offlineMockReviewSupport !== undefined && typeof offlineMockReviewSupport !== 'boolean')
+		) {
+			throw new Error('Invalid prospective event identity or score');
+		}
+		if (eventIds.has(eventId)) throw new Error('Duplicate prospective event ID');
+		eventIds.add(eventId);
+		const settledHorizons = new Set<Horizon>();
+		for (const outcome of outcomes) {
+			const {
+				sessions,
+				status,
+				directionalReturnPct,
+				benchmarkExcessPct,
+				closeToClosePct,
+				mfePct,
+				maePct
+			} = outcome;
+			const tradeMetrics = [directionalReturnPct, benchmarkExcessPct, mfePct, maePct];
+			if (
+				!horizons.includes(sessions) ||
+				!['completed', 'unfilled', 'missing', 'censored'].includes(status) ||
+				[...tradeMetrics, closeToClosePct].some(
+					(value) => value !== null && !Number.isFinite(value)
+				) ||
+				(status === 'completed'
+					? directionalReturnPct === null
+					: tradeMetrics.some((value) => value !== null))
+			) {
+				throw new Error('Invalid prospective settled outcome');
+			}
+			if (settledHorizons.has(sessions)) throw new Error('Duplicate prospective outcome horizon');
+			settledHorizons.add(sessions);
+		}
+	}
+}
+
+function mean(values: readonly number[]): number | null {
+	return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+}
+
+function summarizeProspectiveHorizon(
+	sessions: Horizon,
+	group: readonly V03ProspectiveOutcome[],
+	included: number,
+	roundTripPct: number
+): V03ProspectiveHorizon {
+	const complete = group.filter(
+		(row): row is V03ProspectiveOutcome & { directionalReturnPct: number } =>
+			row.status === 'completed'
+	);
+	const performance = summarizeOutcomes(
+		complete.map((row): Outcome => ({
+			horizon: sessions,
+			status: 'complete',
+			entrySession: null,
+			exitSession: null,
+			returnPct: row.directionalReturnPct - roundTripPct,
+			directionalReturnPct: row.directionalReturnPct,
+			maePct: row.maePct,
+			mfePct: row.mfePct,
+			benchmarkPct: null
+		}))
+	);
+	const benchmarkExcess = complete.flatMap(({ benchmarkExcessPct }) =>
+		benchmarkExcessPct === null ? [] : [benchmarkExcessPct - roundTripPct]
+	);
+	const descriptive = group.flatMap(({ closeToClosePct }) =>
+		closeToClosePct === null ? [] : [closeToClosePct]
+	);
+	const summary = {
+		sessions,
+		completed: performance.count,
+		pending: included - group.length,
+		unfilled: group.filter(({ status }) => status === 'unfilled').length,
+		missing: group.filter(({ status }) => status === 'missing').length,
+		censored: group.filter(({ status }) => status === 'censored').length,
+		benchmarkCount: benchmarkExcess.length,
+		closeToCloseCount: descriptive.length,
+		coverage: included ? performance.count / included : null,
+		meanNetPct: performance.meanPct,
+		medianNetPct: performance.medianPct,
+		p25NetPct: performance.p25Pct,
+		p75NetPct: performance.p75Pct,
+		positiveRate: performance.directionalAccuracy,
+		meanNetBenchmarkExcessPct: mean(benchmarkExcess),
+		meanMfePct: performance.meanMfePct,
+		meanMaePct: performance.meanMaePct,
+		meanCloseToClosePct: mean(descriptive)
+	};
+	if (Object.values(summary).some((value) => value !== null && !Number.isFinite(value))) {
+		throw new Error('Invalid prospective outcome aggregate');
+	}
+	return summary;
+}
+
+function summarizeProspectiveHorizons(
+	events: readonly V03ProspectiveEvent[],
+	roundTripPct: number
+): V03ProspectiveHorizon[] {
+	return horizons.map((sessions) =>
+		summarizeProspectiveHorizon(
+			sessions,
+			events.flatMap(({ outcomes }) => outcomes.filter((row) => row.sessions === sessions)),
+			events.length,
+			roundTripPct
+		)
+	);
+}
+
+export function summarizeV03ProspectiveCohorts(
+	events: readonly V03ProspectiveEvent[],
+	settings: OutcomeSettings
+): V03ProspectiveCohort[] {
+	if (!validSettings(settings)) throw new Error('Invalid prospective costs or score threshold');
+	validateProspectiveEvents(events);
+	const baseline = events.toSorted((a, b) =>
+		a.eventId < b.eventId ? -1 : Number(a.eventId > b.eventId)
+	);
+	const scored = baseline.filter(({ score }) => score !== null && score >= settings.scoreThreshold);
+	const reviewed = scored.filter(
+		({ offlineMockReviewSupport }) => offlineMockReviewSupport === true
+	);
+	const roundTripPct = (settings.costBps + settings.slippageBps) / 100;
+	return [
+		{
+			kind: 'trigger',
+			eventCount: baseline.length,
+			horizons: summarizeProspectiveHorizons(baseline, roundTripPct)
+		},
+		{
+			kind: 'trigger_score',
+			eventCount: scored.length,
+			horizons: summarizeProspectiveHorizons(scored, roundTripPct)
+		},
+		{
+			kind: 'trigger_score_ai',
+			eventCount: reviewed.length,
+			horizons: summarizeProspectiveHorizons(reviewed, roundTripPct)
+		}
+	];
+}
+
+interface ProspectiveHoldoutDecision {
+	decisionAt: string;
+	score: number | null;
+	reviewAt: string | null;
+	horizons: {
+		exitClose: string | null;
+		row?: V03ProspectiveHoldoutOutcome;
+		dueAt?: string;
+		evaluatedAt?: string;
+		witnessedAt?: string | null;
+	}[];
+}
+
+function verifiedProspectiveDecisions(
+	input: V03ProspectiveHoldoutInput,
+	schedule: ReturnType<typeof holdoutSchedule>,
+	asOf: string,
+	decisionBefore: string,
+	evidence: V03ProspectiveHoldoutEvidence
+): ProspectiveHoldoutDecision[] {
+	const { calendar, sessions, indexes, first } = schedule;
+	validateProspectiveEvents(input.events);
+	const decisions: ProspectiveHoldoutDecision[] = [];
+	const events = input.events.toSorted((left, right) =>
+		left.eventId < right.eventId ? -1 : Number(left.eventId > right.eventId)
+	);
+	for (const event of events) {
+		const observedAt = instant(event.observedAt);
+		const publishedAt = instant(event.firstPublishedAt);
+		const publication = instant(event.publicationWitnessedAt);
+		const knownAt =
+			observedAt && publishedAt ? (observedAt > publishedAt ? observedAt : publishedAt) : null;
+		const entryIndex =
+			knownAt && sessions.has(event.eventDate)
+				? firstEntryIndex(calendar, event.eventDate, knownAt)
+				: -1;
+		const entry = calendar[entryIndex];
+		const outcomes = horizons.map((horizon) => {
+			const close = entry?.open ? calendar[entryIndex + horizon - 1] : undefined;
+			const row = event.outcomes.find(({ sessions }) => sessions === horizon);
+			if (!row) return { exitClose: close?.close ?? null };
+			const dueAt = instant(row.dueAt);
+			const evaluatedAt = instant(row.evaluatedAt);
+			const witnessedAt = instant(row.witnessedAt);
+			const recordedEntryIndex = row.entryDate === null ? undefined : indexes.get(row.entryDate);
+			const recordedEntry =
+				recordedEntryIndex === undefined ? undefined : calendar[recordedEntryIndex];
+			const recordedExit =
+				recordedEntryIndex === undefined ? undefined : calendar[recordedEntryIndex + horizon - 1];
+			if (
+				!recordedEntry?.open ||
+				!recordedExit ||
+				recordedExit.date !== row.exitDate ||
+				(entry?.open && entryIndex !== recordedEntryIndex) ||
+				!dueAt ||
+				dueAt < recordedExit.close ||
+				!evaluatedAt ||
+				dueAt > evaluatedAt ||
+				(row.witnessedAt !== null && (!witnessedAt || witnessedAt < evaluatedAt))
+			)
+				throw new Error('Invalid prospective holdout outcome schedule or availability');
+			return { exitClose: close?.close ?? null, row, dueAt, evaluatedAt, witnessedAt };
+		});
+		if (
+			!observedAt ||
+			!publishedAt ||
+			!knownAt ||
+			!publication ||
+			publication < publishedAt ||
+			publication > asOf
+		) {
+			evidence.unverifiedPublication++;
+			continue;
+		}
+		if (!entry?.open || publication >= entry.open) {
+			evidence.unverifiedEntry++;
+			continue;
+		}
+		const decisionAt = publication > knownAt ? publication : knownAt;
+		if (decisionAt < calendar[first].open! || decisionAt >= decisionBefore || decisionAt > asOf) {
+			evidence.outsideWindow++;
+			continue;
+		}
+		const review = instant(event.reviewWitnessedAt);
+		decisions.push({
+			decisionAt,
+			score: event.score,
+			reviewAt: review && review >= observedAt && review < entry.open ? review : null,
+			horizons: outcomes
+		});
+		evidence.verified++;
+	}
+	return decisions;
+}
+
+function summarizeProspectiveHoldoutCohort(
+	kind: CohortKind,
+	group: readonly ProspectiveHoldoutDecision[],
+	exclusionOpen: string | null,
+	cutoff: string,
+	roundTripPct: number
+): V03ProspectiveHoldoutCohort {
+	return {
+		kind,
+		eventCount: group.length,
+		horizons: horizons.map((horizon, index) => {
+			const settled: V03ProspectiveOutcome[] = [];
+			let purged = 0;
+			let unverified = 0;
+			for (const decision of group) {
+				const { exitClose, row, dueAt, evaluatedAt, witnessedAt } = decision.horizons[index];
+				if (exclusionOpen && exitClose && exitClose >= exclusionOpen) {
+					purged++;
+				} else if (
+					row &&
+					exitClose &&
+					dueAt &&
+					dueAt <= cutoff &&
+					evaluatedAt &&
+					evaluatedAt <= cutoff
+				) {
+					if (witnessedAt && witnessedAt <= cutoff) settled.push(row);
+					else unverified++;
+				}
+			}
+			return {
+				...summarizeProspectiveHorizon(horizon, settled, group.length - purged, roundTripPct),
+				decisionCount: group.length,
+				purged,
+				unverified
+			};
+		})
+	};
+}
+
+export function evaluateV03ProspectiveHoldout(
+	input: V03ProspectiveHoldoutInput,
+	settings: V03HoldoutSettings
+): V03ProspectiveHoldoutReport {
+	const { costBps, slippageBps, scoreThreshold } = input;
+	const asOf = instant(input.asOf);
+	const decisionBefore = instant(input.decisionBefore);
+	if (!asOf || !decisionBefore || !validSettings(input))
+		throw new Error('Invalid prospective holdout cutoff, costs or score threshold');
+	const schedule = holdoutSchedule(input.calendar, asOf, settings);
+	const { calendar, spans, last } = schedule;
+	const nextOpen = calendar[last + 1]?.open;
+	if (decisionBefore <= calendar[last].close || (nextOpen && decisionBefore > nextOpen))
+		throw new Error('Invalid prospective holdout decision boundary');
+	const evidence: V03ProspectiveHoldoutEvidence = {
+		sourceEvents: input.events.length,
+		verified: 0,
+		unverifiedPublication: 0,
+		unverifiedEntry: 0,
+		outsideWindow: 0
+	};
+	const decisions = verifiedProspectiveDecisions(input, schedule, asOf, decisionBefore, evidence);
+	const roundTripPct = (costBps + slippageBps) / 100;
+	const folds = spans.map(({ kind, from, to, exclusion }) => {
+		const exclusionOpen = exclusion?.open ?? null;
+		const cutoff = exclusionOpen ? instantBefore(exclusionOpen) : asOf;
+		const group = decisions.filter(
+			({ decisionAt }) =>
+				decisionAt >= calendar[from].open! && decisionAt < (exclusionOpen ?? decisionBefore)
+		);
+		const scored = group.filter(({ score }) => score !== null && score >= scoreThreshold);
+		const reviewed = scored.filter(({ reviewAt }) => reviewAt && reviewAt <= cutoff);
+		return {
+			kind,
+			fromSession: calendar[from].date,
+			toSession: calendar[to].date,
+			labelAsOf: exclusionOpen ? cutoff : input.asOf,
+			observationCount: group.length,
+			cohorts: [
+				summarizeProspectiveHoldoutCohort('trigger', group, exclusionOpen, cutoff, roundTripPct),
+				summarizeProspectiveHoldoutCohort(
+					'trigger_score',
+					scored,
+					exclusionOpen,
+					cutoff,
+					roundTripPct
+				),
+				summarizeProspectiveHoldoutCohort(
+					'trigger_score_ai',
+					reviewed,
+					exclusionOpen,
+					cutoff,
+					roundTripPct
+				)
+			]
+		};
+	});
+	return {
+		version: V03_PROSPECTIVE_HOLDOUT_VERSION,
+		settings: schedule.settings,
+		asOf: input.asOf,
+		decisionBefore: input.decisionBefore,
+		costBps,
+		slippageBps,
+		scoreThreshold,
+		evidence,
+		folds,
+		embargoes: holdoutEmbargoes(schedule, decisions)
 	};
 }

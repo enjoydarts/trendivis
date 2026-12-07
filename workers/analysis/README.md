@@ -128,11 +128,13 @@ Import `TOPIX` with J-Quants under **Market data** to use it for relative-streng
 
 The runner uses no market-data provider requests. Completed private runs, normalized partitions, and feature history belong to the passkey-protected installation. The synthetic workspace retains its own publication history.
 
+To replay consecutive Japanese trading sessions from saved owner exports, use `pnpm analysis:historical` with the local probe image and keep the replay JSON private. [Replay saved inputs locally](../../docs/private-analysis-api.md#replay-saved-inputs-locally)
+
 ### Compare a Japanese watchlist
 
-Open **Market data → Watchlist → Private watchlist analysis** and choose the trading date. The current runner accepts up to ten enabled J-Quants symbols. Preparation fixes the requested set and data cutoff, checks TOPIX first, and saves each stock or ETF's confirmed history in a separate step. Continue preparation from the same page if it is interrupted.
+Open **Market data → Watchlist → Private watchlist analysis** and choose the trading date. The current runner accepts up to 100 enabled J-Quants symbols. Preparation fixes the requested set and data cutoff, checks TOPIX first, and saves each stock or ETF's confirmed history in a separate step. Continue preparation from the same page if it is interrupted.
 
-When preparation completes, review the exclusions and queue the eligible symbols. Run `pnpm analysis:private --run <run-id>` on the trusted machine. A run prepared from six or more symbols computes them in groups of up to five against the same TOPIX history. Successful groups are saved, so another lease can resume from the remaining work. The ranking is calculated once across all the results. A newer failed or partial calculation leaves the previous complete watchlist ranking available and marks it stale.
+When preparation completes, review the exclusions and queue the eligible symbols. Run `pnpm analysis:private --run <run-id>` on the trusted machine. A run prepared from six or more symbols computes them in groups of up to five against the same TOPIX history. Successful groups are saved, so another lease can resume from the remaining work. The runner keeps the lease active and sends incremental V2 finish requests until the server returns the terminal run. The server calculates the ranking across all results and persists progress in groups of up to four. If the lease expires, a replacement runner can resume saved calculation and finalization work. A newer failed or partial calculation leaves the previous complete watchlist ranking available and marks it stale.
 
 To pick up queued watchlist work from a trusted machine without copying a run ID, use `pnpm analysis:private --next-watchlist`. Each invocation claims and processes at most one ready watchlist run. It exits successfully without starting Docker when the queue is idle.
 
@@ -185,7 +187,69 @@ One run per size on Node 26.12.1 on arm64 macOS produced these results.
 |       1,000 |        414 |                 244 ms |     5 ms |   373 ms |  324 MiB |         1,781,340 B |
 |       4,000 |      1,654 |                 871 ms |    14 ms | 1,338 ms |  352 MiB |         7,131,784 B |
 
-These measurements cover synthetic data generation and the ranking engine in a local Node process. The scheduled runner supports up to ten instruments with durable results for each group of five. Scaling past ten requires measuring transport, R2 and D1 operations, and end-to-end execution in the hosted environment.
+These measurements cover synthetic data generation and the ranking engine in a local Node process. The scheduled runner supports up to 100 instruments with durable results for each group of five. Use the full watchlist benchmark below to measure storage, transport, and retry behavior.
+
+### Watchlist end-to-end benchmark
+
+From the repository root, build the application Worker and use the existing local `trendivis-analysis-local` image from `pnpm analysis:build`.
+
+```sh
+pnpm build
+pnpm analysis:watchlist-benchmark
+```
+
+Use `pnpm analysis:watchlist-benchmark --symbols 1000` or `--symbols 4000` for a larger isolated run. The benchmark's size applies to its temporary preparation store. The owner's standard watchlist limit is 100.
+
+The benchmark creates a separate local Wrangler installation with temporary D1 and R2 storage. It seeds 100 fabricated JP symbols and TOPIX over 301 sessions, publishes a five-symbol baseline, and then queues all 100 symbols. The actual runner processes five symbols at a time in the offline Docker image. The test records a simulated failure for one group, verifies that the prior ranking is still visible, and retries the same run. Its read-only audit verifies the Parquet checksums and compares the entire published analysis with a single calculation over the same prices and saved features.
+
+A local macOS ARM64 run with Wrangler 4.164.0 produced these results with D1 ranking and incremental finalization into R2.
+
+| Step                                             |      Result |
+| ------------------------------------------------ | ----------: |
+| Total, including local Worker startup            |    40.833 s |
+| Seed bars and observations                       |     1.416 s |
+| Prepare the 100-symbol watchlist                 |     3.972 s |
+| First CLI lease, including the simulated failure |    18.793 s |
+| Replacement CLI lease, one group                 |     1.189 s |
+| Finalization requests returning progress         |           5 |
+| Finalized groups in R2                           |          20 |
+| Compressed finalized groups                      |   126,517 B |
+| Compact published descriptor                     |       229 B |
+| Durable feature snapshots                        |      30,100 |
+| Compressed feature history                       | 9,642,404 B |
+| Verified Parquet files                           |         320 |
+| Parquet bytes                                    | 3,053,719 B |
+| Largest worker input                             |   882,615 B |
+| Largest submitted group                          | 3,965,939 B |
+
+The partial run recorded 95 successes and kept the baseline ranking. The retry processed the five failed symbols and reused the other 19 successful groups. The five progress requests each stored four ranked groups and took 18–23 ms each locally. The final request sealed the indexes and published a compact descriptor in 12 ms. The final 79 rankings and 141 events exactly matched the single calculation. The ingest ledger recorded zero provider requests. The CLI measurements include network-disabled Docker launches and local HTTP transfer, with Worker startup measured separately. Peak RSS of the local Wrangler and workerd process tree was 718,688 KiB in the first lease. Container peak RSS was measured separately in the synthetic Python batch benchmark above. Hosted usage and cost require separate measurements.
+
+The larger runs used the same isolated Worker and offline Docker path, including one simulated failed group and a retry of only that group. The audit prepared a reference analysis from saved history in groups and computed the final ranking across the full roster. Every ranking and event matched exactly, and the audit verified every Parquet file.
+
+| JP symbols | Total local wall time | Prepare inputs | First CLI lease | Retry CLI lease | Final rankings | Events | Verified Parquet files | Peak local Worker tree RSS |
+| ---------: | --------------------: | -------------: | --------------: | --------------: | -------------: | -----: | ---------------------: | -------------------------: |
+|      1,000 |             271.558 s |       40.352 s |       187.736 s |         2.403 s |            734 |  1,203 |                  3,200 |                841,424 KiB |
+|      4,000 |           1,021.554 s |      159.351 s |       741.083 s |         8.275 s |          2,905 |  4,648 |                 12,800 |                892,080 KiB |
+
+The 1,000-symbol run initially recorded 995 successes, and the 4,000-symbol run recorded 3,995. Both kept the baseline publication through partial completion. The 4,000-symbol audit read 1,204,000 Parquet rows and 121,421,803 Parquet bytes. The compact partial request took 20 ms and the final publication request took 84 ms in that run. The ingest ledger recorded zero provider requests at both sizes.
+
+### Staged watchlist benchmark
+
+Run the larger synthetic ranking and storage workload with local D1 and R2.
+
+```sh
+pnpm analysis:watchlist-benchmark --staged-results --symbols 1000
+pnpm analysis:watchlist-benchmark --staged-results --symbols 4000
+```
+
+This mode seeds compact synthetic receipts without outcome summaries, including one part with a mix of successful symbols and one failure. It verifies summary recovery in four-part waves, partial completion with the previous publication still visible, and replacement of only the failed part on the next lease. The audit verifies the D1 ranking index in bounded pages across all directions and checks that rankings, initial signal records, publication links, and outcome entries match the reference calculation. Measurements include the staged workflow and its audit. This mode omits price ingest, full feature history, Parquet generation, Docker, and Worker HTTP transport.
+
+| Symbols | Recovery waves | Ranked groups | Rankings | Events | Total local wall time | Partial completion | Final publication | Node peak RSS |
+| ------: | -------------: | ------------: | -------: | -----: | --------------------: | -----------------: | ----------------: | ------------: |
+|   1,000 |             50 |           200 |      483 |    618 |              16.763 s |              18 ms |             43 ms |   483,696 KiB |
+|   4,000 |            200 |           800 |    1,931 |  2,467 |              44.827 s |              31 ms |             73 ms |   517,984 KiB |
+
+At both sizes, a summary recovery wave used at most nine D1 binding calls and five R2 reads with at most four R2 operations in flight. A ranking progress wave used at most 13 D1 binding calls. Partial completion used six D1 calls and wrote a 242-byte descriptor. Final publication used 10 D1 calls and wrote a 230-byte descriptor. Each terminal request read the input manifest once and wrote its descriptor once in R2. The report contains per-wave wall time, Node CPU and RSS, D1 calls and available row metadata, and R2 operation and byte counts. These measurements describe local resources.
 
 ### OpenBB wrapper timings
 

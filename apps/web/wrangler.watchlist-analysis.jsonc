@@ -12,7 +12,7 @@
 		"WATCHLIST_ALERTS_MODE": "disabled"
 	},
 	"triggers": { "crons": ["*/5 * * * *"] },
-	"observability": { "enabled": true, "traces": { "enabled": true } },
+	"observability": { "enabled": true, "traces": { "enabled": false } },
 	"d1_databases": [
 		{
 			"binding": "DB",

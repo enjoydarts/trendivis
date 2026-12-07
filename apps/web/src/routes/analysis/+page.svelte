@@ -8,17 +8,20 @@
 		analysisMessages,
 		cohortKey,
 		feedbackKey,
+		holdoutMessages,
 		runStatusKey,
 		strategyLabels
 	} from '$lib/analysis-messages';
 	import type { FixtureRetentionPreview } from '$lib/server/v03/retention';
 	import { localDateTime, messages, number, percent, pricePercent } from '$lib/ui';
 	import type { PageProps } from './$types';
+	import HoldoutResults from './HoldoutResults.svelte';
 
 	let { data, form }: PageProps = $props();
 	let locale = $derived(page.data.locale);
 	let t = $derived(messages[locale]);
 	let a = $derived(analysisMessages[locale]);
+	let h = $derived(holdoutMessages[locale]);
 	let market = $derived(data.market);
 	let session = $derived(data.session);
 	let timeZone = $derived(data.market === 'JP' ? 'Asia/Tokyo' : 'America/New_York');
@@ -27,6 +30,19 @@
 		interactive = true;
 	});
 	let publications = $derived(data.published?.result);
+	let holdoutFields = $derived(form && 'holdoutForm' in form ? form.holdoutForm : null);
+	let holdoutEnabled = $derived(Boolean(holdoutFields || data.backtest?.holdout));
+	let savedHoldout = $derived(data.backtest?.holdout);
+	let validationFrom = $derived(
+		holdoutFields?.validationFrom ?? savedHoldout?.settings.validationFrom ?? ''
+	);
+	let testFrom = $derived(holdoutFields?.testFrom ?? savedHoldout?.settings.testFrom ?? '');
+	let gap = $derived(
+		numberInputValue(holdoutFields?.embargoSessions, savedHoldout?.settings.embargoSessions ?? 2)
+	);
+	let holdoutScore = $derived(
+		numberInputValue(holdoutFields?.scoreThreshold, savedHoldout?.scoreThreshold ?? 60)
+	);
 	let instruments = $derived(new Map(publications?.instruments.map((item) => [item.id, item])));
 	const sampleQuery = '{"version":"v1","where":{"field":"score","op":"gte","value":80}}';
 
@@ -115,6 +131,23 @@
 		return query.size ? `?/${name}&${query}` : `?/${name}`;
 	}
 
+	function numberInputValue(submitted: string | undefined, fallback: number) {
+		if (submitted === undefined) return fallback;
+		const value = Number(submitted);
+		return submitted !== '' && Number.isFinite(value) ? value : undefined;
+	}
+
+	function holdoutLink({ cursor, report }: { cursor?: string | null; report?: string }) {
+		const query = new URLSearchParams(page.url.searchParams);
+		query.delete('/backtest');
+		if (cursor === null) query.delete('holdoutBefore');
+		else if (cursor) query.set('holdoutBefore', cursor);
+		if (report) query.set('backtestId', report);
+		if (data.published) query.set('session', data.published.run.sessionDate);
+		query.set('market', market);
+		return `/analysis?${query}${report ? '#backtest' : '#saved-holdouts'}` as const;
+	}
+
 	function pageLink(index: number) {
 		const params = new URLSearchParams(page.url.searchParams);
 		params.set('page', String(index));
@@ -150,7 +183,7 @@
 	</button>
 </div>
 
-{#if form?.error}
+{#if form?.error && form.error !== 'invalid_holdout'}
 	<p class="feedback negative" role="alert">{a[feedbackKey(form.error, 'runError')]}</p>
 {:else if form?.notice}
 	<p class="feedback" role="status">{a[feedbackKey(form.notice, 'actionDone')]}</p>
@@ -496,96 +529,203 @@
 		</section>
 	</div>
 
-	<section class="panel">
+	<section class="panel" id="backtest" aria-labelledby="backtest-title">
 		<div class="panel-head">
 			<div>
-				<h2>{t.backtest}</h2>
+				<h2 id="backtest-title">{t.backtest}</h2>
 				<p class="small muted">{a.backtestDescription}</p>
 			</div>
-			<form method="POST" action={actionFor('backtest')}>
-				<input type="hidden" name="market" value={data.market} />
-				<input type="hidden" name="session" value={data.session} />
-				<input type="hidden" name="runKey" value={data.published?.run.runKey ?? ''} />
-				<button class="button" disabled={!data.published}>{a.evaluate}</button>
-			</form>
 		</div>
+		<form class="panel-body backtest-form" method="POST" action={actionFor('backtest')}>
+			<input type="hidden" name="market" value={data.market} />
+			<input type="hidden" name="session" value={data.session} />
+			<input type="hidden" name="runKey" value={data.published?.run.runKey ?? ''} />
+			<div class="backtest-modes">
+				<label>
+					<input
+						type="checkbox"
+						name="historicalUniverse"
+						value="true"
+						checked={holdoutEnabled || Boolean(data.backtest?.historicalUniverse)}
+						disabled={!data.published || holdoutEnabled}
+					/>
+					{a.historicalBacktest}
+				</label>
+				<label>
+					<input
+						type="checkbox"
+						name="holdout"
+						value="true"
+						bind:checked={holdoutEnabled}
+						disabled={!data.published}
+					/>
+					{h.enable}
+				</label>
+				{#if !holdoutEnabled}
+					<button type="submit" class="button" disabled={!data.published}>{a.evaluate}</button>
+				{/if}
+			</div>
+			{#if holdoutEnabled}
+				<fieldset class="holdout-fields" aria-describedby="holdout-dates-hint">
+					<legend class="small">{h.settings}</legend>
+					<p id="holdout-dates-hint" class="muted small">{h.datesHint}</p>
+					{#if form?.error === 'invalid_holdout'}
+						<p class="feedback negative" role="alert">{a.invalidHoldout}</p>
+					{/if}
+					<div class="holdout-inputs">
+						<label
+							>{h.validationFrom}<input
+								type="date"
+								name="validationFrom"
+								bind:value={validationFrom}
+							/></label
+						>
+						<label>{h.testFrom}<input type="date" name="testFrom" bind:value={testFrom} /></label>
+						<label
+							>{h.embargo}<input
+								type="number"
+								name="embargoSessions"
+								min="0"
+								step="1"
+								bind:value={gap}
+								required
+							/></label
+						>
+						<label
+							>{h.score}<input
+								type="number"
+								name="scoreThreshold"
+								min="0"
+								max="100"
+								step="any"
+								bind:value={holdoutScore}
+								required
+							/></label
+						>
+					</div>
+				</fieldset>
+				<button type="submit" class="button" disabled={!data.published}>{a.evaluate}</button>
+			{/if}
+		</form>
 		{#if data.backtest}
 			{@const backtest = data.backtest}
-			<dl class="panel-body metrics">
-				<div>
-					<dt>{a.completedOutcomes}</dt>
-					<dd>{number(backtest.rows.filter((row) => row.status === 'complete').length, locale)}</dd>
-				</div>
-				<div>
-					<dt>{a.transactionCost}</dt>
-					<dd>{number(backtest.costBps, locale, 2)}</dd>
-				</div>
-				<div>
-					<dt>{a.slippage}</dt>
-					<dd>{number(backtest.slippageBps, locale, 2)}</dd>
-				</div>
-				<div>
-					<dt>{a.scoreThreshold}</dt>
-					<dd>{number(backtest.scoreThreshold, locale, 1)}</dd>
-				</div>
-			</dl>
-			<div class="table-wrap">
-				<table class="table">
-					<thead
-						><tr>
-							<th scope="col">{t.horizon}</th><th scope="col">{t.coverage}</th><th scope="col"
-								>{t.outcomesPending}</th
-							>
-							<th scope="col">{a.meanNetReturn}</th><th scope="col">{t.benchmark}</th><th
-								scope="col">{t.accuracy}</th
-							>
-						</tr></thead
-					>
-					<tbody>
-						{#each backtest.horizons as horizon (horizon.horizon)}
-							<tr>
-								<td class="numeric">{horizon.horizon}</td>
-								<td class="numeric"
-									>{horizon.count}/{horizon.total} · {percent(horizon.coverage, locale)}</td
-								>
-								<td class="numeric">{number(horizon.pending, locale)}</td>
-								<td class="numeric">{pricePercent(horizon.meanPct, locale, true)}</td>
-								<td class="numeric">{pricePercent(horizon.meanBenchmarkExcessPct, locale, true)}</td
-								>
-								<td class="numeric">{percent(horizon.directionalAccuracy, locale)}</td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			</div>
-			<details class="panel-body limitations">
-				<summary>{a.backtestCohorts}</summary>
+			{#if backtest.historicalUniverse}
+				{@const history = backtest.historicalUniverse}
+				<section class="panel-body" aria-labelledby="historical-backtest-title">
+					<h3 id="historical-backtest-title">{a.historicalReplay}</h3>
+					<dl class="metrics">
+						<div>
+							<dt>{a.historicalSessions}</dt>
+							<dd>{number(history.sessions, locale)}</dd>
+						</div>
+						<div>
+							<dt>{a.historicalMembers}</dt>
+							<dd>
+								{number(history.minimumMembers, locale)}–{number(history.maximumMembers, locale)}
+							</dd>
+						</div>
+						<div>
+							<dt>{a.historicalDelistings}</dt>
+							<dd>{number(history.delistedInstruments, locale)}</dd>
+						</div>
+						<div>
+							<dt>{a.historicalDelistingCensored}</dt>
+							<dd>
+								{number(
+									backtest.rows.filter(
+										(row) => row.status === 'censored' && row.reason === 'delisted'
+									).length,
+									locale
+								)}
+							</dd>
+						</div>
+					</dl>
+				</section>
+			{/if}
+			{#if backtest.holdout}
+				<HoldoutResults holdout={backtest.holdout} {locale} {timeZone} />
+			{:else}
+				<dl class="panel-body metrics">
+					<div>
+						<dt>{a.completedOutcomes}</dt>
+						<dd>
+							{number(backtest.rows.filter((row) => row.status === 'complete').length, locale)}
+						</dd>
+					</div>
+					<div>
+						<dt>{a.transactionCost}</dt>
+						<dd>{number(backtest.costBps, locale, 2)}</dd>
+					</div>
+					<div>
+						<dt>{a.slippage}</dt>
+						<dd>{number(backtest.slippageBps, locale, 2)}</dd>
+					</div>
+					<div>
+						<dt>{a.scoreThreshold}</dt>
+						<dd>{number(backtest.scoreThreshold, locale, 1)}</dd>
+					</div>
+				</dl>
 				<div class="table-wrap">
 					<table class="table">
 						<thead
 							><tr>
-								<th scope="col">{a.backtestCohorts}</th><th scope="col">{a.candidates}</th>
-								{#each backtest.horizons as horizon (horizon.horizon)}
-									<th scope="col">{horizon.horizon} {t.sessions}</th>
-								{/each}
+								<th scope="col">{t.horizon}</th><th scope="col">{t.coverage}</th><th scope="col"
+									>{t.outcomesPending}</th
+								>
+								<th scope="col">{t.censored}</th>
+								<th scope="col">{a.meanNetReturn}</th><th scope="col">{t.benchmark}</th><th
+									scope="col">{t.accuracy}</th
+								>
 							</tr></thead
 						>
 						<tbody>
-							{#each backtest.cohorts as cohort (cohort.kind)}
+							{#each backtest.horizons as horizon (horizon.horizon)}
 								<tr>
-									<td>{a[cohortKey[cohort.kind]]}</td>
+									<td class="numeric">{horizon.horizon}</td>
 									<td class="numeric"
-										>{cohort.observationCount}/{cohort.baselineObservationCount}</td
+										>{horizon.count}/{horizon.total} · {percent(horizon.coverage, locale)}</td
 									>
-									{#each cohort.horizons as horizon (horizon.horizon)}
-										<td class="numeric">{pricePercent(horizon.meanPct, locale, true)}</td>
-									{/each}
+									<td class="numeric">{number(horizon.pending, locale)}</td>
+									<td class="numeric">{number(horizon.censored, locale)}</td>
+									<td class="numeric">{pricePercent(horizon.meanPct, locale, true)}</td>
+									<td class="numeric"
+										>{pricePercent(horizon.meanBenchmarkExcessPct, locale, true)}</td
+									>
+									<td class="numeric">{percent(horizon.directionalAccuracy, locale)}</td>
 								</tr>
 							{/each}
 						</tbody>
 					</table>
 				</div>
-			</details>
+				<details class="panel-body limitations">
+					<summary>{a.backtestCohorts}</summary>
+					<div class="table-wrap">
+						<table class="table">
+							<thead
+								><tr>
+									<th scope="col">{a.backtestCohorts}</th><th scope="col">{a.candidates}</th>
+									{#each backtest.horizons as horizon (horizon.horizon)}
+										<th scope="col">{horizon.horizon} {t.sessions}</th>
+									{/each}
+								</tr></thead
+							>
+							<tbody>
+								{#each backtest.cohorts as cohort (cohort.kind)}
+									<tr>
+										<td>{a[cohortKey[cohort.kind]]}</td>
+										<td class="numeric"
+											>{cohort.observationCount}/{cohort.baselineObservationCount}</td
+										>
+										{#each cohort.horizons as horizon (horizon.horizon)}
+											<td class="numeric">{pricePercent(horizon.meanPct, locale, true)}</td>
+										{/each}
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+				</details>
+			{/if}
 			{#if backtest.limitations.length}
 				<details class="panel-body limitations">
 					<summary>{a.limitations}</summary>
@@ -598,6 +738,74 @@
 			{/if}
 		{/if}
 	</section>
+	{#if data.savedHoldouts?.items.length}
+		<section class="panel" id="saved-holdouts" aria-labelledby="saved-holdout-title">
+			<div class="panel-head"><h2 id="saved-holdout-title">{h.saved}</h2></div>
+			<!-- Keyboard users can scroll this labelled table container. -->
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+			<div class="table-wrap saved-holdout-table" role="region" aria-label={h.pages} tabindex="0">
+				<table class="table" aria-labelledby="saved-holdout-title">
+					<thead>
+						<tr>
+							<th scope="col">{h.validationFrom}</th>
+							<th scope="col">{h.testFrom}</th>
+							<th scope="col">{h.embargo}</th>
+							<th scope="col">{h.score}</th>
+							<th scope="col">{a.transactionCost}</th>
+							<th scope="col">{a.slippage}</th>
+							<th scope="col">{h.labelAsOf}</th>
+							<th scope="col">{h.savedAt}</th>
+							<th scope="col">{h.openReport}</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each data.savedHoldouts.items as item (item.id)}
+							<tr>
+								<td class="numeric"
+									><time datetime={item.validationFrom}>{item.validationFrom}</time></td
+								>
+								<td class="numeric"><time datetime={item.testFrom}>{item.testFrom}</time></td>
+								<td class="numeric">{number(item.embargoSessions, locale)}</td>
+								<td class="numeric">{number(item.scoreThreshold, locale, 2)}</td>
+								<td class="numeric">{number(item.costBps, locale, 2)}</td>
+								<td class="numeric">{number(item.slippageBps, locale, 2)}</td>
+								<td
+									><time datetime={item.asOf}>{localDateTime(item.asOf, timeZone, locale)}</time
+									></td
+								>
+								<td
+									><time datetime={item.createdAt}
+										>{localDateTime(item.createdAt, timeZone, locale)}</time
+									></td
+								>
+								<td
+									><a
+										class="text-link"
+										href={resolve(holdoutLink({ report: item.id }))}
+										aria-current={page.url.searchParams.get('backtestId') === item.id
+											? 'true'
+											: undefined}>{h.openReport}</a
+									></td
+								>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+			{#if data.holdoutBefore || data.savedHoldouts.older}
+				<nav class="panel-body saved-holdout-nav" aria-label={h.pages}>
+					{#if data.holdoutBefore}
+						<a class="text-link" href={resolve(holdoutLink({ cursor: null }))}>{h.latest}</a>
+					{/if}
+					{#if data.savedHoldouts.older}
+						<a class="text-link" href={resolve(holdoutLink({ cursor: data.savedHoldouts.older }))}
+							>{h.older}</a
+						>
+					{/if}
+				</nav>
+			{/if}
+		</section>
+	{/if}
 	<details class="panel retention">
 		<summary class="panel-body">{a.retention}</summary>
 		<div class="panel-body retention-body">
@@ -688,6 +896,59 @@
 </div>
 
 <style>
+	.backtest-form {
+		display: grid;
+		justify-items: start;
+		gap: 12px;
+	}
+	.backtest-modes {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 8px 14px;
+	}
+	.backtest-modes label {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		min-height: 44px;
+	}
+	.backtest-modes input {
+		width: 1rem;
+		min-height: 0;
+		margin: 0;
+	}
+	.holdout-fields {
+		width: 100%;
+		min-width: 0;
+		margin: 0;
+		border: 1px solid var(--border);
+		border-radius: 7px;
+		padding: 10px 12px 12px;
+	}
+	.holdout-fields legend {
+		padding-inline: 4px;
+		font-weight: 650;
+	}
+	.holdout-fields p {
+		margin: 0 0 10px;
+	}
+	.holdout-inputs {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 154px), 1fr));
+		gap: 10px;
+	}
+	.saved-holdout-table {
+		overflow-x: auto;
+	}
+	.saved-holdout-table table {
+		min-width: 50rem;
+	}
+	.saved-holdout-nav {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 10px 20px;
+	}
 	.feedback {
 		margin-block: 0 16px;
 		font-size: 13px;
@@ -849,8 +1110,7 @@
 		}
 	}
 	@media (max-width: 520px) {
-		.page-heading,
-		.panel-head:has(form) {
+		.page-heading {
 			flex-wrap: wrap;
 		}
 	}

@@ -40,7 +40,12 @@ before(async () => {
 		'002_analysis_batch',
 		'020_analysis_source',
 		'021_analysis_scope',
-		'025_watchlist_chunk_results'
+		'025_watchlist_chunk_results',
+		'027_private_watchlist_outcomes',
+		'028_private_watchlist_evaluations',
+		'031_watchlist_chunk_frontiers',
+		'039_private_watchlist_cohorts',
+		'043_private_watchlist_holdouts'
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${filename}.sql`, import.meta.url),
@@ -155,6 +160,7 @@ test('only active watchlist runs may commit validated part references', async ()
 			status: 'invalid_lease'
 		});
 		assert.deepEqual(await store.list(runKey, 1), []);
+		await assert.rejects(store.nextUnfinished(runKey, 1, 1), /watchlist run/i);
 	}
 	const { runKey } = await watchlist.enqueue(input('3'));
 	assert.deepEqual(await store.save(runKey, 'missing', 0, firstHash, false), {
@@ -164,6 +170,11 @@ test('only active watchlist runs may commit validated part references', async ()
 	await assert.rejects(store.list(runKey, 0), /attempt/i);
 	await assert.rejects(store.get(runKey, -1, 1), /part index/i);
 	await assert.rejects(store.save(runKey, 'missing', 0, firstHash.toUpperCase(), false), /hash/i);
+	await assert.rejects(store.nextUnfinished('invalid-key', 1, 1), /run key/i);
+	await assert.rejects(store.nextUnfinished(runKey, 0, 1), /attempt/i);
+	for (const count of [0, 1.5, 801]) {
+		await assert.rejects(store.nextUnfinished(runKey, 1, count), /part count/i);
+	}
 });
 
 test('retrying a partially completed run keeps finished chunks and reopens failed chunks', async () => {
@@ -211,4 +222,84 @@ test('compares current and microsecond lease expiry timestamps at the exact boun
 	assert.deepEqual(await store.save(runKey, lease.leaseToken, 0, firstHash, false), {
 		status: 'invalid_lease'
 	});
+});
+
+test('finds the first gap in sparse results, reusing successes and reopening prior failures', async () => {
+	const { runKey } = await watchlist.enqueue({
+		...input('6'),
+		eligibleInstrumentIds: [instrumentId, 'jquants:83060', 'jquants:11110', 'jquants:22220']
+	});
+	const lease = await watchlist.claim(runKey);
+	assert.ok(lease);
+	assert.equal(await store.nextUnfinished(runKey, 1, 4), 0);
+	await store.save(runKey, lease.leaseToken, 2, thirdHash, false);
+	await store.save(runKey, lease.leaseToken, 1, secondHash, true);
+	assert.equal(await store.nextUnfinished(runKey, 1, 4), 0);
+	await store.save(runKey, lease.leaseToken, 0, firstHash, false);
+	assert.deepEqual(
+		await Promise.all([store.nextUnfinished(runKey, 1, 4), store.nextUnfinished(runKey, 1, 4)]),
+		[3, 3]
+	);
+	await store.save(runKey, lease.leaseToken, 3, firstHash, false);
+	assert.equal(await store.nextUnfinished(runKey, 1, 4), null);
+	now += 100;
+	const replacement = await watchlist.claim(runKey);
+	assert.ok(replacement);
+	assert.equal(replacement.run.attempts, 2);
+	await assert.rejects(store.nextUnfinished(runKey, 1, 4), /attempt/i);
+	await assert.rejects(store.nextUnfinished(runKey, 2, 3), /part count/i);
+	assert.equal(await store.nextUnfinished(runKey, 2, 4), 1);
+	await store.save(runKey, replacement.leaseToken, 1, thirdHash, false);
+	assert.equal(await store.nextUnfinished(runKey, 2, 4), null);
+});
+
+test('walks the maximum persisted frontier without mistaking a covered prefix for completion', async () => {
+	const partCount = 800;
+	const gap = 397;
+	const { runKey } = await watchlist.enqueue({
+		...input('7'),
+		eligibleInstrumentIds: Array.from(
+			{ length: partCount },
+			(_, index) => `jquants:${10000 + index}`
+		)
+	});
+	const original = await watchlist.claim(runKey);
+	assert.ok(original);
+	await db
+		.prepare(
+			`WITH RECURSIVE parts(part_index) AS (
+				SELECT 0
+				UNION ALL SELECT part_index + 1 FROM parts WHERE part_index < ?1 - 1
+			)
+			INSERT INTO watchlist_chunk_results (run_key, part_index, attempt, artifact_sha256, failed)
+			SELECT ?2, part_index, 1, ?3, part_index = ?4 FROM parts`
+		)
+		.bind(partCount, runKey, firstHash, gap)
+		.run();
+	assert.equal(await store.nextUnfinished(runKey, 1, partCount), null);
+
+	now += 100;
+	const replacement = await watchlist.claim(runKey);
+	assert.ok(replacement);
+	assert.equal(await store.nextUnfinished(runKey, 2, partCount), gap);
+	assert.deepEqual(
+		(
+			await db
+				.prepare(
+					'SELECT attempt, next_part_index FROM watchlist_chunk_frontiers WHERE run_key = ? ORDER BY attempt'
+				)
+				.bind(runKey)
+				.all()
+		).results,
+		[
+			{ attempt: 1, next_part_index: partCount },
+			{ attempt: 2, next_part_index: gap }
+		]
+	);
+	assert.equal(
+		(await store.save(runKey, replacement.leaseToken, gap, secondHash, false)).status,
+		'saved'
+	);
+	assert.equal(await store.nextUnfinished(runKey, 2, partCount), null);
+	assert.equal(await store.nextUnfinished(runKey, 2, partCount), null);
 });

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import type { Instrument, Market } from '@trendivis/contracts';
@@ -10,7 +11,12 @@ import {
 	type AnalysisScope
 } from '../../apps/web/src/lib/server/v03/batch.ts';
 import { PrivateResearchWorkspace } from '../../apps/web/src/lib/server/v03/private-research.ts';
+import {
+	buildPrivateResearchInput,
+	mockPrivateResearch
+} from '../../apps/web/src/lib/server/v03/private-research-report.ts';
 import type { ChunkedWatchlistPublication } from '../../apps/web/src/lib/server/v03/watchlist-chunk-analysis.ts';
+import { WatchlistPublicationReader } from '../../apps/web/src/lib/server/v03/watchlist-publication.ts';
 
 const runtime = new Miniflare({
 	modules: true,
@@ -36,18 +42,23 @@ before(async () => {
 		'003_analysis_research.sql',
 		'020_analysis_source.sql',
 		'021_analysis_scope.sql',
-		'026_private_watchlist_research.sql'
+		'025_watchlist_chunk_results.sql',
+		'026_private_watchlist_research.sql',
+		'032_watchlist_rank_values.sql',
+		'033_watchlist_ranked_parts.sql',
+		'035_watchlist_ranking_index.sql',
+		'036_watchlist_publication_reads.sql',
+		'040_private_research_availability.sql'
 	]) {
 		const migration = await readFile(
 			new URL(`../../migrations/${filename}`, import.meta.url),
 			'utf8'
 		);
-		await db.batch(
-			migration
-				.split(';')
-				.filter((sql) => sql.trim())
-				.map((sql) => db.prepare(sql))
-		);
+		const statements =
+			filename === '040_private_research_availability.sql'
+				? migration.split(/\n\s*\n/)
+				: migration.split(';');
+		await db.batch(statements.filter((sql) => sql.trim()).map((sql) => db.prepare(sql)));
 	}
 	research = new PrivateResearchWorkspace(db, bucket, { now: () => now });
 });
@@ -78,6 +89,7 @@ async function publish(
 		market?: Market;
 		partial?: boolean;
 		instrumentIds?: readonly string[];
+		missingEvidenceIds?: readonly string[];
 		strategyVersion?: string;
 		inputCutoffAt?: string;
 	} = {}
@@ -163,7 +175,10 @@ async function publish(
 				instruments,
 				rankings,
 				events: rankings
-					.filter(({ direction }) => direction !== 'conflict')
+					.filter(
+						({ direction, instrument_id }) =>
+							direction !== 'conflict' && !options.missingEvidenceIds?.includes(instrument_id)
+					)
 					.map((candidate) => ({
 						event_id: candidate.event_ids[0],
 						instrument_id: candidate.instrument_id,
@@ -361,4 +376,227 @@ test('accepts the first review for a pinned ranking after a newer same-session p
 	});
 	assert.equal((await research.overview(corrected, 'en', ids[0])).report, null);
 	assert.equal((await research.overview(null, 'en')).usage.used, 1);
+});
+
+test('attests prospective review availability with a fresh clock after saving the report', async () => {
+	const createdAt = '2027-05-01T23:59:59.999Z';
+	const availableAt = '2027-05-02T00:00:00.001Z';
+	let tick = 0;
+	const reviewing = new PrivateResearchWorkspace(db, bucket, {
+		now: () => new Date(tick++ === 0 ? createdAt : availableAt)
+	});
+	await reviewing.setEnabled(true, 50);
+	const published = await publish('7', { strategyVersion: 'test-strategy/availability' });
+	const report = await reviewing.review(published, ids[0], 'en');
+	assert.equal(report.createdAt, createdAt);
+	assert.equal(report.availableAt, availableAt);
+	const saved = await db
+		.prepare(
+			`SELECT research_day, availability_version, available_at, output_hash, output_en_json, output_ja_json
+			FROM private_research_reviews WHERE run_key = ?`
+		)
+		.bind(published)
+		.first<{
+			research_day: string;
+			availability_version: number;
+			available_at: string;
+			output_hash: string;
+			output_en_json: string;
+			output_ja_json: string;
+		}>();
+	assert.ok(saved);
+	assert.equal(saved.research_day, '2027-05-01');
+	assert.equal(saved.availability_version, 1);
+	assert.equal(saved.available_at, availableAt);
+	const bytes = new TextEncoder().encode(
+		JSON.stringify([JSON.parse(saved.output_en_json), JSON.parse(saved.output_ja_json)])
+	);
+	const expectedHash = Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');
+	assert.equal(saved.output_hash, expectedHash);
+	assert.equal((await reviewing.review(published, ids[0], 'ja')).availableAt, availableAt);
+});
+
+test('recovers an interrupted post-commit witness once without upgrading legacy rows', async () => {
+	const createdAt = '2027-06-01T00:00:00.000Z';
+	let clock = createdAt;
+	const reviewing = new PrivateResearchWorkspace(db, bucket, { now: () => new Date(clock) });
+	await reviewing.setEnabled(true, 50);
+	const published = await publish('8', {
+		strategyVersion: 'test-strategy/interrupted-availability'
+	});
+	await db
+		.prepare(
+			`CREATE TRIGGER interrupt_review_availability BEFORE UPDATE OF available_at ON private_research_reviews
+			BEGIN SELECT RAISE(ABORT, 'injected availability failure'); END`
+		)
+		.run();
+	try {
+		await assert.rejects(reviewing.review(published, ids[0]), /injected availability failure/);
+		const overview = await reviewing.overview(published, 'en', ids[0]);
+		const saved = overview.report;
+		assert.equal(saved?.createdAt, createdAt);
+		assert.equal(saved.availableAt, null);
+		assert.deepEqual(overview.pendingAvailabilityInstrumentIds, [ids[0]]);
+		assert.equal((await reviewing.overview(null, 'en')).usage.used, 1);
+	} finally {
+		await db.prepare('DROP TRIGGER IF EXISTS interrupt_review_availability').run();
+	}
+	clock = '2027-06-01T00:00:02.000Z';
+	const [english, japanese] = await Promise.all([
+		reviewing.review(published, ids[0], 'en'),
+		reviewing.review(published, ids[0], 'ja')
+	]);
+	assert.equal(english.availableAt, clock);
+	assert.equal(japanese.availableAt, clock);
+	assert.equal(english.createdAt, createdAt);
+	assert.deepEqual(
+		(await reviewing.overview(published, 'en')).pendingAvailabilityInstrumentIds,
+		[]
+	);
+	assert.equal((await reviewing.overview(null, 'en')).usage.used, 1);
+	clock = '2027-06-01T00:00:03.000Z';
+	assert.equal((await reviewing.review(published, ids[0])).availableAt, english.availableAt);
+
+	const legacy = await publish('9', { strategyVersion: 'test-strategy/legacy-availability' });
+	const original = await reviewing.review(legacy, ids[0]);
+	// Reinsert only the columns available before migration 040.
+	const legacyFields = `run_key, instrument_id, market, session_date, strategy_version, input_hash,
+		research_day, created_at, model_id, prompt_version, policy_status, input_json, output_en_json,
+		output_ja_json, token_count, cost_microusd`;
+	await db
+		.prepare(
+			`INSERT OR REPLACE INTO private_research_reviews (${legacyFields})
+			SELECT ${legacyFields} FROM private_research_reviews
+			WHERE run_key = ? AND instrument_id = ?`
+		)
+		.bind(legacy, ids[0])
+		.run();
+	clock = '2027-06-01T00:00:04.000Z';
+	assert.deepEqual(await reviewing.review(legacy, ids[0]), { ...original, availableAt: null });
+	const legacyOverview = await reviewing.overview(legacy, 'en', ids[0]);
+	assert.equal(legacyOverview.report?.availableAt, null);
+	assert.deepEqual(legacyOverview.pendingAvailabilityInstrumentIds, []);
+	assert.equal((await reviewing.overview(null, 'en')).usage.used, 2);
+});
+
+test('protects the saved prospective review and its established availability from D1 updates', async () => {
+	const reviewing = new PrivateResearchWorkspace(db, bucket, {
+		now: () => new Date('2027-07-01T00:00:00.000Z')
+	});
+	await reviewing.setEnabled(true, 50);
+	const published = await publish('a', { strategyVersion: 'test-strategy/immutable-review' });
+	const saved = await reviewing.review(published, ids[0]);
+	for (const assignment of [
+		"output_en_json = '{}'",
+		"input_json = '{}'",
+		`input_hash = '${'a'.repeat(64)}'`,
+		`output_hash = '${'b'.repeat(64)}'`,
+		"research_day = '2027-07-02'",
+		"created_at = '2027-06-30T00:00:00.000Z'",
+		"session_date = '2026-12-03'",
+		'availability_version = NULL, output_hash = NULL'
+	]) {
+		await assert.rejects(
+			db
+				.prepare(`UPDATE private_research_reviews SET ${assignment} WHERE run_key = ?`)
+				.bind(published)
+				.run(),
+			/private_research_review_immutable/
+		);
+	}
+	for (const value of ['2027-07-01T00:00:01.000Z', null]) {
+		await assert.rejects(
+			db
+				.prepare('UPDATE private_research_reviews SET available_at = ? WHERE run_key = ?')
+				.bind(value, published)
+				.run(),
+			/private_research_availability_immutable/
+		);
+	}
+	assert.deepEqual((await reviewing.overview(published, 'en', ids[0])).report, saved);
+});
+
+test('skips a top ranked row without verified evidence before choosing five review candidates', async () => {
+	now = new Date('2027-04-01T00:00:00Z');
+	await research.setEnabled(true, 50);
+	const published = await publish('6', {
+		strategyVersion: 'test-strategy/skip',
+		missingEvidenceIds: [ids[0]]
+	});
+	await assert.rejects(research.review(published, ids[0]), { code: 'research_candidate' });
+	await assert.rejects(research.review(published, ids[6]), { code: 'research_candidate' });
+	const reviewed = await research.review(published, ids[5]);
+	assert.equal(reviewed.runKey, published);
+	assert.equal(reviewed.instrumentId, ids[5]);
+	assert.ok(reviewed.evidence.some(({ kind }) => kind === 'signal'));
+	assert.equal((await research.overview(published, 'en')).usage.used, 1);
+});
+
+test('uses the compact shortlist and revalidates only the selected candidate evidence', async (t) => {
+	now = new Date('2027-04-02T00:00:00Z');
+	await research.setEnabled(true, 50);
+	const runKey = await publish('7', { strategyVersion: 'test-strategy/compact' });
+	const batch = new AnalysisBatchStore<ChunkedWatchlistPublication>(db, bucket, {
+		source: 'private',
+		scope: 'watchlist'
+	});
+	const pinned = await batch.getResult(runKey);
+	assert.ok(pinned?.run.publishedAt);
+	const { run, result } = pinned;
+	const publishedAt = pinned.run.publishedAt;
+	const expected = buildPrivateResearchInput(run, result, ids[2]);
+	assert.ok(expected);
+	const reads: string[] = [];
+	let mismatched = true;
+	t.mock.method(
+		WatchlistPublicationReader.prototype,
+		'open',
+		async ({ runKey: requested }: { runKey?: string }) => {
+			assert.equal(requested, runKey);
+			return {
+				run,
+				publishedAt,
+				stale: false,
+				header: {
+					market: 'JP',
+					session,
+					strategyVersion: run.strategyVersion,
+					benchmark: result.benchmark,
+					requested: ids.length,
+					included: ids.length,
+					excludedCount: 0,
+					researchCandidateIds: ids.slice(0, 5)
+				},
+				async evidence(id: string) {
+					reads.push(id);
+					return {
+						instrument: result.instruments.find((item) => item.id === id) ?? null,
+						row: result.analysis.instruments.find((item) => item.instrument_id === id) ?? null,
+						ranking: result.analysis.rankings.find((item) => item.instrument_id === id) ?? null,
+						events: result.analysis.events
+							.filter((item) => item.instrument_id === id)
+							.map((item) => (mismatched ? { ...item, data_revision: 'incorrect-revision' } : item))
+					};
+				}
+			};
+		}
+	);
+	const compact = new PrivateResearchWorkspace(
+		db,
+		{
+			get: async () => assert.fail('compact research cannot read the whole batch snapshot'),
+			put: bucket.put.bind(bucket)
+		},
+		{ now: () => now }
+	);
+	await assert.rejects(compact.review(runKey, ids[5]), { code: 'research_candidate' });
+	assert.deepEqual(reads, []);
+	await assert.rejects(compact.review(runKey, ids[2]), { code: 'research_candidate' });
+	assert.deepEqual(reads, [ids[2]]);
+	assert.equal((await compact.overview(null, 'en')).usage.used, 0);
+	mismatched = false;
+	const report = await compact.review(runKey, ids[2], 'ja');
+	assert.deepEqual(reads, [ids[2], ids[2]]);
+	assert.deepEqual(report.evidence, expected.evidence);
+	assert.deepEqual(report.output, mockPrivateResearch(expected, 'ja'));
 });

@@ -1,4 +1,5 @@
 import type { Market, SignalEvent } from '@trendivis/contracts';
+import { PrivateWatchlistAvailability } from './private-watchlist-availability.ts';
 
 export type AnalysisRunStatus = 'queued' | 'active' | 'complete' | 'partial' | 'failed';
 export type AnalysisSource = 'fixture' | 'private';
@@ -53,6 +54,32 @@ export interface AnalysisBatchResult<TResult> {
 	candidateCount: number;
 	result: TResult;
 	failures?: Readonly<Record<string, string>>;
+}
+
+export interface WatchlistCompactPublicationDescriptor {
+	format: 'watchlist-indexed-v1';
+	manifestHash: string;
+	partCount: number;
+}
+
+export interface AnalysisCompactBatchResult {
+	manifestHash: string;
+	partCount: number;
+	candidateCount: number;
+	result: WatchlistCompactPublicationDescriptor;
+}
+
+export interface WatchlistCompactPartialDescriptor {
+	format: 'watchlist-partial-v1';
+	manifestHash: string;
+	partCount: number;
+	attempt: number;
+}
+
+export interface AnalysisCompactPartialBatchResult {
+	manifestHash: string;
+	partCount: number;
+	result: WatchlistCompactPartialDescriptor;
 }
 
 export interface AnalysisPublished<TResult> {
@@ -120,6 +147,7 @@ interface RunRow {
 }
 
 const snapshotVersion = 1;
+const publicationEventBindingLimit = 512 * 1024;
 const positiveInteger = (value: number) => Number.isSafeInteger(value) && value > 0;
 const isoAt = (msec: number) => new Date(msec).toISOString();
 
@@ -150,6 +178,27 @@ async function digest(bytes: ArrayBuffer): Promise<string> {
 
 function encode(value: unknown): ArrayBuffer {
 	return new TextEncoder().encode(JSON.stringify(value)).buffer;
+}
+
+function* publicationEventPayloads(events: readonly SignalEvent[]) {
+	const encoder = new TextEncoder();
+	let group: string[] = [];
+	let bytes = 2; // The opening and closing brackets.
+	for (const event of events) {
+		const serialized = JSON.stringify(event);
+		const size = encoder.encode(serialized).byteLength;
+		if (size + 2 > publicationEventBindingLimit) {
+			throw new Error('Publication event exceeds the D1 binding budget');
+		}
+		if (bytes + 1 + size > publicationEventBindingLimit && group.length) {
+			yield `[${group.join(',')}]`;
+			group = [];
+			bytes = 2;
+		}
+		bytes += size + (group.length ? 1 : 0);
+		group.push(serialized);
+	}
+	if (group.length) yield `[${group.join(',')}]`;
 }
 
 function toRun(row: RunRow): AnalysisRun {
@@ -384,15 +433,21 @@ export class AnalysisBatchStore<TResult> {
 		return isoAt(now + Math.ceil(backoff * (0.5 + this.random() * 0.5)));
 	}
 
-	async retry(runKey: string): Promise<AnalysisRun | null> {
+	async retry(
+		runKey: string,
+		{ expectedAttempt }: { expectedAttempt?: number } = {}
+	): Promise<AnalysisRun | null> {
+		if (expectedAttempt !== undefined && !positiveInteger(expectedAttempt)) {
+			throw new Error('Invalid expected analysis attempt');
+		}
 		const row = await this.db
 			.prepare(
 				`UPDATE analysis_runs SET status = 'queued', completion_token = NULL
-			WHERE run_key = ? AND status IN ('partial', 'failed') AND retry_after_at IS NOT NULL
-				AND attempts < ? AND source = ? AND scope = ?
+			WHERE run_key = ?1 AND status IN ('partial', 'failed') AND retry_after_at IS NOT NULL
+				AND attempts < ?2 AND source = ?3 AND scope = ?4 AND (?5 IS NULL OR attempts = ?5)
 			RETURNING *`
 			)
-			.bind(runKey, this.maxAttempts, this.source, this.scope)
+			.bind(runKey, this.maxAttempts, this.source, this.scope, expectedAttempt ?? null)
 			.first<RunRow>();
 		return row && toRun(row);
 	}
@@ -422,7 +477,7 @@ export class AnalysisBatchStore<TResult> {
 
 	async getCompletedAttempt(runKey: string, leaseToken: string): Promise<AnalysisRun | null> {
 		const row = await this.completedAttempt(runKey, leaseToken).first<RunRow>();
-		return row && toRun(row);
+		return row ? this.confirmPublication(row) : null;
 	}
 
 	async fail(
@@ -463,7 +518,7 @@ export class AnalysisBatchStore<TResult> {
 	): Promise<AnalysisRun | null> {
 		const before = await this.findRun(runKey);
 		if (!before) return null;
-		if (before.completion_token === leaseToken) return toRun(before);
+		if (before.completion_token === leaseToken) return this.confirmPublication(before);
 		if (!this.ownsLease(before, leaseToken, isoAt(this.now()))) return null;
 
 		const eligible = toRun(before).eligibleInstrumentIds;
@@ -501,13 +556,7 @@ export class AnalysisBatchStore<TResult> {
 				: undefined;
 		const bytes = encode({ version: snapshotVersion, runKey, result: output.result });
 		const sha256 = await digest(bytes);
-		const snapshotKey = this.snapshotKey(before, sha256);
-		const saved = await this.bucket.put(snapshotKey, bytes, {
-			sha256,
-			onlyIf: { etagDoesNotMatch: '*' },
-			httpMetadata: { contentType: 'application/json' }
-		});
-		if (!saved) await this.readSnapshot(before, snapshotKey, sha256);
+		const snapshotKey = await this.storeSnapshot(before, bytes, sha256);
 
 		const now = this.now();
 		const at = isoAt(now);
@@ -547,8 +596,258 @@ export class AnalysisBatchStore<TResult> {
 		];
 		if (status === 'complete') statements.push(this.advanceMarketPublication(runKey, leaseToken));
 		if (events?.length)
-			statements.push(...this.capturePublication(runKey, leaseToken, sha256, events));
+			statements.push(
+				...this.capturePublication(runKey, leaseToken, sha256, events),
+				this.indexOutcomes(runKey, leaseToken, sha256)
+			);
 		return this.finishAttempt(statements, runKey, leaseToken);
+	}
+
+	async finishCompact(
+		runKey: string,
+		leaseToken: string,
+		output: AnalysisCompactBatchResult
+	): Promise<AnalysisRun | null> {
+		if (this.source !== 'private' || this.scope !== 'watchlist') return null;
+		const before = await this.findRun(runKey);
+		if (before?.market !== 'JP') return null;
+		const { manifestHash, partCount, candidateCount, result } = output;
+		if (
+			manifestHash !== before.input_manifest_hash ||
+			!Number.isSafeInteger(partCount) ||
+			partCount < 1 ||
+			partCount > 800 ||
+			!Number.isSafeInteger(candidateCount) ||
+			candidateCount < 0 ||
+			candidateCount > before.eligible_count ||
+			result?.format !== 'watchlist-indexed-v1' ||
+			result.manifestHash !== manifestHash ||
+			result.partCount !== partCount
+		)
+			throw new Error('Invalid compact watchlist publication descriptor');
+
+		const descriptor: WatchlistCompactPublicationDescriptor = {
+			format: result.format,
+			manifestHash,
+			partCount
+		};
+		const bytes = encode({ version: snapshotVersion, runKey, result: descriptor });
+		const sha256 = await digest(bytes);
+		if (before.completion_token === leaseToken) {
+			return before.status === 'complete' &&
+				before.snapshot_sha256 === sha256 &&
+				before.candidate_count === candidateCount
+				? this.confirmPublication(before)
+				: null;
+		}
+		if (!this.ownsLease(before, leaseToken, isoAt(this.now()))) return null;
+		const snapshotKey = await this.storeSnapshot(before, bytes, sha256);
+		const at = isoAt(this.now());
+		const publicationTime = this.useDatabasePublicationClock
+			? "max(?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+			: '?3';
+		const update = this.db
+			.prepare(
+				`UPDATE analysis_runs AS run SET status = 'complete', lease_token = NULL, lease_expires_at = NULL,
+				completion_token = ?2, finished_at = ?3, published_at = ${publicationTime},
+				completed_count = eligible_count, failed_count = 0, candidate_count = ?4, failures_json = '{}',
+				snapshot_key = ?5, snapshot_sha256 = ?6, retry_after_at = NULL
+			WHERE run_key = ?1 AND status = 'active' AND lease_token = ?2 AND lease_expires_at > ${publicationTime}
+				AND source = 'private' AND scope = 'watchlist' AND market = 'JP' AND input_manifest_hash = ?7
+				AND EXISTS (
+					SELECT 1 FROM watchlist_publication_headers AS header
+					JOIN watchlist_ranking_indexes AS ranking USING (run_key)
+					WHERE header.run_key = run.run_key AND header.manifest_sha256 = run.input_manifest_hash
+						AND header.included_count = run.eligible_count AND ranking.part_count = ?8
+						AND ranking.candidate_count = ?4
+				) AND ?8 = (
+					SELECT count(*) FROM watchlist_staged_event_parts AS part
+					JOIN watchlist_ranked_parts AS ranked USING (run_key, part_index, artifact_sha256)
+					JOIN watchlist_ranking_parts AS ranking USING (run_key, part_index, artifact_sha256)
+					JOIN watchlist_publication_parts AS metadata USING (run_key, part_index, artifact_sha256)
+					WHERE part.run_key = run.run_key AND part.part_index < ?8 AND part.event_count = (
+						SELECT count(*) FROM watchlist_staged_events AS event
+						WHERE event.run_key = part.run_key AND event.part_index = part.part_index
+					)
+				) AND NOT EXISTS (
+					SELECT 1 FROM watchlist_staged_event_parts WHERE run_key = run.run_key AND part_index >= ?8
+				)`
+			)
+			.bind(runKey, leaseToken, at, candidateCount, snapshotKey, sha256, manifestHash, partCount);
+		return this.finishAttempt(
+			[
+				update,
+				this.advanceMarketPublication(runKey, leaseToken),
+				...this.captureStagedEvents(runKey, leaseToken, sha256),
+				this.indexOutcomes(runKey, leaseToken, sha256)
+			],
+			runKey,
+			leaseToken,
+			{ snapshotHash: sha256, candidateCount }
+		);
+	}
+
+	async finishCompactPartial(
+		runKey: string,
+		leaseToken: string,
+		output: AnalysisCompactPartialBatchResult
+	): Promise<AnalysisRun | null> {
+		if (this.source !== 'private' || this.scope !== 'watchlist') return null;
+		const before = await this.findRun(runKey);
+		if (before?.market !== 'JP') return null;
+		const { manifestHash, partCount, result } = output;
+		const replay = before.completion_token === leaseToken;
+		if (!replay && !this.ownsLease(before, leaseToken, isoAt(this.now()))) return null;
+		if (
+			manifestHash !== before.input_manifest_hash ||
+			!Number.isSafeInteger(partCount) ||
+			partCount < 1 ||
+			partCount > 800 ||
+			result?.format !== 'watchlist-partial-v1' ||
+			result.manifestHash !== manifestHash ||
+			result.partCount !== partCount ||
+			result.attempt !== before.attempts
+		)
+			throw new Error('Invalid compact watchlist partial descriptor');
+
+		const descriptor: WatchlistCompactPartialDescriptor = {
+			format: result.format,
+			manifestHash,
+			partCount,
+			attempt: result.attempt
+		};
+		const bytes = encode({ version: snapshotVersion, runKey, result: descriptor });
+		const sha256 = await digest(bytes);
+		if (replay)
+			return before.status === 'partial' && before.snapshot_sha256 === sha256
+				? toRun(before)
+				: null;
+
+		const snapshotKey = await this.storeSnapshot(before, bytes, sha256);
+		const now = this.now();
+		const retryAt = this.retryAfter(now, before.attempts);
+		const retryDelay = retryAt === null ? null : Date.parse(retryAt) - now;
+		const closedAt = this.useDatabasePublicationClock
+			? "max(?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+			: '?3';
+		const update = this.db
+			.prepare(
+				`WITH active AS MATERIALIZED (
+					SELECT run_key, attempts, eligible_count, eligible_ids_json FROM analysis_runs
+					WHERE run_key = ?1 AND source = 'private' AND scope = 'watchlist' AND market = 'JP'
+						AND status = 'active' AND lease_token = ?2 AND lease_expires_at > ${closedAt}
+						AND input_manifest_hash = ?6 AND attempts = ?8 AND eligible_count BETWEEN 1 AND 4000
+				), receipts AS MATERIALIZED (
+					SELECT receipt.* FROM active JOIN watchlist_chunk_results AS receipt USING (run_key)
+					WHERE receipt.attempt <= active.attempts AND (receipt.failed = 0 OR receipt.attempt = active.attempts)
+				), summaries AS MATERIALIZED (
+					SELECT summary.* FROM receipts
+					JOIN watchlist_receipt_outcome_summaries AS summary USING (run_key, part_index, attempt, artifact_sha256)
+					WHERE receipts.failed = (summary.failed_count > 0)
+				), outcomes AS MATERIALIZED (
+					SELECT outcome.part_index, outcome.attempt, outcome.instrument_id, outcome.failure_reason
+					FROM summaries JOIN watchlist_receipt_instrument_outcomes AS outcome USING (run_key, part_index, attempt)
+				), part_counts AS (
+					SELECT part_index, attempt, count(*) AS members, count(failure_reason) AS failures
+					FROM outcomes GROUP BY part_index, attempt
+				), coverage AS (
+					SELECT count(*) AS parts, count(DISTINCT part_index) AS distinct_parts,
+						min(part_index) AS first_part, max(part_index) AS last_part FROM receipts
+				), counts AS (
+					SELECT count(*) AS members, count(DISTINCT instrument_id) AS distinct_members,
+						count(failure_reason) AS failures,
+						json_group_object(instrument_id, failure_reason)
+							FILTER (WHERE failure_reason IS NOT NULL) AS reasons FROM outcomes
+				), ready AS (
+					SELECT active.run_key, counts.members - counts.failures AS completed,
+						counts.failures, counts.reasons FROM active, coverage, counts
+					WHERE coverage.parts = ?7 AND coverage.distinct_parts = ?7
+						AND coverage.first_part = 0 AND coverage.last_part = ?7 - 1
+						AND (
+							SELECT count(*) FROM summaries JOIN part_counts USING (part_index, attempt)
+							WHERE summaries.member_count = part_counts.members AND summaries.failed_count = part_counts.failures
+						) = ?7
+						AND counts.members = active.eligible_count AND counts.distinct_members = active.eligible_count
+						AND counts.failures > 0 AND NOT EXISTS (
+							SELECT instrument_id FROM outcomes
+							EXCEPT SELECT value FROM json_each(active.eligible_ids_json)
+						)
+				)
+				UPDATE analysis_runs SET status = 'partial', lease_token = NULL, lease_expires_at = NULL,
+					completion_token = ?2, finished_at = ${closedAt}, last_failed_at = ${closedAt}, published_at = NULL,
+					completed_count = ready.completed, failed_count = ready.failures, candidate_count = 0,
+					failures_json = ready.reasons, snapshot_key = ?4, snapshot_sha256 = ?5,
+					retry_after_at = strftime('%Y-%m-%dT%H:%M:%fZ', ${closedAt}, (?9 / 1000.0) || ' seconds')
+				FROM ready WHERE analysis_runs.run_key = ready.run_key`
+			)
+			.bind(
+				runKey,
+				leaseToken,
+				isoAt(now),
+				snapshotKey,
+				sha256,
+				manifestHash,
+				partCount,
+				descriptor.attempt,
+				retryDelay
+			);
+		const select = this.db
+			.prepare(
+				`SELECT * FROM analysis_runs WHERE run_key = ?1 AND completion_token = ?2
+				AND snapshot_sha256 = ?3 AND status = 'partial'
+				AND source = 'private' AND scope = 'watchlist' AND market = 'JP'`
+			)
+			.bind(runKey, leaseToken, sha256);
+		const [, settled] = await this.db.batch<RunRow>([update, select]);
+		const row = settled.results[0];
+		return row ? toRun(row) : null;
+	}
+
+	private captureStagedEvents(runKey: string, leaseToken: string, snapshotHash: string) {
+		const events = `FROM analysis_runs AS run JOIN watchlist_staged_events AS event USING (run_key)
+			WHERE ${this.publishedSnapshot}`;
+		const args = [runKey, leaseToken, snapshotHash];
+		return [
+			this.db
+				.prepare(
+					`INSERT INTO private_watchlist_signals (
+					event_id, instrument_id, first_run_key, first_published_at, event_json,
+					first_input_manifest_hash, first_session_date
+				)
+				SELECT event.event_id, event.instrument_id, run.run_key, run.published_at, event.event_json,
+					run.input_manifest_hash, run.session_date
+				${events} ON CONFLICT (event_id) DO NOTHING`
+				)
+				.bind(...args),
+			this.db
+				.prepare(
+					`INSERT INTO private_watchlist_run_signals (run_key, event_id)
+				SELECT run.run_key, event.event_id ${events}
+				ON CONFLICT (run_key, event_id) DO NOTHING`
+				)
+				.bind(...args)
+		];
+	}
+
+	private readonly publishedSnapshot = `run.run_key = ?1 AND run.completion_token = ?2 AND run.snapshot_sha256 = ?3
+		AND run.source = 'private' AND run.scope = 'watchlist' AND run.market = 'JP'
+		AND run.status = 'complete' AND run.published_at IS NOT NULL`;
+
+	private indexOutcomes(
+		runKey: string,
+		leaseToken: string,
+		snapshotHash: string
+	): D1PreparedStatement {
+		return this.db
+			.prepare(
+				`INSERT INTO private_watchlist_outcome_entries (run_key, instrument_id, event_id)
+			SELECT link.run_key, signal.instrument_id, link.event_id
+			FROM analysis_runs AS run JOIN private_watchlist_run_signals AS link USING (run_key)
+			JOIN private_watchlist_signals AS signal ON signal.event_id = link.event_id
+			WHERE ${this.publishedSnapshot}
+			ON CONFLICT (run_key, event_id) DO NOTHING`
+			)
+			.bind(runKey, leaseToken, snapshotHash);
 	}
 
 	private capturePublication(
@@ -562,40 +861,64 @@ export class AnalysisBatchStore<TResult> {
 			WHERE run.run_key = ?2 AND run.completion_token = ?3 AND run.snapshot_sha256 = ?4
 				AND run.source = 'private' AND run.scope = 'watchlist' AND run.market = 'JP'
 				AND run.status = 'complete' AND run.published_at IS NOT NULL`;
-		const values = [JSON.stringify(events), runKey, leaseToken, snapshotHash];
-		return [
-			this.db
-				.prepare(
-					`INSERT INTO private_watchlist_signals (
-					event_id, instrument_id, first_run_key, first_published_at, event_json,
-					first_input_manifest_hash, first_session_date
-				)
-				SELECT json_extract(event.value, '$.event_id'), json_extract(event.value, '$.instrument_id'),
-					run.run_key, run.published_at, event.value, run.input_manifest_hash, run.session_date
-				${gatedEvents}
-				ON CONFLICT (event_id) DO NOTHING`
-				)
-				.bind(...values),
-			this.db
-				.prepare(
-					`INSERT INTO private_watchlist_run_signals (run_key, event_id)
-				SELECT run.run_key, json_extract(event.value, '$.event_id')
-				${gatedEvents}
-				ON CONFLICT (run_key, event_id) DO NOTHING`
-				)
-				.bind(...values)
-		];
+		const insertSignals = this.db.prepare(
+			`INSERT INTO private_watchlist_signals (
+				event_id, instrument_id, first_run_key, first_published_at, event_json,
+				first_input_manifest_hash, first_session_date
+			)
+			SELECT json_extract(event.value, '$.event_id'), json_extract(event.value, '$.instrument_id'),
+				run.run_key, run.published_at, event.value, run.input_manifest_hash, run.session_date
+			${gatedEvents}
+			ON CONFLICT (event_id) DO NOTHING`
+		);
+		const insertLinks = this.db.prepare(
+			`INSERT INTO private_watchlist_run_signals (run_key, event_id)
+			SELECT run.run_key, json_extract(event.value, '$.event_id')
+			${gatedEvents}
+			ON CONFLICT (run_key, event_id) DO NOTHING`
+		);
+		const statements: D1PreparedStatement[] = [];
+		for (const payload of publicationEventPayloads(events)) {
+			const values = [payload, runKey, leaseToken, snapshotHash];
+			statements.push(insertSignals.bind(...values), insertLinks.bind(...values));
+		}
+		return statements;
 	}
 
 	private async finishAttempt(
 		statements: D1PreparedStatement[],
 		runKey: string,
-		leaseToken: string
+		leaseToken: string,
+		compact?: { snapshotHash: string; candidateCount: number }
 	): Promise<AnalysisRun | null> {
-		const select = this.completedAttempt(runKey, leaseToken);
+		const select =
+			compact === undefined
+				? this.completedAttempt(runKey, leaseToken)
+				: this.db
+						.prepare(
+							`SELECT * FROM analysis_runs AS run WHERE ${this.publishedSnapshot}
+							AND run.candidate_count = ?4`
+						)
+						.bind(runKey, leaseToken, compact.snapshotHash, compact.candidateCount);
 		const results = await this.db.batch<RunRow>([...statements, select]);
 		const row = results.at(-1)?.results[0];
-		return row ? toRun(row) : null;
+		return row ? this.confirmPublication(row) : null;
+	}
+
+	private async confirmPublication(row: RunRow): Promise<AnalysisRun> {
+		if (
+			row.status === 'complete' &&
+			this.source === 'private' &&
+			this.scope === 'watchlist' &&
+			row.market === 'JP'
+		) {
+			await new PrivateWatchlistAvailability(this.db, this.now)
+				.publication(row.run_key)
+				.catch(() => {
+					console.warn({ event: 'watchlist_publication_witness_failed' });
+				});
+		}
+		return toRun(row);
 	}
 
 	private advanceMarketPublication(runKey: string, leaseToken: string): D1PreparedStatement {
@@ -617,6 +940,17 @@ export class AnalysisBatchStore<TResult> {
 		const scope = this.scope === 'watchlist' ? 'private/watchlist/' : 'private/';
 		const prefix = this.source === 'fixture' ? '' : scope;
 		return `analysis/v${snapshotVersion}/${prefix}staged/${run.market}/${run.session_date}/${run.run_key}/${sha256}.json`;
+	}
+
+	private async storeSnapshot(run: RunRow, bytes: ArrayBuffer, sha256: string): Promise<string> {
+		const snapshotKey = this.snapshotKey(run, sha256);
+		const saved = await this.bucket.put(snapshotKey, bytes, {
+			sha256,
+			onlyIf: { etagDoesNotMatch: '*' },
+			httpMetadata: { contentType: 'application/json' }
+		});
+		if (!saved) await this.readSnapshot(run, snapshotKey, sha256);
+		return snapshotKey;
 	}
 
 	private async readSnapshot(run: RunRow, key: string, sha256: string): Promise<TResult> {
@@ -656,11 +990,8 @@ export class AnalysisBatchStore<TResult> {
 		return { run: toRun(row), result };
 	}
 
-	async getPublished(
-		market: Market,
-		sessionDate?: string
-	): Promise<AnalysisPublished<TResult> | null> {
-		const row = await this.db
+	private async publishedRow(market: Market, sessionDate?: string, runKey?: string) {
+		return this.db
 			.prepare(
 				`SELECT run.*, EXISTS (
 				SELECT 1 FROM analysis_runs AS candidate
@@ -671,13 +1002,32 @@ export class AnalysisBatchStore<TResult> {
 						(run.session_date, run.input_cutoff_at, run.sequence)
 			) AS stale
 			FROM analysis_runs AS run
-			WHERE run.market = ?1 AND run.source = ?3 AND run.scope = ?4 AND ((?2 IS NULL AND run.sequence =
+			WHERE run.market = ?1 AND run.source = ?3 AND run.scope = ?4 AND (
+				(?5 IS NOT NULL AND run.run_key = ?5 AND run.status = 'complete' AND run.published_at IS NOT NULL
+					AND (?2 IS NULL OR run.session_date = ?2))
+				OR (?5 IS NULL AND ((?2 IS NULL AND run.sequence =
 					(SELECT run_sequence FROM analysis_publications WHERE market = ?1 AND source = ?3 AND scope = ?4))
-				OR (run.session_date = ?2 AND run.published_at IS NOT NULL))
+					OR (run.session_date = ?2 AND run.published_at IS NOT NULL))))
 			ORDER BY run.input_cutoff_at DESC, run.sequence DESC LIMIT 1`
 			)
-			.bind(market, sessionDate ?? null, this.source, this.scope)
+			.bind(market, sessionDate ?? null, this.source, this.scope, runKey ?? null)
 			.first<RunRow & { stale: number }>();
+	}
+
+	async getPublishedReference(market: Market, sessionDate?: string, runKey?: string) {
+		const row = await this.publishedRow(market, sessionDate, runKey);
+		if (!row) return null;
+		if (!row.snapshot_key || !row.snapshot_sha256 || !row.published_at) {
+			throw new AnalysisSnapshotIntegrityError('Published batch run is missing snapshot metadata');
+		}
+		return { run: toRun(row), publishedAt: row.published_at, stale: Boolean(row.stale) };
+	}
+
+	async getPublished(
+		market: Market,
+		sessionDate?: string
+	): Promise<AnalysisPublished<TResult> | null> {
+		const row = await this.publishedRow(market, sessionDate);
 		if (!row) return null;
 		if (!row.snapshot_key || !row.snapshot_sha256 || !row.published_at) {
 			throw new Error('Published batch run is missing snapshot metadata');

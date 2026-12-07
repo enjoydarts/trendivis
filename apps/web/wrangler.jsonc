@@ -6,6 +6,7 @@
 	"send_metrics": false,
 	"workers_dev": false,
 	"preview_urls": false,
+	"observability": { "traces": { "enabled": false } },
 	"assets": { "binding": "ASSETS", "directory": ".svelte-kit/cloudflare" },
 	"vars": { "FIXTURE_MODE": "enabled" },
 	"d1_databases": [

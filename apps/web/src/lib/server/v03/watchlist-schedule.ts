@@ -159,7 +159,7 @@ export class PrivateWatchlistSchedule {
 	}
 
 	private async continuePreparation(job: ClaimedJob, token: string, preparationId: string) {
-		const preparation = await this.preparation.get(preparationId);
+		const preparation = await this.preparation.getProgress(preparationId);
 		if (!preparation) throw new Error('Scheduled watchlist preparation is unavailable');
 		if (preparation.status === 'ready') {
 			await this.workspace.queue(preparationId);
@@ -169,7 +169,7 @@ export class PrivateWatchlistSchedule {
 		} else if (preparation.active) {
 			await this.defer(job, token, null);
 		} else {
-			const advanced = await this.preparation.advance(preparationId);
+			const advanced = await this.preparation.advanceProgress(preparationId);
 			if (!advanced) throw new Error('Scheduled watchlist preparation is unavailable');
 			if (advanced.active) await this.defer(job, token, null);
 			else await this.settle(job.id, token, 'preparing', null);

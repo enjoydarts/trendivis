@@ -1,7 +1,8 @@
-import type { PriceBasis } from '@trendivis/contracts';
+import type { Instrument, Market, PriceBasis, SignalEvent } from '@trendivis/contracts';
 import {
 	V03_STRATEGIES,
 	type V03Direction,
+	type V03InstrumentAnalysis,
 	type V03RankedCandidate,
 	type V03Strategy
 } from '@trendivis/core';
@@ -75,7 +76,7 @@ type EligibleCandidate = V03RankedCandidate &
 const digest = /^[a-f0-9]{64}$/;
 const eventIdPattern = /^[\w.!~*'():%-]{1,240}$/;
 
-function utcInstant(value: string | null | undefined): string | null {
+export function utcInstant(value: string | null | undefined): string | null {
 	const match = value?.match(
 		/^(\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,6}))?(?:Z|\+00:00)$/
 	);
@@ -103,10 +104,44 @@ export function buildPrivateResearchInput(
 	publication: WatchlistAnalysisPublication,
 	instrumentId: string
 ): PrivateResearchInput | null {
+	const { analysis } = publication;
+	return buildPrivateResearchEvidenceInput(
+		run,
+		{
+			market: analysis.market,
+			session: analysis.session,
+			strategyVersion: analysis.strategy_version
+		},
+		{
+			instrument: publication.instruments.find(({ id }) => id === instrumentId) ?? null,
+			ranking:
+				analysis.rankings.find(({ instrument_id }) => instrument_id === instrumentId) ?? null,
+			row: analysis.instruments.find(({ instrument_id }) => instrument_id === instrumentId) ?? null,
+			events: analysis.events
+		},
+		instrumentId
+	);
+}
+
+export function buildPrivateResearchEvidenceInput(
+	run: AnalysisRun,
+	context: { market: Market; session: string; strategyVersion: string },
+	{
+		instrument,
+		row,
+		ranking: candidate,
+		events: publishedEvents
+	}: {
+		instrument: Instrument | null;
+		row: V03InstrumentAnalysis | null;
+		ranking: V03RankedCandidate | null;
+		events: readonly SignalEvent[];
+	},
+	instrumentId: string
+): PrivateResearchInput | null {
 	const { market, sessionDate, inputCutoffAt, publishedAt, featureVersion, strategyVersion } = run;
 	const asOf = utcInstant(inputCutoffAt);
 	const published = utcInstant(publishedAt);
-	const { analysis } = publication;
 	if (
 		run.status !== 'complete' ||
 		market !== 'JP' ||
@@ -116,27 +151,27 @@ export function buildPrivateResearchInput(
 		published < asOf ||
 		!digest.test(run.runKey) ||
 		!digest.test(run.inputManifestHash) ||
-		analysis.market !== market ||
-		analysis.session !== sessionDate ||
-		analysis.strategy_version !== strategyVersion ||
+		context.market !== market ||
+		context.session !== sessionDate ||
+		context.strategyVersion !== strategyVersion ||
 		!run.eligibleInstrumentIds.includes(instrumentId)
 	)
 		return null;
 
-	const instrument = publication.instruments.find(({ id }) => id === instrumentId);
-	const candidate = analysis.rankings.find(({ instrument_id }) => instrument_id === instrumentId);
-	const row = analysis.instruments.find(({ instrument_id }) => instrument_id === instrumentId);
 	if (
 		!instrument ||
+		instrument.id !== instrumentId ||
 		instrument.provider !== 'jquants' ||
 		instrument.market !== market ||
 		instrument.currency !== 'JPY' ||
 		(instrument.asset !== 'stock' && instrument.asset !== 'etf') ||
 		!candidate ||
+		candidate.instrument_id !== instrumentId ||
 		!eligibleCandidate(candidate) ||
 		candidate.market !== market ||
 		candidate.session !== sessionDate ||
 		!row ||
+		row.instrument_id !== instrumentId ||
 		row.eligibility.status !== 'eligible'
 	)
 		return null;
@@ -164,7 +199,7 @@ export function buildPrivateResearchInput(
 		return null;
 
 	const eventIds = new Set(candidate.event_ids);
-	const events = analysis.events.filter(({ event_id }) => eventIds.has(event_id));
+	const events = publishedEvents.filter(({ event_id }) => eventIds.has(event_id));
 	if (
 		eventIds.size === 0 ||
 		eventIds.size > V03_STRATEGIES.length ||

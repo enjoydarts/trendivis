@@ -28,11 +28,11 @@ interface CredentialRow {
 const formatVersion = 1;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const freshDuration = PASSKEY_FRESH_MAX_AGE * 1000;
+export const MARKET_VAULT_FRESH_DURATION_MS = PASSKEY_FRESH_MAX_AGE * 1000;
 
 // Check the persisted session against the database clock in the same statement as the mutation.
 const databaseTime = "round(unixepoch('subsec') * 1000)";
-const freshSessionSql = `SELECT 1 FROM passkey_sessions
+export const MARKET_VAULT_FRESH_SESSION_SQL = `SELECT 1 FROM passkey_sessions
 	WHERE token_hash = ? AND expires_at > ${databaseTime} AND issued_at >= ${databaseTime} - ?`;
 
 function additionalData(provider: MarketVaultProvider) {
@@ -116,13 +116,20 @@ export class MarketVault {
 			result = await this.db
 				.prepare(
 					`INSERT INTO market_credentials (provider, format_version, nonce, ciphertext)
-					SELECT ?, ?, ?, ? WHERE EXISTS (${freshSessionSql})
+					SELECT ?, ?, ?, ? WHERE EXISTS (${MARKET_VAULT_FRESH_SESSION_SQL})
 					ON CONFLICT(provider) DO UPDATE SET
 						format_version = excluded.format_version,
 						nonce = excluded.nonce,
 						ciphertext = excluded.ciphertext`
 				)
-				.bind(provider, formatVersion, nonce.buffer, ciphertext, session.tokenHash, freshDuration)
+				.bind(
+					provider,
+					formatVersion,
+					nonce.buffer,
+					ciphertext,
+					session.tokenHash,
+					MARKET_VAULT_FRESH_DURATION_MS
+				)
 				.run();
 		} catch {
 			throw new MarketVaultError('vault_unavailable');
@@ -136,10 +143,12 @@ export class MarketVault {
 			result = await this.db.batch([
 				this.db
 					.prepare(
-						`DELETE FROM market_credentials WHERE provider = ? AND EXISTS (${freshSessionSql})`
+						`DELETE FROM market_credentials WHERE provider = ? AND EXISTS (${MARKET_VAULT_FRESH_SESSION_SQL})`
 					)
-					.bind(provider, session.tokenHash, freshDuration),
-				this.db.prepare(freshSessionSql).bind(session.tokenHash, freshDuration)
+					.bind(provider, session.tokenHash, MARKET_VAULT_FRESH_DURATION_MS),
+				this.db
+					.prepare(MARKET_VAULT_FRESH_SESSION_SQL)
+					.bind(session.tokenHash, MARKET_VAULT_FRESH_DURATION_MS)
 			]);
 		} catch {
 			throw new MarketVaultError('vault_unavailable');

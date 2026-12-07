@@ -15,21 +15,22 @@ import {
 	type PrivateAnalysisManifest
 } from './private-input.ts';
 
-export const privateWatchlistLimit = 10;
+export const privateWatchlistLimit = 100;
+const maxWatchlistInstruments = 4000;
 const singleBatchLimit = 5;
 const topixId = 'jquants:TOPIX';
 const idPattern = /^[a-f0-9]{64}$/;
 const utcTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/;
-const membershipSql = `SELECT symbol FROM market_watchlist
+const membershipSql = (limit: number) => `SELECT symbol FROM market_watchlist
 	WHERE provider = 'jquants' AND enabled = 1 AND symbol <> 'TOPIX'
-	ORDER BY symbol LIMIT ${privateWatchlistLimit + 1}`;
-const scheduledPreparationLease = `EXISTS (
+	ORDER BY symbol LIMIT ${limit + 1}`;
+const scheduledPreparationLease = (limit: number) => `EXISTS (
 	SELECT 1 FROM private_watchlist_schedule AS schedule
 	JOIN market_jquants_completed_scans AS scan ON scan.id = schedule.scan_id AND scan.session_date = schedule.session_date
 	WHERE schedule.scan_id = ?1 AND schedule.lease_token = ?2 AND schedule.available_at > ?3
 		AND schedule.session_date = ?4 AND schedule.status = 'waiting' AND schedule.preparation_id IS NULL
 		AND scan.completed_at <= ?5
-) AND (SELECT json_group_array('jquants:' || symbol) FROM (${membershipSql})) = ?6`;
+) AND (SELECT json_group_array('jquants:' || symbol) FROM (${membershipSql(limit)})) = ?6`;
 
 type PartStatus = 'pending' | 'active' | 'ready' | 'excluded';
 type PreparationErrorCode = 'invalid_session' | 'watchlist_empty' | 'watchlist_limit';
@@ -39,6 +40,7 @@ interface PreparationOptions {
 	history?: MarketHistory;
 	now?: () => number;
 	leaseMs?: number;
+	maxInstruments?: number;
 }
 
 export interface WatchlistPreparationExclusion {
@@ -59,6 +61,16 @@ export interface WatchlistPreparation {
 	ready: number;
 	exclusions: WatchlistPreparationExclusion[];
 	active: boolean;
+}
+
+export type WatchlistPreparationProgress = Omit<
+	WatchlistPreparation,
+	'instrumentIds' | 'exclusions'
+> & { requested: number; excluded: number };
+
+export interface WatchlistPreparationExclusionPage {
+	items: WatchlistPreparationExclusion[];
+	nextAfter: number | null;
 }
 
 export interface PreparedBenchmark {
@@ -115,6 +127,28 @@ interface PreparationRow extends PartRow {
 	input_version: 1 | 2;
 	run_key: string | null;
 }
+
+interface ProgressRow {
+	id: string;
+	session_date: string;
+	input_cutoff_at: string;
+	run_key: string | null;
+	benchmark_status: PartStatus;
+	benchmark_exclusion: string | null;
+	requested_count: number;
+	ready_count: number;
+	excluded_count: number;
+	active: number;
+}
+
+function preparationStatus(benchmark: PartStatus, remaining: number) {
+	if (benchmark === 'excluded') return 'blocked';
+	return benchmark === 'ready' && remaining === 0 ? 'ready' : 'preparing';
+}
+
+const exclusionsPageSize = 50;
+const activePartLease = `preparation_id = ? AND position = ? AND status = 'active'
+	AND lease_token = ? AND lease_expires_at > ?`;
 
 export class WatchlistPreparationError extends Error {
 	readonly status: 400 | 409;
@@ -190,6 +224,7 @@ export class PrivateWatchlistPreparationStore {
 	private readonly history: MarketHistory;
 	private readonly now: () => number;
 	private readonly leaseMs: number;
+	private readonly maxInstruments: number;
 
 	constructor(db: D1Database, bucket: AnalysisBucket, options: PreparationOptions = {}) {
 		this.db = db;
@@ -197,9 +232,16 @@ export class PrivateWatchlistPreparationStore {
 		this.history = options.history ?? new MarketImportStore(db, bucket);
 		this.now = options.now ?? Date.now;
 		this.leaseMs = options.leaseMs ?? 120_000;
+		this.maxInstruments = options.maxInstruments ?? privateWatchlistLimit;
 		if (!Number.isSafeInteger(this.leaseMs) || this.leaseMs < 1) {
 			throw new Error('Invalid watchlist preparation lease');
 		}
+		if (
+			!Number.isSafeInteger(this.maxInstruments) ||
+			this.maxInstruments < 1 ||
+			this.maxInstruments > maxWatchlistInstruments
+		)
+			throw new Error('Invalid watchlist preparation limit');
 	}
 
 	private async selectMembership(session: string, asOf: string, scheduleId?: string) {
@@ -213,7 +255,9 @@ export class PrivateWatchlistPreparationStore {
 		) {
 			throw new WatchlistPreparationError(400, 'invalid_session', 'Select a Japanese trading date');
 		}
-		const { results } = await this.db.prepare(membershipSql).all<{ symbol: string }>();
+		const { results } = await this.db
+			.prepare(membershipSql(this.maxInstruments))
+			.all<{ symbol: string }>();
 		if (results.length === 0) {
 			throw new WatchlistPreparationError(
 				409,
@@ -221,7 +265,7 @@ export class PrivateWatchlistPreparationStore {
 				'Enable Japanese watchlist symbols first'
 			);
 		}
-		if (results.length > privateWatchlistLimit) {
+		if (results.length > this.maxInstruments) {
 			throw new WatchlistPreparationError(
 				409,
 				'watchlist_limit',
@@ -238,7 +282,7 @@ export class PrivateWatchlistPreparationStore {
 		return { id, asOf: frozenCutoff, instrumentIds, inputVersion };
 	}
 
-	async create(session: string, asOf: string): Promise<WatchlistPreparation> {
+	private async createFrozen(session: string, asOf: string): Promise<string> {
 		const {
 			id,
 			asOf: frozenCutoff,
@@ -258,11 +302,33 @@ export class PrivateWatchlistPreparationStore {
 				SELECT ?, key, value FROM json_each(?) WHERE TRUE
 				ON CONFLICT (preparation_id, position) DO NOTHING`
 				)
-				.bind(id, JSON.stringify([topixId, ...instrumentIds]))
+				.bind(id, JSON.stringify([topixId, ...instrumentIds])),
+			this.initProgress(id, instrumentIds.length)
 		]);
-		const preparation = await this.get(id);
+		return id;
+	}
+
+	async create(session: string, asOf: string): Promise<WatchlistPreparation> {
+		const preparation = await this.get(await this.createFrozen(session, asOf));
 		if (!preparation) throw new Error('Watchlist preparation was not stored');
 		return preparation;
+	}
+
+	async createProgress(session: string, asOf: string): Promise<WatchlistPreparationProgress> {
+		const preparation = await this.getProgress(await this.createFrozen(session, asOf));
+		if (!preparation) throw new Error('Watchlist preparation was not stored');
+		return preparation;
+	}
+
+	private initProgress(id: string, requested: number): D1PreparedStatement {
+		return this.db
+			.prepare(
+				`INSERT INTO private_watchlist_preparation_progress (preparation_id, requested_count)
+				SELECT ?1, ?2 WHERE EXISTS (
+					SELECT 1 FROM private_watchlist_preparation_parts WHERE preparation_id = ?1 AND position = 0
+				) ON CONFLICT (preparation_id) DO NOTHING`
+			)
+			.bind(id, requested);
 	}
 
 	async freezeScheduled(
@@ -285,11 +351,12 @@ export class PrivateWatchlistPreparationStore {
 			selection.asOf,
 			JSON.stringify(selection.instrumentIds)
 		] as const;
+		const leaseFence = scheduledPreparationLease(this.maxInstruments);
 		const [, , attachment] = await this.db.batch([
 			this.db
 				.prepare(
 					`INSERT INTO private_watchlist_preparations (id, session_date, input_cutoff_at, input_version)
-					SELECT ?7, ?4, ?5, ?8 WHERE ${scheduledPreparationLease}
+					SELECT ?7, ?4, ?5, ?8 WHERE ${leaseFence}
 				ON CONFLICT (id) DO NOTHING`
 				)
 				.bind(...fence, selection.id, selection.inputVersion),
@@ -300,7 +367,7 @@ export class PrivateWatchlistPreparationStore {
 				SELECT ?7, key, value, CASE WHEN key = 0 THEN 'ready' ELSE 'pending' END,
 						CASE WHEN key = 0 THEN ?9 END, CASE WHEN key = 0 THEN ?10 END,
 						CASE WHEN key = 0 THEN ?11 END FROM json_each(?8)
-				WHERE ${scheduledPreparationLease}
+				WHERE ${leaseFence}
 				ON CONFLICT (preparation_id, position) DO NOTHING`
 				)
 				.bind(
@@ -315,10 +382,11 @@ export class PrivateWatchlistPreparationStore {
 				.prepare(
 					`UPDATE private_watchlist_schedule SET preparation_id = ?7, status = 'preparing',
 				available_at = ?3, lease_token = NULL, attempts = 0, reason = NULL
-				WHERE scan_id = ?1 AND ${scheduledPreparationLease}
+				WHERE scan_id = ?1 AND ${leaseFence}
 				RETURNING scan_id`
 				)
-				.bind(...fence, selection.id)
+				.bind(...fence, selection.id),
+			this.initProgress(selection.id, selection.instrumentIds.length)
 		]);
 		return attachment.results.length > 0;
 	}
@@ -352,12 +420,7 @@ export class PrivateWatchlistPreparationStore {
 			asOf: benchmark.input_cutoff_at,
 			runKey: benchmark.run_key,
 			instrumentIds: stocks.map(({ instrument_id }) => instrument_id),
-			status:
-				benchmark.status === 'excluded'
-					? 'blocked'
-					: benchmark.status === 'ready' && remaining === 0
-						? 'ready'
-						: 'preparing',
+			status: preparationStatus(benchmark.status, remaining),
 			benchmarkStatus: benchmark.status,
 			benchmarkExclusion: benchmark.reason,
 			remaining,
@@ -375,6 +438,80 @@ export class PrivateWatchlistPreparationStore {
 
 	async latest(): Promise<WatchlistPreparation | null> {
 		return this.summarize(await this.parts(null));
+	}
+
+	getProgress(id: string): Promise<WatchlistPreparationProgress | null> {
+		return idPattern.test(id) ? this.progress(id) : Promise.resolve(null);
+	}
+
+	latestProgress(): Promise<WatchlistPreparationProgress | null> {
+		return this.progress(null);
+	}
+
+	private async progress(id: string | null): Promise<WatchlistPreparationProgress | null> {
+		const row = await this.db
+			.prepare(
+				`SELECT parent.id, parent.session_date, parent.input_cutoff_at, parent.run_key,
+					benchmark.status AS benchmark_status, benchmark.reason AS benchmark_exclusion,
+					progress.requested_count, progress.ready_count, progress.excluded_count,
+					EXISTS (
+						SELECT 1 FROM private_watchlist_preparation_parts AS active
+						WHERE active.preparation_id = parent.id AND active.status = 'active'
+							AND active.lease_expires_at > ?2
+					) AS active
+				FROM private_watchlist_preparations AS parent
+				JOIN private_watchlist_preparation_parts AS benchmark
+					ON benchmark.preparation_id = parent.id AND benchmark.position = 0
+				JOIN private_watchlist_preparation_progress AS progress ON progress.preparation_id = parent.id
+				WHERE parent.id = coalesce(?1, (
+					SELECT id FROM private_watchlist_preparations ORDER BY input_cutoff_at DESC, id DESC LIMIT 1
+				))`
+			)
+			.bind(id, new Date(this.now()).toISOString())
+			.first<ProgressRow>();
+		if (!row) return null;
+		const remaining = row.requested_count - row.ready_count - row.excluded_count;
+		return {
+			id: row.id,
+			session: row.session_date,
+			asOf: row.input_cutoff_at,
+			runKey: row.run_key,
+			status: preparationStatus(row.benchmark_status, remaining),
+			benchmarkStatus: row.benchmark_status,
+			benchmarkExclusion: row.benchmark_exclusion,
+			requested: row.requested_count,
+			remaining,
+			ready: row.ready_count,
+			excluded: row.excluded_count,
+			active: Boolean(row.active)
+		};
+	}
+
+	async listExclusions(id: string, after = 0): Promise<WatchlistPreparationExclusionPage> {
+		if (!Number.isSafeInteger(after) || after < 0) throw new RangeError('Invalid exclusion cursor');
+		if (!idPattern.test(id)) return { items: [], nextAfter: null };
+		const { results } = await this.db
+			.prepare(
+				`SELECT position, instrument_id, reason FROM private_watchlist_preparation_parts
+				WHERE preparation_id = ? AND status = 'excluded' AND position > 0 AND position > ?
+				ORDER BY position LIMIT ?`
+			)
+			.bind(id, after, exclusionsPageSize + 1)
+			.all<{ position: number; instrument_id: string; reason: string }>();
+		const page = results.slice(0, exclusionsPageSize);
+		return {
+			items: page.map(({ instrument_id, reason }) => ({ instrumentId: instrument_id, reason })),
+			nextAfter: results.length > exclusionsPageSize ? (page.at(-1)?.position ?? null) : null
+		};
+	}
+
+	async getAttachedRunKey(id: string): Promise<string | null> {
+		if (!idPattern.test(id)) return null;
+		const row = await this.db
+			.prepare('SELECT run_key FROM private_watchlist_preparations WHERE id = ?')
+			.bind(id)
+			.first<{ run_key: string | null }>();
+		return row?.run_key ?? null;
 	}
 
 	async attachRun(id: string, runKey: string): Promise<void> {
@@ -461,28 +598,45 @@ export class PrivateWatchlistPreparationStore {
 	}
 
 	async advance(id: string): Promise<WatchlistPreparation | null> {
-		const preparation = await this.get(id);
-		if (!preparation || preparation.status !== 'preparing') return preparation;
+		await this.advancePart(id);
+		return this.get(id);
+	}
+
+	async advanceProgress(id: string): Promise<WatchlistPreparationProgress | null> {
+		await this.advancePart(id);
+		return this.getProgress(id);
+	}
+
+	private async advancePart(id: string): Promise<void> {
+		if (!idPattern.test(id)) return;
 		const now = this.now();
 		const token = crypto.randomUUID();
 		const part = await this.db
 			.prepare(
 				`UPDATE private_watchlist_preparation_parts
 			SET status = 'active', lease_token = ?2, lease_expires_at = ?3
-			WHERE preparation_id = ?1 AND position = (
-				SELECT min(position) FROM private_watchlist_preparation_parts
+				WHERE preparation_id = ?1 AND position = (
+					SELECT position FROM private_watchlist_preparation_parts
 				WHERE preparation_id = ?1 AND status IN ('pending', 'active')
+					ORDER BY position LIMIT 1
 			) AND (status = 'pending' OR lease_expires_at <= ?4)
-			AND NOT EXISTS (SELECT 1 FROM private_watchlist_preparation_parts
-				WHERE preparation_id = ?1 AND position = 0 AND status = 'excluded')
-				RETURNING position, instrument_id, (SELECT input_version FROM private_watchlist_preparations
-					WHERE id = ?1) AS input_version`
+				AND EXISTS (SELECT 1 FROM private_watchlist_preparation_parts
+					WHERE preparation_id = ?1 AND position = 0 AND status <> 'excluded')
+				RETURNING position, instrument_id,
+					(SELECT input_version FROM private_watchlist_preparations WHERE id = ?1) AS input_version,
+					(SELECT session_date FROM private_watchlist_preparations WHERE id = ?1) AS session_date,
+					(SELECT input_cutoff_at FROM private_watchlist_preparations WHERE id = ?1) AS input_cutoff_at`
 			)
 			.bind(id, token, new Date(now + this.leaseMs).toISOString(), new Date(now).toISOString())
-			.first<Pick<PreparationRow, 'position' | 'instrument_id' | 'input_version'>>();
-		if (!part) return this.get(id);
+			.first<
+				Pick<
+					PreparationRow,
+					'position' | 'instrument_id' | 'input_version' | 'session_date' | 'input_cutoff_at'
+				>
+			>();
+		if (!part) return;
 
-		const { session, asOf } = preparation;
+		const { session_date: session, input_cutoff_at: asOf } = part;
 		let hash: string | null = null;
 		let reason: string | null = null;
 		let metadata: Awaited<ReturnType<typeof inputMetadata>> | undefined;
@@ -508,38 +662,51 @@ export class PrivateWatchlistPreparationStore {
 			reason,
 			metadata
 		);
-		return this.get(id);
 	}
 
 	private async closePart(
 		id: string,
 		position: number,
 		token: string,
-		status: PartStatus,
+		status: 'pending' | 'ready' | 'excluded',
 		hash: string | null,
 		reason: string | null,
 		metadata?: Awaited<ReturnType<typeof inputMetadata>>
 	) {
-		await this.db
+		const lease = [id, position, token, new Date(this.now()).toISOString()] as const;
+		const close = this.db
 			.prepare(
 				`UPDATE private_watchlist_preparation_parts
-				SET status = ?1, artifact_hash = ?2, reason = ?3, lease_token = NULL, lease_expires_at = NULL,
-					observed_at = ?8, calendar_hash = ?9
-			WHERE preparation_id = ?4 AND position = ?5 AND status = 'active'
-				AND lease_token = ?6 AND lease_expires_at > ?7`
+					SET status = ?, artifact_hash = ?, reason = ?, lease_token = NULL, lease_expires_at = NULL,
+						observed_at = ?, calendar_hash = ?
+				WHERE ${activePartLease}`
 			)
 			.bind(
 				status,
 				hash,
 				reason,
-				id,
-				position,
-				token,
-				new Date(this.now()).toISOString(),
 				metadata?.observedAt ?? null,
-				metadata?.calendarHash ?? null
-			)
-			.run();
+				metadata?.calendarHash ?? null,
+				...lease
+			);
+		if (position === 0 || status === 'pending') {
+			await close.run();
+			return;
+		}
+		// Both statements see the same lease and cutoff. A stale writer changes neither the
+		// compact counters nor the canonical part, and a failed transaction rolls back both.
+		await this.db.batch([
+			this.db
+				.prepare(
+					`UPDATE private_watchlist_preparation_progress
+					SET ready_count = ready_count + ?, excluded_count = excluded_count + ?
+					WHERE preparation_id = ? AND EXISTS (
+						SELECT 1 FROM private_watchlist_preparation_parts WHERE ${activePartLease}
+					)`
+				)
+				.bind(Number(status === 'ready'), Number(status === 'excluded'), id, ...lease),
+			close
+		]);
 	}
 
 	private readPart<T>(id: string, part: PartRow): Promise<T> {

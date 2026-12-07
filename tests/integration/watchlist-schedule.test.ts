@@ -23,7 +23,8 @@ function setup(t: TestContext) {
 		'021_analysis_scope.sql',
 		'022_private_watchlist_preparation.sql',
 		'023_private_watchlist_schedule.sql',
-		'024_watchlist_chunk_inputs.sql'
+		'024_watchlist_chunk_inputs.sql',
+		'034_watchlist_preparation_progress.sql'
 	])
 		sql.exec(readFileSync(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8'));
 	sql.exec(`CREATE TABLE indexed_scans (id TEXT PRIMARY KEY);

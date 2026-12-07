@@ -67,12 +67,14 @@ async function createFixture(
 		outcomesMode,
 		outcomeTables = false,
 		alertsMode,
-		alertTables = false
+		alertTables = false,
+		liveAlertTables = false
 	}: {
 		outcomesMode?: string;
 		outcomeTables?: boolean;
 		alertsMode?: string;
 		alertTables?: boolean;
+		liveAlertTables?: boolean;
 	} = {}
 ) {
 	const runtime = new Miniflare({
@@ -100,10 +102,27 @@ async function createFixture(
 		'022_private_watchlist_preparation',
 		'023_private_watchlist_schedule',
 		'024_watchlist_chunk_inputs',
-		...(outcomeTables
-			? ['027_private_watchlist_outcomes', '028_private_watchlist_evaluations']
+		'034_watchlist_preparation_progress',
+		...(outcomeTables || alertTables
+			? [
+					'025_watchlist_chunk_results',
+					'027_private_watchlist_outcomes',
+					'032_watchlist_rank_values',
+					'033_watchlist_ranked_parts',
+					'035_watchlist_ranking_index',
+					'036_watchlist_publication_reads',
+					'037_watchlist_staged_publication_events'
+				]
 			: []),
-		...(alertTables ? ['029_private_watchlist_alerts', '030_private_watchlist_mock_receipts'] : [])
+		...(outcomeTables
+			? [
+					'028_private_watchlist_evaluations',
+					'039_private_watchlist_cohorts',
+					'043_private_watchlist_holdouts'
+				]
+			: []),
+		...(alertTables ? ['029_private_watchlist_alerts', '030_private_watchlist_mock_receipts'] : []),
+		...(liveAlertTables ? ['044_private_watchlist_discord', '045_private_watchlist_telegram'] : [])
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${filename}.sql`, import.meta.url),
@@ -188,9 +207,17 @@ async function createFixture(
 			assert.equal((await scans.checkpoint(job.id, leaseToken, prices, null))?.status, 'complete');
 			return job.id;
 		},
-		async schedule(at = firstCron) {
+		async schedule(
+			at = firstCron,
+			overrides: Partial<
+				Pick<WorkerEnv, 'AUTH_ORIGIN' | 'MARKET_DATA_VAULT_KEY' | 'WATCHLIST_ALERTS_MODE'>
+			> = {}
+		) {
 			now = Date.parse(at);
-			await worker.scheduled({ scheduledTime: now, cron: '*/5 * * * *', noRetry() {} }, env);
+			await worker.scheduled(
+				{ scheduledTime: now, cron: '*/5 * * * *', noRetry() {} },
+				{ ...env, ...overrides }
+			);
 		},
 		async deliver(...bodies: JobMessage[]) {
 			const acked: JobMessage[] = [];
@@ -397,6 +424,56 @@ test('an alert storage failure is logged while Cron continues preparation and ou
 	assert.deepEqual(
 		warning.mock.calls.map(({ arguments: args }) => args),
 		[[{ event: 'watchlist_alerts_schedule_failed' }]]
+	);
+});
+
+test('automatic Telegram recovery requires alert mode, a public HTTPS origin and the vault key', async (t) => {
+	const fixture = await createFixture(t, 'disabled', { alertTables: true, liveAlertTables: true });
+	const { db } = fixture;
+	const options = {
+		AUTH_ORIGIN: 'https://watchlist.invalid',
+		MARKET_DATA_VAULT_KEY: btoa('1'.repeat(32))
+	};
+	await saveCapturedSignals(db, ['recovery']);
+	// These expired sends were already marked started. Recovery needs no credentials or transport.
+	for (const destination of ['discord', 'telegram'] as const) {
+		await db
+			.prepare(
+				`INSERT INTO private_watchlist_${destination}_alerts
+				(event_id, destination, first_run_key, first_published_at, instrument_id, strategy_id,
+				 direction, admission_day, admitted, cooldown_until_date, status, payload_json,
+				 created_at, available_at, attempts, lease_token, lease_expires_at, sending_at)
+				VALUES ('recovery', ?1, ?2, ?3, ?4, 'breakout_20', 'bull', ?5, 1, ?5, 'leased', '{}',
+				 ?3, ?3, 1, 'synthetic-lease', ?3, ?3)`
+			)
+			.bind(destination, 'a'.repeat(64), observation, stock.id, session)
+			.run();
+	}
+	const status = () =>
+		db.prepare('SELECT status FROM private_watchlist_telegram_alerts').first('status');
+	await fixture.schedule(firstCron, options);
+	assert.equal(await status(), 'leased');
+	await fixture.schedule(firstCron, {
+		...options,
+		AUTH_ORIGIN: 'http://localhost:5173',
+		WATCHLIST_ALERTS_MODE: 'enabled'
+	});
+	assert.equal(await status(), 'leased');
+	await fixture.schedule(firstCron, {
+		...options,
+		MARKET_DATA_VAULT_KEY: 'invalid',
+		WATCHLIST_ALERTS_MODE: 'enabled'
+	});
+	assert.equal(await status(), 'leased');
+
+	// A Discord storage failure must not block Telegram maintenance.
+	await db.prepare('DROP TABLE private_watchlist_discord_alerts').run();
+	const warning = t.mock.method(console, 'warn', () => {});
+	await fixture.schedule(firstCron, { ...options, WATCHLIST_ALERTS_MODE: 'enabled' });
+	assert.equal(await status(), 'uncertain');
+	assert.deepEqual(
+		warning.mock.calls.map(({ arguments: args }) => args),
+		[[{ event: 'watchlist_discord_schedule_failed' }]]
 	);
 });
 

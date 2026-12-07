@@ -12,12 +12,15 @@ import {
 	privateAnalysisRun,
 	privateAnalysisRuns,
 	privateAnalysisWorker,
-	privateAnalysisWorkerClaimNext
+	privateAnalysisWorkerClaimNext,
+	privateWatchlistRankings
 } from '../../apps/web/src/lib/server/v03/private-http.ts';
+import { WatchlistAnalysisWorkspace } from '../../apps/web/src/lib/server/v03/watchlist-workspace.ts';
 
 const key = 'analysis-token-is-valid-and-only-for-this-worker';
 const url = '/api/v1/private-analysis/worker/' + 'a'.repeat(64);
 const claimNext = '/api/v1/private-analysis/worker/claim-next';
+const rankings = '/api/v1/private-analysis/watchlist/rankings';
 const origin = new URL('https://trendivis.example');
 
 function requestEvent(
@@ -93,6 +96,7 @@ test('keeps fixture and unrelated market routes outside the private owner scope'
 	const ui = '/market-data/jquants%3A72030/analysis?session=2026-12-07';
 	const watchlist = '/market-data/watchlist/analysis?date=2026-12-07';
 	const alerts = '/market-data/watchlist/analysis/alerts?cursor=abcdef';
+	const runs = '/market-data/watchlist/analysis/runs?status=partial';
 	assert.equal(isPrivateAnalysisOwnerPath(new URL(ui, origin).pathname), true);
 	assert.equal(privateAnalysisPageTarget(ui), ui);
 	assert.equal(isPrivateAnalysisOwnerPath(new URL(watchlist, origin).pathname), true);
@@ -100,6 +104,9 @@ test('keeps fixture and unrelated market routes outside the private owner scope'
 	assert.equal(isPrivateAnalysisOwnerPath(new URL(alerts, origin).pathname), true);
 	assert.equal(privateAnalysisPageTarget(alerts), alerts);
 	assert.equal(isPrivateAnalysisOwnerPath('/market-data/watchlist/analysis/alerts/other'), false);
+	assert.equal(isPrivateAnalysisOwnerPath(new URL(runs, origin).pathname), true);
+	assert.equal(privateAnalysisPageTarget(runs), runs);
+	assert.equal(isPrivateAnalysisOwnerPath('/market-data/watchlist/analysis/runs/other'), false);
 	assert.equal(isPrivateAnalysisWorkerRequest('POST', new URL(alerts, origin).pathname), false);
 	assert.equal(isPrivateAnalysisOwnerPath('/market-data/watchlist'), false);
 	assert.equal(isPrivateAnalysisOwnerPath('/api/v1/private-analysis/runs'), true);
@@ -159,6 +166,79 @@ test('handler identity fences keep an owner session and the worker identity sepa
 		})
 	);
 	assert.equal(badClaim.status, 400);
+});
+
+test('private watchlist rankings require an owner session on the configured origin', async (t) => {
+	const readPage = t.mock.method(WatchlistAnalysisWorkspace.prototype, 'rankingPage');
+	assert.equal(isPrivateAnalysisOwnerPath(rankings), true);
+	assert.equal(isPrivateAnalysisWorkerRequest('GET', rankings), false);
+	assert.equal(isPrivateAnalysisWorkerRequest('POST', rankings), false);
+	assert.equal(privateAnalysisPageTarget(rankings), null);
+	for (const path of [
+		`${rankings}/`,
+		`${rankings}/latest`,
+		rankings.replace('watchlist/', 'watchlist%2F')
+	]) {
+		assert.equal(isPrivateAnalysisOwnerPath(path), false);
+	}
+	for (const event of [requestEvent(rankings), requestEvent(rankings, { worker: true })]) {
+		assert.equal((await privateWatchlistRankings(event)).status, 401);
+	}
+	const wrongOrigin = requestEvent(`https://elsewhere.example${rankings}`, { owner: true });
+	assert.equal((await privateWatchlistRankings(wrongOrigin)).status, 403);
+	assert.equal(readPage.mock.callCount(), 0);
+});
+
+test('rejects malformed watchlist ranking filters and mismatched cursors before reading storage', async (t) => {
+	const readPage = t.mock.method(WatchlistAnalysisWorkspace.prototype, 'rankingPage');
+	const run = 'a'.repeat(64);
+	for (const [query, code] of [
+		['date=2026-02-30', 'invalid_date'],
+		['direction=bullish', 'invalid_direction'],
+		['limit=0', 'invalid_limit'],
+		['limit=101', 'invalid_limit'],
+		['limit=1.5', 'invalid_limit'],
+		['cursor=!', 'invalid_cursor'],
+		[`cursor=${encodeURIComponent(btoa(`${run}|all|4001`))}`, 'invalid_cursor'],
+		[`cursor=${encodeURIComponent(btoa(`${run}|all|0`))}`, 'invalid_cursor'],
+		[`direction=bear&cursor=${encodeURIComponent(btoa(`${run}|bull|12`))}`, 'invalid_cursor']
+	] as const) {
+		const response = await privateWatchlistRankings(
+			requestEvent(`${rankings}?${query}`, { owner: true })
+		);
+		assert.equal(response.status, 400, query);
+		assert.equal(((await response.json()) as { error: { code: string } }).error.code, code, query);
+	}
+	assert.equal(readPage.mock.callCount(), 0);
+});
+
+test('uses a ranking cursor to pin the next request to the same publication, filter and rank', async (t) => {
+	const runKey = 'a'.repeat(64);
+	const session = '2026-12-10';
+	const meta = { runKey, session };
+	const readPage = t.mock.method(WatchlistAnalysisWorkspace.prototype, 'rankingPage', async () => ({
+		items: [],
+		nextRank: 12,
+		meta
+	}));
+	const filter = `date=${session}&direction=conflict&limit=5`;
+	const first = await privateWatchlistRankings(
+		requestEvent(`${rankings}?${filter}`, { owner: true })
+	);
+	assert.equal(first.status, 200);
+	const page = (await first.json()) as { cursor: string };
+	assert.equal(page.cursor, btoa(`${runKey}|conflict|12`));
+	const repeated = await privateWatchlistRankings(
+		requestEvent(`${rankings}?${filter}&cursor=${encodeURIComponent(page.cursor)}`, { owner: true })
+	);
+	assert.equal(repeated.status, 200);
+	assert.deepEqual(
+		readPage.mock.calls.map(({ arguments: args }) => args[0]),
+		[
+			{ session, runKey: undefined, direction: 'conflict', after: 0, limit: 5 },
+			{ session, runKey, direction: 'conflict', after: 12, limit: 5 }
+		]
+	);
 });
 
 test('claim-next accepts an empty worker request and returns either a lease or no content', async (t) => {

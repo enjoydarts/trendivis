@@ -22,7 +22,9 @@
 		"analysis:build": "docker buildx build --target probe --load --tag trendivis-analysis-local workers/analysis",
 		"analysis:fixture": "node scripts/analysis-fixture.mjs",
 		"analysis:private": "node scripts/analysis-private.mjs",
+		"analysis:historical": "node scripts/analysis-historical-local.ts",
 		"analysis:rank-benchmark": "node scripts/analysis-rank-benchmark.ts",
+		"analysis:watchlist-benchmark": "node scripts/analysis-watchlist-benchmark.mjs",
 		"market:check": "node scripts/market-check.ts"
 	},
 	"devDependencies": {

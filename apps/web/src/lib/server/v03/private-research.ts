@@ -1,15 +1,14 @@
 import { sha256 } from './artifacts.ts';
-import { AnalysisBatchStore, type AnalysisSnapshotBucket } from './batch.ts';
+import type { AnalysisSnapshotBucket } from './batch.ts';
 import {
-	buildPrivateResearchInput,
+	buildPrivateResearchEvidenceInput,
 	mockPrivateResearch,
 	PRIVATE_RESEARCH_MODEL,
 	PRIVATE_RESEARCH_PROMPT_VERSION,
-	selectPrivateResearchCandidates,
 	validatePrivateResearchOutput,
 	type PrivateResearchInput
 } from './private-research-report.ts';
-import type { WatchlistAnalysisPublication } from './watchlist-workspace.ts';
+import { WatchlistPublicationReader } from './watchlist-publication.ts';
 import { AnalysisRequestError } from './workspace.ts';
 
 const dailyLimit = 5;
@@ -28,8 +27,12 @@ interface ReviewRow {
 	run_key: string;
 	instrument_id: string;
 	session_date: string;
+	strategy_version: string;
 	input_hash: string;
 	created_at: string;
+	availability_version: 1 | null;
+	available_at: string | null;
+	output_hash: string | null;
 	model_id: string;
 	prompt_version: string;
 	policy_status: 'offline_mock';
@@ -49,7 +52,7 @@ function decodeReview(row: ReviewRow, locale: ResearchLocale) {
 		session: row.session_date,
 		source: input.provider,
 		createdAt: row.created_at,
-		availableAt: row.created_at,
+		availableAt: row.available_at,
 		inputHash: row.input_hash,
 		modelId: row.model_id,
 		promptVersion: row.prompt_version,
@@ -65,13 +68,15 @@ export type PrivateResearchReview = ReturnType<typeof decodeReview>;
 
 export class PrivateResearchWorkspace {
 	private readonly db: D1Database;
-	private readonly batch: AnalysisBatchStore<WatchlistAnalysisPublication>;
+	private readonly publications: WatchlistPublicationReader;
 	private readonly now: () => Date;
+	private readonly useDatabaseClock: boolean;
 
 	constructor(db: D1Database, bucket: AnalysisSnapshotBucket, options: { now?: () => Date } = {}) {
 		this.db = db;
-		this.batch = new AnalysisBatchStore(db, bucket, { source: 'private', scope: 'watchlist' });
+		this.publications = new WatchlistPublicationReader(db, bucket);
 		this.now = options.now ?? (() => new Date());
+		this.useDatabaseClock = options.now === undefined;
 	}
 
 	async setEnabled(enabled: boolean, monthlyLimit?: number) {
@@ -131,8 +136,60 @@ export class PrivateResearchWorkspace {
 				limit: usage.monthly_limit
 			},
 			reviewedInstrumentIds: reviews.map((row) => row.instrument_id),
+			pendingAvailabilityInstrumentIds: reviews
+				.filter(
+					({ availability_version, available_at }) =>
+						availability_version === 1 && available_at === null
+				)
+				.map(({ instrument_id }) => instrument_id),
 			report: report ? decodeReview(report, locale) : null
 		};
+	}
+
+	private async publishedWatchlist(runKey: string) {
+		const pinned = await this.publications.open({ runKey });
+		if (
+			!pinned ||
+			pinned.run.market !== 'JP' ||
+			pinned.run.status !== 'complete' ||
+			!pinned.run.publishedAt ||
+			pinned.run.runKey !== runKey
+		)
+			return null;
+		return pinned;
+	}
+
+	private async attestAvailability(saved: ReviewRow): Promise<string | null> {
+		if (saved.availability_version !== 1 || saved.available_at !== null) return saved.available_at;
+		// The earlier batch has committed, so the report is already readable at this timestamp.
+		const clock = this.now().toISOString();
+		const availableAt = this.useDatabaseClock
+			? "max(?7, created_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+			: 'max(?7, created_at)';
+		const exactReview = `run_key = ?1 AND instrument_id = ?2 AND session_date = ?3
+			AND strategy_version = ?4 AND input_hash = ?5 AND output_hash = ?6 AND availability_version = 1`;
+		const identity = [
+			saved.run_key,
+			saved.instrument_id,
+			saved.session_date,
+			saved.strategy_version,
+			saved.input_hash,
+			saved.output_hash
+		];
+		const [, lookup] = await this.db.batch<Pick<ReviewRow, 'available_at'>>([
+			this.db
+				.prepare(
+					`UPDATE private_research_reviews SET available_at = ${availableAt}
+					WHERE ${exactReview} AND available_at IS NULL`
+				)
+				.bind(...identity, clock),
+			this.db
+				.prepare(`SELECT available_at FROM private_research_reviews WHERE ${exactReview}`)
+				.bind(...identity)
+		]);
+		const verified = lookup.results[0]?.available_at;
+		if (!verified) throw new Error('Committed research availability is unavailable');
+		return verified;
 	}
 
 	async review(runKey: string, instrumentId: string, locale: ResearchLocale = 'en') {
@@ -141,22 +198,22 @@ export class PrivateResearchWorkspace {
 			.first<number>('enabled');
 		if (enabled !== 1)
 			throw new AnalysisRequestError(403, 'research_disabled', 'Mock research is disabled');
-		const pinned = await this.batch.getResult(runKey);
-		if (
-			!pinned ||
-			pinned.run.market !== 'JP' ||
-			pinned.run.status !== 'complete' ||
-			!pinned.run.publishedAt
-		) {
+		const pinned = await this.publishedWatchlist(runKey);
+		if (!pinned) {
 			throw new AnalysisRequestError(
 				404,
 				'research_publication',
 				'Published watchlist analysis was not found'
 			);
 		}
-		const { run, result } = pinned;
-		const input = selectPrivateResearchCandidates(run, result).includes(instrumentId)
-			? buildPrivateResearchInput(run, result, instrumentId)
+		const { run, header } = pinned;
+		const input = header.researchCandidateIds.includes(instrumentId)
+			? buildPrivateResearchEvidenceInput(
+					run,
+					header,
+					await pinned.evidence(instrumentId),
+					instrumentId
+				)
 			: null;
 		if (!input)
 			throw new AnalysisRequestError(
@@ -182,6 +239,7 @@ export class PrivateResearchWorkspace {
 		const createdAt = this.now().toISOString();
 		const day = createdAt.slice(0, 10);
 		const month = day.slice(0, 7);
+		const outputHash = await sha256(new TextEncoder().encode(JSON.stringify([outputEn, outputJa])));
 
 		// The deterministic mock has no external cost. Commit the usable report and its quota together.
 		const [, lookup, totals] = await this.db.batch<ReviewRow | UsageRow>([
@@ -189,8 +247,8 @@ export class PrivateResearchWorkspace {
 				.prepare(
 					`INSERT INTO private_research_reviews (run_key, instrument_id, market, session_date,
 						strategy_version, input_hash, research_day, created_at, model_id, prompt_version,
-						input_json, output_en_json, output_ja_json)
-					SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
+						input_json, output_en_json, output_ja_json, availability_version, output_hash)
+						SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?19
 					FROM private_research_policy AS policy WHERE policy.id = 1 AND policy.enabled = 1
 					  AND (SELECT COUNT(*) FROM private_research_reviews WHERE research_day = ?7) < ?14
 					  AND (SELECT COUNT(*) FROM private_research_reviews WHERE research_day BETWEEN ?15 AND ?16) < policy.monthly_limit
@@ -217,7 +275,8 @@ export class PrivateResearchWorkspace {
 					`${month}-01`,
 					`${month}-31`,
 					run.publishedAt,
-					run.inputManifestHash
+					run.inputManifestHash,
+					outputHash
 				),
 			this.db
 				.prepare(
@@ -239,7 +298,8 @@ export class PrivateResearchWorkspace {
 					'A different analysis revision already has a review'
 				);
 			}
-			return decodeReview(saved, locale);
+			const availableAt = await this.attestAvailability(saved);
+			return decodeReview({ ...saved, available_at: availableAt }, locale);
 		}
 		if (usage.daily_used >= dailyLimit) {
 			throw new AnalysisRequestError(429, 'research_quota', 'Daily mock review limit reached');

@@ -1,10 +1,9 @@
-import { execFile } from 'node:child_process';
 import process from 'node:process';
 import { setTimeout } from 'node:timers/promises';
 import { URL } from 'node:url';
 import { parseArgs, TextEncoder } from 'node:util';
+import { calculateLocalAnalysis, localAnalysisResultLimit } from './analysis-local-compute.ts';
 
-const resultLimit = 10_000_000;
 const digestPattern = /^[a-f0-9]{64}$/;
 
 class WorkerResponseError extends Error {
@@ -12,42 +11,6 @@ class WorkerResponseError extends Error {
 		super(`Private analysis Worker returned HTTP ${status}.`);
 		this.status = status;
 	}
-}
-
-function calculate(input, image, signal) {
-	const env = { ...process.env };
-	delete env.ANALYSIS_WORKER_KEY;
-	return new Promise((resolve, reject) => {
-		const docker = execFile(
-			'docker',
-			[
-				'run',
-				'--rm',
-				'--pull=never',
-				'--network',
-				'none',
-				'-i',
-				image,
-				'python',
-				'-m',
-				'engine.batch_runner'
-			],
-			{ env, signal, timeout: 240_000, maxBuffer: resultLimit, encoding: 'utf8' },
-			(error, stdout) => {
-				if (error)
-					return reject(
-						new Error('Offline Python computation failed. Check the local analysis image.')
-					);
-				try {
-					return resolve(JSON.parse(stdout));
-				} catch {
-					return reject(new Error('Offline Python returned invalid JSON.'));
-				}
-			}
-		);
-		docker.stdin.on('error', reject);
-		docker.stdin.end(JSON.stringify(input));
-	});
 }
 
 async function calculateWithHeartbeat(input, image, renew) {
@@ -60,7 +23,10 @@ async function calculateWithHeartbeat(input, image, renew) {
 		}
 	})();
 	try {
-		return await Promise.race([calculate(input, image, stopComputation.signal), heartbeat]);
+		return await Promise.race([
+			calculateLocalAnalysis(input, image, stopComputation.signal),
+			heartbeat
+		]);
 	} finally {
 		stopHeartbeat.abort();
 		stopComputation.abort();
@@ -103,6 +69,23 @@ function nextPart(work, manifestHash, partCount, previousIndex) {
 		throw new Error('Private analysis Worker repeated or moved back to an earlier part.');
 	}
 	return part;
+}
+
+function finalizationProgress(status, data, manifestHash, partCount) {
+	if (
+		status !== 202 ||
+		!isRecord(data) ||
+		data.state !== 'finalizing' ||
+		!['rank_inputs', 'ranked_shards', 'partial_summary'].includes(data.phase) ||
+		data.manifestHash !== manifestHash ||
+		data.partCount !== partCount ||
+		!Number.isSafeInteger(data.completedParts) ||
+		data.completedParts < 0 ||
+		data.completedParts > partCount
+	) {
+		throw new Error('Private analysis Worker returned invalid finalization progress.');
+	}
+	return data;
 }
 
 async function main() {
@@ -156,16 +139,16 @@ async function main() {
 		});
 		if (!response.ok) throw new WorkerResponseError(response.status);
 		if (response.status === 204 && (endpoint === 'claim-next' || endpoint.endsWith('/part'))) {
-			return null;
+			return { status: response.status, data: null };
 		}
 		try {
-			return await response.json();
+			return { status: response.status, data: await response.json() };
 		} catch {
 			throw new Error('Private analysis Worker returned invalid JSON.');
 		}
 	}
 
-	const lease = await request(nextWatchlist ? 'claim-next' : `${values.run}/claim`, '{}');
+	const { data: lease } = await request(nextWatchlist ? 'claim-next' : `${values.run}/claim`, '{}');
 	if (nextWatchlist && lease === null) {
 		process.stdout.write('No private watchlist runs are ready.\n');
 		return;
@@ -187,16 +170,58 @@ async function main() {
 	function renew(cancellation) {
 		return command('heartbeat', { leaseToken }, cancellation);
 	}
-	function readInput() {
-		return retryOnce(() => command('input', { leaseToken }));
+	async function readInput() {
+		const { data } = await retryOnce(() => command('input', { leaseToken }));
+		return data;
 	}
 	function submit(action, data) {
 		const body = JSON.stringify(data);
-		if (new TextEncoder().encode(body).byteLength > resultLimit) {
+		if (new TextEncoder().encode(body).byteLength > localAnalysisResultLimit) {
 			throw new Error('Offline Python result exceeds the submission limit.');
 		}
 		// The Worker can acknowledge the exact same submission after a lost response.
 		return retryOnce(() => request(`${runKey}/${action}`, body));
+	}
+	async function finalizeChunks(manifestHash, partCount) {
+		const body = { leaseToken, manifestHash, finalization: 'incremental', partialSummary: true };
+		let previous;
+		let replayed = false;
+		for (;;) {
+			await renew().catch((error) => {
+				// Finish can replay a concurrent completion after its heartbeat loses the lease.
+				if (!(error instanceof WorkerResponseError) || error.status !== 409) throw error;
+			});
+			const { status, data } = await submit('finish', body);
+			if (status === 200) {
+				if (
+					!isRecord(data) ||
+					!['complete', 'partial', 'failed'].includes(data.status) ||
+					(previous?.phase === 'partial_summary' && data.status === 'complete')
+				) {
+					throw new Error('Private analysis Worker returned an invalid completed run.');
+				}
+				return data;
+			}
+			const progress = finalizationProgress(status, data, manifestHash, partCount);
+			if (previous) {
+				if ((previous.phase === 'partial_summary') !== (progress.phase === 'partial_summary')) {
+					throw new Error('Private analysis Worker changed finalization path.');
+				}
+				const samePhase = previous.phase === progress.phase;
+				if (
+					(samePhase && progress.completedParts < previous.completedParts) ||
+					(!samePhase && previous.phase === 'ranked_shards')
+				) {
+					throw new Error('Private analysis Worker moved backward during finalization.');
+				}
+				const repeated = samePhase && progress.completedParts === previous.completedParts;
+				if (replayed && repeated) {
+					throw new Error('Private analysis Worker stopped advancing finalization.');
+				}
+				replayed = repeated;
+			}
+			previous = progress;
+		}
 	}
 	try {
 		const work = await readInput();
@@ -212,7 +237,7 @@ async function main() {
 		if (work.protocol === undefined && isRecord(work.input)) {
 			const result = await calculateWithHeartbeat(work.input, values.image, renew);
 			await renew();
-			run = await submit('finish', { ...result, manifestHash, leaseToken });
+			({ data: run } = await submit('finish', { ...result, manifestHash, leaseToken }));
 		} else if (work.protocol === 2 && Number.isSafeInteger(work.partCount) && work.partCount > 0) {
 			const { partCount } = work;
 			let part = nextPart(work, manifestHash, partCount, -1);
@@ -233,8 +258,7 @@ async function main() {
 				});
 				part = nextPart(await readInput(), manifestHash, partCount, part.index);
 			}
-			await renew();
-			run = await submit('finish', { leaseToken, manifestHash });
+			run = await finalizeChunks(manifestHash, partCount);
 		} else {
 			throw new Error('Private analysis Worker returned an unsupported input protocol.');
 		}

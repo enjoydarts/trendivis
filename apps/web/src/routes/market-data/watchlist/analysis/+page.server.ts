@@ -5,12 +5,12 @@ import {
 	PRIVATE_RESEARCH_MONTHLY_MAX,
 	PrivateResearchWorkspace
 } from '$lib/server/v03/private-research.ts';
-import { selectPrivateResearchCandidates } from '$lib/server/v03/private-research-report.ts';
 import { PrivateWatchlistOutcomes } from '$lib/server/v03/private-watchlist-outcomes.ts';
 import {
 	privateWatchlistLimit,
 	WatchlistPreparationError
 } from '$lib/server/v03/watchlist-preparation.ts';
+import { WatchlistPublicationReader } from '$lib/server/v03/watchlist-publication';
 import { PrivateWatchlistSchedule } from '$lib/server/v03/watchlist-schedule.ts';
 import { WatchlistAnalysisWorkspace } from '$lib/server/v03/watchlist-workspace.ts';
 import { AnalysisRequestError } from '$lib/server/v03/workspace.ts';
@@ -18,6 +18,8 @@ import type { Actions, PageServerLoad } from './$types';
 
 const keyPattern = /^[a-f0-9]{64}$/;
 const instrumentPattern = /^jquants:[A-Z0-9]{4}[0-9]$/;
+const rankingPageSize = 25;
+const outcomesPageSize = 25;
 const researchErrors = [
 	'invalid_research',
 	'research_disabled',
@@ -29,12 +31,42 @@ const researchErrors = [
 ] as const;
 type ResearchError = (typeof researchErrors)[number];
 
+function rankingBound(value: string | null) {
+	if (value === null) return null;
+	const rank = Number(value);
+	if (!/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(rank)) {
+		error(400, 'Select a valid ranking page');
+	}
+	return rank;
+}
+
+function outcomeBound(value: string | null) {
+	if (value === null) return undefined;
+	const separator = value.indexOf('/');
+	const instrumentId = value.slice(0, separator);
+	const eventId = value.slice(separator + 1);
+	if (separator < 0 || !instrumentPattern.test(instrumentId) || !/^[!-~]{1,1024}$/.test(eventId)) {
+		error(400, 'Select a valid signal outcome page');
+	}
+	return { instrumentId, eventId };
+}
+
 function selection(url: URL) {
 	const preparationId = url.searchParams.get('preparation');
 	const runKey = url.searchParams.get('run');
 	const date = url.searchParams.get('date') || null;
 	const research = url.searchParams.get('research') || null;
 	const researchRun = url.searchParams.get('researchRun') || null;
+	const rankingRun = url.searchParams.get('rankingRun');
+	const rankingAfter = rankingBound(url.searchParams.get('rankingAfter'));
+	const rankingBefore = rankingBound(url.searchParams.get('rankingBefore'));
+	const outcomesAfter = url.searchParams.get('outcomesAfter');
+	const outcomesBefore = url.searchParams.get('outcomesBefore');
+	const publicationExclusionsAfter = rankingBound(
+		url.searchParams.get('publicationExclusionsAfter')
+	);
+	const exclusionsCursor = url.searchParams.get('exclusionsAfter');
+	const exclusionsAfter = exclusionsCursor === null ? null : Number(exclusionsCursor);
 	if (
 		(preparationId !== null && !keyPattern.test(preparationId)) ||
 		(runKey !== null && !keyPattern.test(runKey))
@@ -50,10 +82,47 @@ function selection(url: URL) {
 	) {
 		error(400, 'Select a valid private research report');
 	}
+	if (
+		exclusionsCursor !== null &&
+		(!preparationId ||
+			!/^[1-9][0-9]*$/.test(exclusionsCursor) ||
+			!Number.isSafeInteger(exclusionsAfter))
+	) {
+		error(400, 'Select a valid page of watchlist exclusions');
+	}
+	if (
+		(rankingRun !== null && !keyPattern.test(rankingRun)) ||
+		((rankingAfter !== null || rankingBefore !== null || publicationExclusionsAfter !== null) &&
+			!rankingRun) ||
+		(rankingAfter !== null && rankingBefore !== null)
+	) {
+		error(400, 'Select a valid ranking page');
+	}
+	if (
+		((outcomesAfter !== null || outcomesBefore !== null) && !rankingRun) ||
+		(outcomesAfter !== null && outcomesBefore !== null)
+	) {
+		error(400, 'Select a valid signal outcome page');
+	}
+	outcomeBound(outcomesAfter ?? outcomesBefore);
 	const filter = url.searchParams.get('direction');
 	const direction =
 		filter === 'bull' || filter === 'bear' || filter === 'conflict' ? filter : 'all';
-	return { preparationId, runKey, direction, date, research, researchRun } as const;
+	return {
+		preparationId,
+		runKey,
+		direction,
+		date,
+		research,
+		researchRun,
+		exclusionsAfter,
+		rankingRun,
+		rankingAfter,
+		rankingBefore,
+		publicationExclusionsAfter,
+		outcomesAfter,
+		outcomesBefore
+	} as const;
 }
 
 function marketForAction(event: Pick<RequestEvent, 'locals' | 'platform' | 'request'>) {
@@ -71,7 +140,21 @@ function workspaceForAction(event: Pick<RequestEvent, 'locals' | 'platform' | 'r
 
 function returnTo(
 	url: URL,
-	{ preparationId, runKey, direction, date, research, researchRun }: ReturnType<typeof selection>,
+	{
+		preparationId,
+		runKey,
+		direction,
+		date,
+		research,
+		researchRun,
+		exclusionsAfter,
+		rankingRun,
+		rankingAfter,
+		rankingBefore,
+		publicationExclusionsAfter,
+		outcomesAfter,
+		outcomesBefore
+	}: ReturnType<typeof selection>,
 	fragment = ''
 ): never {
 	const query = new URLSearchParams();
@@ -81,6 +164,14 @@ function returnTo(
 	if (date) query.set('date', date);
 	if (research) query.set('research', research);
 	if (researchRun) query.set('researchRun', researchRun);
+	if (exclusionsAfter !== null) query.set('exclusionsAfter', String(exclusionsAfter));
+	if (rankingRun) query.set('rankingRun', rankingRun);
+	if (rankingAfter !== null) query.set('rankingAfter', String(rankingAfter));
+	if (rankingBefore !== null) query.set('rankingBefore', String(rankingBefore));
+	if (publicationExclusionsAfter !== null)
+		query.set('publicationExclusionsAfter', String(publicationExclusionsAfter));
+	if (outcomesAfter !== null) query.set('outcomesAfter', outcomesAfter);
+	if (outcomesBefore !== null) query.set('outcomesBefore', outcomesBefore);
 	redirect(303, `${url.pathname}${query.size ? '?' + query : ''}${fragment}`);
 }
 
@@ -97,11 +188,14 @@ export const load: PageServerLoad = async (event) => {
 	const workspace = new WatchlistAnalysisWorkspace(env.DB, env.HISTORY);
 	const [preparation, publication, scheduled] = await Promise.all([
 		selected.preparationId
-			? workspace.preparation.get(selected.preparationId)
+			? workspace.preparation.getProgress(selected.preparationId)
 			: selected.runKey
 				? null
-				: workspace.preparation.latest(),
-		workspace.batch.getPublished('JP', selected.date ?? undefined),
+				: workspace.preparation.latestProgress(),
+		new WatchlistPublicationReader(env.DB, env.HISTORY).open({
+			runKey: selected.rankingRun ?? undefined,
+			session: selected.date ?? undefined
+		}),
 		new PrivateWatchlistSchedule(env.DB, env.HISTORY).latest()
 	]).catch(() => error(503, 'Watchlist analysis storage is unavailable'));
 
@@ -119,46 +213,79 @@ export const load: PageServerLoad = async (event) => {
 		: null;
 	if (runKey && !run) error(404, 'Watchlist analysis not found');
 
-	const instruments = new Map(
-		publication?.result.instruments.map((instrument) => [instrument.id, instrument])
-	);
+	if (selected.rankingRun && !publication) error(404, 'Watchlist ranking not found');
+
 	const researchWorkspace = new PrivateResearchWorkspace(env.DB, env.HISTORY);
+	const outcomesWorkspace = new PrivateWatchlistOutcomes(env.DB, env.HISTORY);
 	const visibleRun = publication?.run.runKey ?? null;
 	const pinnedRun =
 		selected.researchRun && selected.researchRun !== visibleRun ? selected.researchRun : null;
 	const locale = event.locals.locale;
-	const [[research, archive], outcomes] = await Promise.all([
-		Promise.all([
-			researchWorkspace.overview(visibleRun, locale, pinnedRun ? null : selected.research),
-			pinnedRun ? researchWorkspace.overview(pinnedRun, locale, selected.research) : null
-		]).catch(() => [null, null] as const),
-		visibleRun
-			? new PrivateWatchlistOutcomes(env.DB, env.HISTORY).list(visibleRun).catch(() => null)
-			: []
-	]);
+	const [[research, archive], outcomes, preparationExclusions, rankingPage, publicationExclusions] =
+		await Promise.all([
+			Promise.all([
+				researchWorkspace.overview(visibleRun, locale, pinnedRun ? null : selected.research),
+				pinnedRun ? researchWorkspace.overview(pinnedRun, locale, selected.research) : null
+			]).catch(() => [null, null] as const),
+			visibleRun
+				? Promise.all([
+						outcomesWorkspace.page(visibleRun, {
+							after: outcomeBound(selected.outcomesAfter),
+							before: outcomeBound(selected.outcomesBefore),
+							limit: outcomesPageSize
+						}),
+						outcomesWorkspace.canAdvance(visibleRun)
+					])
+						.then(([page, canAdvance]) => ({ ...page, canAdvance }))
+						.catch((cause: unknown) => {
+							if (cause instanceof AnalysisRequestError && cause.code === 'outcome_cursor') {
+								error(400, 'Select a valid signal outcome page');
+							}
+							return null;
+						})
+				: null,
+			preparation?.excluded
+				? workspace.preparation
+						.listExclusions(preparation.id, selected.exclusionsAfter ?? undefined)
+						.catch(() => error(503, 'Watchlist analysis storage is unavailable'))
+				: { items: [], nextAfter: null },
+			publication
+				? publication
+						.rankings({
+							direction: selected.direction === 'all' ? null : selected.direction,
+							after: selected.rankingAfter ?? undefined,
+							before: selected.rankingBefore ?? undefined,
+							limit: rankingPageSize
+						})
+						.catch(() => error(503, 'Watchlist analysis storage is unavailable'))
+				: { items: [], previousBefore: null, nextAfter: null },
+			publication?.header.excludedCount
+				? publication
+						.exclusions({ after: selected.publicationExclusionsAfter ?? undefined })
+						.catch(() => error(503, 'Watchlist analysis storage is unavailable'))
+				: { items: [], nextAfter: null }
+		]);
 	const researchCandidates = new Set(
-		publication && research?.enabled
-			? selectPrivateResearchCandidates(publication.run, publication.result)
-			: []
+		research?.enabled ? publication?.header.researchCandidateIds : []
 	);
 	const reviewed = new Set(research?.reviewedInstrumentIds);
-	const rankings =
-		publication?.result.analysis.rankings
-			.filter((row) => selected.direction === 'all' || row.direction === selected.direction)
-			.map(({ instrument_id, rank, direction, score, grade }) => ({
-				instrumentId: instrument_id,
-				instrument: instruments.get(instrument_id) ?? null,
-				rank,
-				direction,
-				score,
-				grade,
-				researchEligible: researchCandidates.has(instrument_id),
-				reviewed: reviewed.has(instrument_id)
-			})) ?? [];
+	const rankings = rankingPage.items.map(
+		({ instrument, ranking: { instrument_id, rank, direction, score, grade } }) => ({
+			instrumentId: instrument_id,
+			instrument,
+			rank,
+			direction,
+			score,
+			grade,
+			researchEligible: researchCandidates.has(instrument_id),
+			reviewed: reviewed.has(instrument_id)
+		})
+	);
 
 	return {
 		selected: { ...selected, preparationId: preparation?.id ?? null, runKey },
 		preparation,
+		preparationExclusions,
 		scheduled,
 		limit: privateWatchlistLimit,
 		research: research && {
@@ -181,10 +308,13 @@ export const load: PageServerLoad = async (event) => {
 					session: publication.run.sessionDate,
 					publishedAt: publication.publishedAt,
 					stale: publication.stale,
-					benchmark: publication.result.benchmark,
-					requested: publication.result.requestedInstrumentIds.length,
-					included: publication.result.instruments.length,
-					exclusions: publication.result.exclusions,
+					benchmark: publication.header.benchmark,
+					requested: publication.header.requested,
+					included: publication.header.included,
+					excludedCount: publication.header.excludedCount,
+					exclusions: publicationExclusions,
+					previousBefore: rankingPage.previousBefore,
+					nextAfter: rankingPage.nextAfter,
 					rankings
 				}
 			: null
@@ -200,7 +330,7 @@ export const actions = {
 		if (!isProviderSession(session)) return fail(400, { error: 'invalid_session' } as const);
 		let preparationId: string;
 		try {
-			({ id: preparationId } = await workspace.preparation.create(
+			({ id: preparationId } = await workspace.preparation.createProgress(
 				session,
 				new Date().toISOString()
 			));
@@ -210,20 +340,20 @@ export const actions = {
 			}
 			return fail(503, { error: 'unavailable', session } as const);
 		}
-		returnTo(event.url, { ...selected, preparationId, runKey: null });
+		returnTo(event.url, { ...selected, preparationId, runKey: null, exclusionsAfter: null });
 	},
 	advance: async (event) => {
 		const workspace = workspaceForAction(event);
 		const selected = selection(event.url);
 		if (!selected.preparationId) error(404, 'Watchlist preparation not found');
 		const preparation = await workspace.preparation
-			.get(selected.preparationId)
+			.getProgress(selected.preparationId)
 			.catch(() => error(503, 'Watchlist analysis storage is unavailable'));
 		if (!preparation || (selected.runKey && preparation.runKey !== selected.runKey)) {
 			error(404, 'Watchlist preparation not found');
 		}
 		try {
-			await workspace.preparation.advance(preparation.id);
+			await workspace.preparation.advanceProgress(preparation.id);
 		} catch {
 			return fail(503, { error: 'unavailable' } as const);
 		}
@@ -234,7 +364,7 @@ export const actions = {
 		const selected = selection(event.url);
 		if (!selected.preparationId) error(404, 'Watchlist preparation not found');
 		const preparation = await workspace.preparation
-			.get(selected.preparationId)
+			.getProgress(selected.preparationId)
 			.catch(() => error(503, 'Watchlist analysis storage is unavailable'));
 		if (!preparation || (selected.runKey && preparation.runKey !== selected.runKey)) {
 			error(404, 'Watchlist preparation not found');
@@ -257,7 +387,7 @@ export const actions = {
 		if (!selected.runKey) error(404, 'Watchlist analysis run not found');
 		if (selected.preparationId) {
 			const preparation = await workspace.preparation
-				.get(selected.preparationId)
+				.getProgress(selected.preparationId)
 				.catch(() => error(503, 'Watchlist analysis storage is unavailable'));
 			if (preparation?.runKey !== selected.runKey) error(404, 'Watchlist analysis run not found');
 		}
@@ -279,6 +409,9 @@ export const actions = {
 		if (runKeys.length !== 1 || typeof runKey !== 'string' || !keyPattern.test(runKey)) {
 			return fail(400, { outcomesError: 'invalid' } as const);
 		}
+		if (selected.rankingRun && selected.rankingRun !== runKey) {
+			return fail(404, { outcomesError: 'invalid' } as const);
+		}
 		try {
 			await new PrivateWatchlistOutcomes(env.DB, env.HISTORY).advance(runKey);
 		} catch (cause) {
@@ -287,7 +420,7 @@ export const actions = {
 			}
 			return fail(503, { outcomesError: 'unavailable' } as const);
 		}
-		returnTo(event.url, selected, '#watchlist-outcomes');
+		returnTo(event.url, { ...selected, rankingRun: runKey }, '#watchlist-outcomes');
 	},
 	researchSettings: async (event) => {
 		const env = marketForAction(event);

@@ -96,6 +96,26 @@ Each five-minute tick considers at most one new alert and attempts at most one m
 
 Pending work and retry state survive a Worker restart. Later ticks can retry eligible failures when the retry is due or reclaim expired leases. The journal records suppression and terminal failures. Set `WATCHLIST_ALERTS_MODE` back to `disabled` to pause Cron processing, or turn off mock delivery in the journal to disable the owner policy.
 
+### Deliver private watchlist alerts to Discord
+
+Open **Private watchlist analysis → Watchlist alert journal → Discord delivery settings**. Verify with your passkey and enter the Discord webhook URL. Trendivis encrypts it with the installation vault key. Review the selected signal fields, confirm your data-sharing permission, set a daily limit, and enable Discord delivery. The journal can advance delivery on a configured HTTPS installation. For scheduled delivery, give the watchlist analysis Worker the same `DB`, `HISTORY`, and `MARKET_DATA_VAULT_KEY` as the web app, set its `AUTH_ORIGIN` to the same HTTPS origin, and set `WATCHLIST_ALERTS_MODE` to `enabled`.
+
+Only eligible first publications after activation are considered. Discord keeps its own daily limit, cooldown, quiet hours, and delivery history. Replacing or removing the webhook pauses delivery and suppresses queued sends that have yet to start. Confirmed messages link to the original protected ranking and show their Discord message IDs in the owner journal. Discord is contacted at the configured HTTPS webhook endpoint. [Discord webhook execution](https://docs.discord.com/developers/resources/webhook#execute-webhook)
+
+Rate-limit responses defer delivery for the saved webhook. When the response cannot establish whether Discord received a message, the history shows **Delivery uncertain** and pauses automatic retries for that alert. A request already started can finish after the owner pauses delivery. [Discord rate limits](https://docs.discord.com/developers/topics/rate-limits#exceeding-a-rate-limit)
+
+### Deliver private watchlist alerts to Telegram
+
+In **Private watchlist analysis → Watchlist alert journal → Telegram delivery settings**, verify with your passkey and enter your bot token and the numeric ID of the intended chat. Create or manage the bot through BotFather. For a direct chat, open the bot and send `/start` first. For a group or channel, add the bot and grant it permission to post. [Telegram bot setup](https://core.telegram.org/bots#how-do-i-create-a-bot) · [Telegram chat identifiers](https://core.telegram.org/bots/api#chat)
+
+Trendivis encrypts the token and ID together with the installation vault key. Review the signal fields and the chat's members, give sharing permission, set the daily limit, and enable delivery. Re-enter both values to change the destination and grant sharing permission for it again. Telegram delivery starts paused. Saving the destination makes no Telegram API request.
+
+The Telegram journal and Cron require the same HTTPS installation and Worker bindings described for Discord. Telegram has independent activation, limits, cooldown, quiet hours, retries, and delivery history. Messages contain selected signal fields and a link to the original protected ranking. Telegram receives the message on its Bot API HTTPS endpoint with link previews and paid broadcasts disabled. [Telegram sendMessage](https://core.telegram.org/bots/api#sendmessage)
+
+The journal records a confirmed Telegram message ID only when Telegram acknowledges the configured chat. Rate limits defer delivery. An uncertain result stays in the journal for review. If Telegram migrates a group to a new chat ID, update the saved destination and confirm sharing again. [Telegram response parameters](https://core.telegram.org/bots/api#responseparameters)
+
+Keep automatic traces disabled on Workers that send Discord or Telegram notifications. Fetch spans can include the full HTTPS request URL, and both providers put credentials in its path. [Cloudflare Worker trace attributes](https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/#fetch)
+
 ## Maintain the installation
 
 - Open **Data connections** after signing in to add a J-Quants or EODHD key. The vault key encrypts these saved provider keys. Keep a secure backup of the vault key separate from D1. If that vault key is lost or replaced, re-enter the provider keys after configuring a new vault key.

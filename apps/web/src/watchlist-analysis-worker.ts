@@ -1,6 +1,12 @@
+import { configuredAuthOrigin } from './lib/server/auth.ts';
 import { scheduledScanDate } from './lib/server/market-scan-schedule.ts';
+import { loadMarketVaultKey } from './lib/server/market-vault.ts';
 import { PrivateWatchlistAlerts } from './lib/server/v03/private-watchlist-alerts.ts';
+import { PrivateWatchlistAvailability } from './lib/server/v03/private-watchlist-availability.ts';
+import { PrivateWatchlistDiscordAlerts } from './lib/server/v03/private-watchlist-discord-alerts.ts';
+import { isLiveAlertOrigin } from './lib/server/v03/private-watchlist-live-transport.ts';
 import { PrivateWatchlistOutcomes } from './lib/server/v03/private-watchlist-outcomes.ts';
+import { PrivateWatchlistTelegramAlerts } from './lib/server/v03/private-watchlist-telegram-alerts.ts';
 import { PrivateWatchlistSchedule } from './lib/server/v03/watchlist-schedule.ts';
 
 interface WatchlistAnalysisMessage {
@@ -11,6 +17,8 @@ type WatchlistAnalysisEnv = Pick<Cloudflare.Env, 'DB' | 'HISTORY'> & {
 	WATCHLIST_ANALYSIS_MODE?: string;
 	WATCHLIST_OUTCOMES_MODE?: string;
 	WATCHLIST_ALERTS_MODE?: string;
+	AUTH_ORIGIN?: string;
+	MARKET_DATA_VAULT_KEY?: string;
 	WATCHLIST_ANALYSIS_JOBS: Queue<WatchlistAnalysisMessage>;
 };
 
@@ -30,19 +38,42 @@ function readJobId(body: unknown): string | null {
 	return typeof body.jobId === 'string' && jobIdPattern.test(body.jobId) ? body.jobId : null;
 }
 
-export function createWatchlistAnalysisWorker({ now = Date.now }: { now?: () => number } = {}) {
+export function createWatchlistAnalysisWorker(options: { now?: () => number } = {}) {
+	const now = options.now ?? Date.now;
 	return {
 		async scheduled(controller, env) {
 			const outcome =
 				env.WATCHLIST_OUTCOMES_MODE === 'enabled'
-					? new PrivateWatchlistOutcomes(env.DB, env.HISTORY, { now }).advance().catch(() => {
-							console.warn({ event: 'watchlist_outcomes_schedule_failed' });
+					? Promise.allSettled([
+							new PrivateWatchlistOutcomes(env.DB, env.HISTORY, options).advance(),
+							new PrivateWatchlistAvailability(env.DB, now).reconcile()
+						]).then((work) => {
+							if (work.some(({ status }) => status === 'rejected'))
+								console.warn({ event: 'watchlist_outcomes_schedule_failed' });
 						})
 					: undefined;
 			const alert =
 				env.WATCHLIST_ALERTS_MODE === 'enabled'
 					? new PrivateWatchlistAlerts(env.DB, env.HISTORY, { now }).advance().catch(() => {
 							console.warn({ event: 'watchlist_alerts_schedule_failed' });
+						})
+					: undefined;
+			const origin = isLiveAlertOrigin(env.AUTH_ORIGIN)
+				? configuredAuthOrigin(env.AUTH_ORIGIN)
+				: null;
+			const liveAlerts =
+				env.WATCHLIST_ALERTS_MODE === 'enabled' && origin && env.MARKET_DATA_VAULT_KEY
+					? loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY).then(async (key) => {
+							if (!key) return;
+							const settings = { key, origin, now };
+							const [discord, telegram] = await Promise.allSettled([
+								new PrivateWatchlistDiscordAlerts(env.DB, env.HISTORY, settings).advance(),
+								new PrivateWatchlistTelegramAlerts(env.DB, env.HISTORY, settings).advance()
+							]);
+							if (discord.status === 'rejected')
+								console.warn({ event: 'watchlist_discord_schedule_failed' });
+							if (telegram.status === 'rejected')
+								console.warn({ event: 'watchlist_telegram_schedule_failed' });
 						})
 					: undefined;
 			try {
@@ -59,7 +90,7 @@ export function createWatchlistAnalysisWorker({ now = Date.now }: { now?: () => 
 			} catch {
 				throw new Error('Watchlist preparation schedule failed');
 			} finally {
-				await Promise.all([outcome, alert]);
+				await Promise.all([outcome, alert, liveAlerts]);
 			}
 		},
 		async queue(batch, env) {

@@ -8,14 +8,20 @@ import {
 	MockAlertDeliveryFailure,
 	PrivateWatchlistAlerts
 } from '../../apps/web/src/lib/server/v03/private-watchlist-alerts.ts';
+import { PrivateWatchlistDiscordAlerts } from '../../apps/web/src/lib/server/v03/private-watchlist-discord-alerts.ts';
+import { DiscordAlertConfiguration } from '../../apps/web/src/lib/server/v03/private-watchlist-discord-configuration.ts';
 
 const session = '2026-08-24';
 const publishedAt = `${session}T11:00:00.000Z`;
 const asOf = `${session}T08:05:00.000Z`;
 const instrumentId = 'jquants:72030';
 const minute = 60_000;
+const ownerOrigin = new URL('https://installation.invalid');
+const webhook =
+	'https://discord.com/api/webhooks/123456789012345678/synthetic-not-a-valid-discord-token';
+const messageId = '987654321012345678';
 
-async function fixture() {
+async function fixture(live = false) {
 	const runtime = new Miniflare({
 		modules: true,
 		script: 'export default {};',
@@ -29,11 +35,22 @@ async function fixture() {
 		}>();
 		for (const name of [
 			'002_analysis_batch',
+			'008_passkeys',
 			'020_analysis_source',
 			'021_analysis_scope',
+			'025_watchlist_chunk_results',
 			'027_private_watchlist_outcomes',
+			'028_private_watchlist_evaluations',
 			'029_private_watchlist_alerts',
-			'030_private_watchlist_mock_receipts'
+			'030_private_watchlist_mock_receipts',
+			'032_watchlist_rank_values',
+			'033_watchlist_ranked_parts',
+			'035_watchlist_ranking_index',
+			'036_watchlist_publication_reads',
+			'037_watchlist_staged_publication_events',
+			'039_private_watchlist_cohorts',
+			'043_private_watchlist_holdouts',
+			'044_private_watchlist_discord'
 		]) {
 			const sql = await readFile(new URL(`../../migrations/${name}.sql`, import.meta.url), 'utf8');
 			await db.batch(
@@ -46,6 +63,34 @@ async function fixture() {
 		let clock = Date.parse(`${session}T10:55:00.000Z`);
 		const now = () => clock;
 		const store = new PrivateWatchlistAlerts(db, bucket, { now });
+		const key = await crypto.subtle.importKey(
+			'raw',
+			new Uint8Array(32).fill(17),
+			'AES-GCM',
+			false,
+			['encrypt', 'decrypt']
+		);
+		const configuration = new DiscordAlertConfiguration(db, key, now);
+		const owner = { tokenHash: 'synthetic-owner-session', issuedAt: Date.now() };
+		if (live) {
+			await db.batch([
+				db.prepare("INSERT INTO passkey_owner VALUES (1, 'owner')"),
+				db
+					.prepare(
+						"INSERT INTO passkey_credentials (id,label,public_key,sign_count,transports,created_at) VALUES ('credential','owner',X'00',0,'[]',?)"
+					)
+					.bind(owner.issuedAt),
+				db
+					.prepare("INSERT INTO passkey_sessions VALUES (?,'credential',?,?)")
+					.bind(owner.tokenHash, owner.issuedAt, owner.issuedAt + 30 * minute)
+			]);
+			await configuration.saveWebhook(webhook, owner);
+			await configuration.configure(
+				{ enabled: true, sharingAllowed: true, dailyLimit: 10 },
+				owner,
+				1
+			);
+		}
 		const batch = new AnalysisBatchStore<Record<string, never>>(db, bucket, {
 			source: 'private',
 			scope: 'watchlist',
@@ -126,12 +171,14 @@ async function fixture() {
 				coverage: { included: 1, requested: 1 },
 				evidence: [{ group: 'trend', points: 25 }]
 			};
+			const table = live ? 'private_watchlist_discord_alerts' : 'private_watchlist_alerts';
+			const destination = live ? 'discord' : 'discord_mock';
 			await db
 				.prepare(
-					`INSERT INTO private_watchlist_alerts (event_id,destination,first_run_key,first_published_at,
+					`INSERT INTO ${table} (event_id,destination,first_run_key,first_published_at,
 				instrument_id,strategy_id,direction,admission_day,admitted,cooldown_until_date,status,payload_json,created_at,
 				available_at,attempts,lease_token,lease_expires_at)
-				VALUES (?1,'discord_mock',?2,?3,?4,'breakout_20','bull',?5,1,'2026-08-31',?6,?7,?3,?3,?8,?9,?10)`
+				VALUES (?1,'${destination}',?2,?3,?4,'breakout_20','bull',?5,1,'2026-08-31',?6,?7,?3,?3,?8,?9,?10)`
 				)
 				.bind(
 					eventId,
@@ -153,6 +200,9 @@ async function fixture() {
 			bucket,
 			now,
 			store,
+			key,
+			configuration,
+			owner,
 			seed,
 			publish,
 			setClock: (value: string | number) => {
@@ -331,6 +381,159 @@ test('opting out or publishing a newer ranking while a delivery is pending canno
 				.first<number>('n'),
 			0
 		);
+	} finally {
+		await f.runtime.dispose();
+	}
+});
+
+test('a confirmed Discord receipt survives pausing an in-flight delivery', async () => {
+	const f = await fixture(true);
+	try {
+		await f.seed('discord-accepted');
+		let received!: () => void;
+		let release!: () => void;
+		const started = new Promise<void>((resolve) => {
+			received = resolve;
+		});
+		const acknowledged = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let calls = 0;
+		const delivery = new PrivateWatchlistDiscordAlerts(f.db, f.bucket, {
+			key: f.key,
+			origin: ownerOrigin,
+			now: f.now,
+			fetchImpl: async (url) => {
+				assert.equal(new URL(String(url)).searchParams.get('wait'), 'true');
+				calls++;
+				received();
+				await acknowledged;
+				return Response.json({ id: messageId });
+			}
+		});
+		f.setClock(`${session}T13:00:00.000Z`);
+		assert.equal(await delivery.advance(), false);
+		f.setClock(`${session}T22:00:00.000Z`);
+		const sending = delivery.advance();
+		await Promise.race([
+			started,
+			sending.then(() => {
+				throw new Error('Discord send did not start');
+			})
+		]);
+		try {
+			await f.configuration.configure(
+				{ enabled: false, sharingAllowed: false, dailyLimit: 10 },
+				f.owner,
+				1
+			);
+		} finally {
+			release();
+		}
+		assert.equal(await sending, true);
+		const alert = (await delivery.overview()).items[0];
+		assert.equal(alert.status, 'delivered');
+		assert.equal(alert.remoteMessageId, messageId);
+		assert.equal(alert.attempts, 1);
+		assert.equal(await delivery.advance(), false);
+		assert.equal(calls, 1);
+		assert.equal((await f.store.overview()).items.length, 0);
+	} finally {
+		await f.runtime.dispose();
+	}
+});
+
+test('Discord 429 throttles other rows and ambiguous delivery is not retried', async () => {
+	const f = await fixture(true);
+	try {
+		await f.seed('discord-limited');
+		await f.seed('discord-ambiguous');
+		let calls = 0;
+		const delivery = new PrivateWatchlistDiscordAlerts(f.db, f.bucket, {
+			key: f.key,
+			origin: ownerOrigin,
+			now: f.now,
+			fetchImpl: async () => {
+				if (++calls === 1) {
+					await f.configuration.configure(
+						{ enabled: true, sharingAllowed: true, dailyLimit: 7 },
+						f.owner,
+						1
+					);
+					return Response.json({ retry_after: 120 }, { status: 429 });
+				}
+				if (calls === 2) throw new Error('Synthetic interrupted connection');
+				return Response.json({ id: messageId });
+			}
+		});
+		assert.equal(await delivery.advance(), true);
+		assert.equal((await delivery.overview()).policy.rateLimitedUntil, `${session}T11:02:00.000Z`);
+		f.setClock(Date.parse(publishedAt) + minute);
+		assert.equal(await delivery.advance(), false);
+		assert.equal(calls, 1);
+		f.setClock(Date.parse(publishedAt) + 2 * minute);
+		await delivery.advance();
+		await delivery.advance();
+		const { items } = await delivery.overview();
+		assert.equal(calls, 3);
+		assert.deepEqual(
+			items.map(({ status, attempts }) => [status, attempts]),
+			[
+				['uncertain', 1],
+				['delivered', 2]
+			]
+		);
+		assert.equal(await delivery.advance(), false);
+		assert.equal(calls, 3);
+	} finally {
+		await f.runtime.dispose();
+	}
+});
+
+test('loading Discord settings does not decrypt the saved webhook', async () => {
+	const f = await fixture(true);
+	try {
+		const wrongKey = await crypto.subtle.importKey(
+			'raw',
+			new Uint8Array(32).fill(99),
+			'AES-GCM',
+			false,
+			['encrypt', 'decrypt']
+		);
+		const delivery = new PrivateWatchlistDiscordAlerts(f.db, f.bucket, {
+			key: wrongKey,
+			origin: ownerOrigin,
+			now: f.now,
+			fetchImpl: async () => {
+				assert.fail('A webhook that failed to decrypt must not be sent');
+			}
+		});
+		assert.equal((await delivery.overview()).policy.configured, true);
+		await assert.rejects(delivery.advance(), { code: 'discord_vault_unavailable' });
+	} finally {
+		await f.runtime.dispose();
+	}
+});
+
+test('an expired started Discord attempt becomes uncertain without another fetch', async () => {
+	const f = await fixture(true);
+	try {
+		await f.seed('discord-lost', { expiredAttempt: 1 });
+		await f.db
+			.prepare('UPDATE private_watchlist_discord_alerts SET sending_at = ?')
+			.bind(publishedAt)
+			.run();
+		const delivery = new PrivateWatchlistDiscordAlerts(f.db, f.bucket, {
+			key: f.key,
+			origin: ownerOrigin,
+			now: f.now,
+			fetchImpl: async () => {
+				assert.fail('An uncertain delivery must never be replayed');
+			}
+		});
+		assert.equal(await delivery.advance(), true);
+		assert.equal((await delivery.overview()).items[0].status, 'uncertain');
+		assert.equal(await delivery.advance(), false);
 	} finally {
 		await f.runtime.dispose();
 	}

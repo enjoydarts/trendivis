@@ -120,6 +120,63 @@ export function privateAnalysisRun(event: PrivateAnalysisEvent) {
 	});
 }
 
+export function privateWatchlistRankings(event: PrivateAnalysisEvent) {
+	return respond(async () => {
+		assertOwner(event);
+		const query = event.url.searchParams;
+		const requestedDate = query.get('date');
+		const session = requestedDate === null ? undefined : dateField(requestedDate);
+		const direction = query.get('direction') ?? 'all';
+		if (
+			direction !== 'all' &&
+			direction !== 'bull' &&
+			direction !== 'bear' &&
+			direction !== 'conflict'
+		)
+			throw new AnalysisRequestError(400, 'invalid_direction', 'Invalid analysis direction');
+		const limit = Number(query.get('limit') ?? 50);
+		if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+			throw new AnalysisRequestError(400, 'invalid_limit', 'Use a limit from 1 to 100');
+		let runKey: string | undefined;
+		let after = 0;
+		const cursor = query.get('cursor');
+		if (cursor !== null) {
+			try {
+				const [run, filter, rank, extra] = atob(cursor).split('|');
+				if (
+					extra !== undefined ||
+					!/^[a-f0-9]{64}$/.test(run) ||
+					filter !== direction ||
+					!/^[1-9]\d{0,3}$/.test(rank ?? '') ||
+					Number(rank) > 4000
+				)
+					throw new Error();
+				runKey = run;
+				after = Number(rank);
+			} catch {
+				throw new AnalysisRequestError(
+					400,
+					'invalid_cursor',
+					'Cursor belongs to a different ranking'
+				);
+			}
+		}
+		const { db, bucket } = bindings(event);
+		const { items, nextRank, meta } = await new WatchlistAnalysisWorkspace(db, bucket).rankingPage({
+			session,
+			runKey,
+			after,
+			limit,
+			direction: direction === 'all' ? null : direction
+		});
+		return json({
+			items,
+			meta,
+			cursor: meta && nextRank !== null ? btoa(`${meta.runKey}|${direction}|${nextRank}`) : null
+		});
+	});
+}
+
 function invalidLease(): never {
 	throw new AnalysisRequestError(409, 'invalid_lease', 'Analysis lease is no longer active');
 }
@@ -179,8 +236,10 @@ export function privateAnalysisWorker(event: PrivateAnalysisEvent) {
 				return service instanceof WatchlistAnalysisWorkspace
 					? json(await service.submitPart(runKey, leaseToken, body))
 					: apiError(404, 'private_analysis_route_not_found', 'Analysis route not found');
-			case 'finish':
-				return json(await service.complete(runKey, leaseToken, body));
+			case 'finish': {
+				const result = await service.complete(runKey, leaseToken, body);
+				return json(result, { status: 'state' in result ? 202 : 200 });
+			}
 			case 'fail': {
 				const failed = await service.batch.fail(runKey, leaseToken, 'worker_failed');
 				if (!failed) invalidLease();

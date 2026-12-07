@@ -19,11 +19,9 @@
 	let publication = $derived(data.publication);
 	let scheduled = $derived(data.scheduled);
 	let outcomes = $derived(data.outcomes);
-	let canAdvanceOutcomes = $derived(
-		outcomes?.some((event) => event.horizons.some(({ status }) => status === 'pending'))
-	);
 	let research = $derived(data.research);
 	let report = $derived(research?.report);
+	let pendingAvailability = $derived(new Set(research?.pendingAvailabilityInstrumentIds));
 	let researchColumn = $derived(
 		publication?.rankings.some(({ researchEligible, reviewed }) => researchEligible || reviewed)
 	);
@@ -40,13 +38,35 @@
 
 	function params() {
 		const query = new URLSearchParams();
-		const { preparationId, runKey, direction, date, research, researchRun } = data.selected;
+		const {
+			preparationId,
+			runKey,
+			direction,
+			date,
+			research,
+			researchRun,
+			exclusionsAfter,
+			rankingRun,
+			rankingAfter,
+			rankingBefore,
+			publicationExclusionsAfter,
+			outcomesAfter,
+			outcomesBefore
+		} = data.selected;
 		if (preparationId) query.set('preparation', preparationId);
 		if (runKey) query.set('run', runKey);
 		if (direction !== 'all') query.set('direction', direction);
 		if (date) query.set('date', date);
 		if (research) query.set('research', research);
 		if (researchRun) query.set('researchRun', researchRun);
+		if (exclusionsAfter !== null) query.set('exclusionsAfter', String(exclusionsAfter));
+		if (rankingRun) query.set('rankingRun', rankingRun);
+		if (rankingAfter !== null) query.set('rankingAfter', String(rankingAfter));
+		if (rankingBefore !== null) query.set('rankingBefore', String(rankingBefore));
+		if (publicationExclusionsAfter !== null)
+			query.set('publicationExclusionsAfter', String(publicationExclusionsAfter));
+		if (outcomesAfter !== null) query.set('outcomesAfter', outcomesAfter);
+		if (outcomesBefore !== null) query.set('outcomesBefore', outcomesBefore);
 		return query;
 	}
 
@@ -110,6 +130,48 @@
 		const query = params();
 		query.set('preparation', preparationId);
 		query.delete('run');
+		query.delete('exclusionsAfter');
+		return query;
+	}
+
+	function preparationExclusionsParams(after: number | null) {
+		const query = params();
+		if (after === null) query.delete('exclusionsAfter');
+		else query.set('exclusionsAfter', String(after));
+		return query;
+	}
+
+	function rankingPageParams(
+		runKey: string,
+		bound: 'rankingBefore' | 'rankingAfter',
+		rank: number
+	) {
+		const query = params();
+		query.set('rankingRun', runKey);
+		query.delete('rankingAfter');
+		query.delete('rankingBefore');
+		query.set(bound, String(rank));
+		return query;
+	}
+
+	function publicationExclusionsParams(runKey: string, after: number | null) {
+		const query = params();
+		query.set('rankingRun', runKey);
+		if (after === null) query.delete('publicationExclusionsAfter');
+		else query.set('publicationExclusionsAfter', String(after));
+		return query;
+	}
+
+	function outcomesPageParams(
+		runKey: string,
+		bound: 'outcomesBefore' | 'outcomesAfter',
+		cursor: { instrumentId: string; eventId: string }
+	) {
+		const query = params();
+		query.set('rankingRun', runKey);
+		query.delete('outcomesBefore');
+		query.delete('outcomesAfter');
+		query.set(bound, `${cursor.instrumentId}/${cursor.eventId}`);
 		return query;
 	}
 
@@ -139,7 +201,12 @@
 		<h1>{t.title}</h1>
 		<p>{t.description}</p>
 	</div>
-	<a class="button" href={resolve('/market-data/watchlist/analysis/alerts')}>{t.alerts}</a>
+	<div class="actions">
+		<a class="button" href={resolve('/market-data/watchlist/analysis/runs')}>{t.runs}</a>
+		<a class="button" href={resolve('/market-data/watchlist/analysis/alerts')}>{t.alerts}</a>
+		<a class="button" href={resolve('/market-data/watchlist/analysis/cohorts')}>{t.cohorts}</a>
+		<a class="button" href={resolve('/market-data/watchlist/analysis/universe')}>{t.universe}</a>
+	</div>
 </div>
 
 {#snippet exclusions(rows: readonly { instrumentId: string; reason: string }[])}
@@ -263,6 +330,12 @@
 						<dt>{t.remaining}</dt>
 						<dd>{number(preparation.remaining, locale)}</dd>
 					</div>
+					{#if preparation.excluded > 0}
+						<div>
+							<dt>{t.excluded}</dt>
+							<dd>{number(preparation.excluded, locale)}</dd>
+						</div>
+					{/if}
 				</dl>
 				{#if preparation.benchmarkExclusion}
 					<p class="small muted">{reasonLabel(preparation.benchmarkExclusion)}</p>
@@ -280,7 +353,35 @@
 				{/if}
 			{/if}
 		</div>
-		{#if preparation}{@render exclusions(preparation.exclusions)}{/if}
+		{#if preparation}
+			{@const { items, nextAfter } = data.preparationExclusions}
+			{@const after = data.selected.exclusionsAfter}
+			{@render exclusions(items)}
+			{#if after !== null && items.length === 0}
+				<p class="panel-body muted">{t.noExclusionsOnPage}</p>
+			{/if}
+			{#if after !== null || nextAfter !== null}
+				<nav class="panel-body actions" aria-label={t.exclusionsPages}>
+					{#if after !== null}
+						<a
+							class="button"
+							href={resolve(
+								`/market-data/watchlist/analysis?${preparationExclusionsParams(null)}#watchlist-preparation`
+							)}>{t.firstExclusionsPage}</a
+						>
+					{/if}
+					{#if nextAfter !== null}
+						<a
+							class="button"
+							rel="next"
+							href={resolve(
+								`/market-data/watchlist/analysis?${preparationExclusionsParams(nextAfter)}#watchlist-preparation`
+							)}>{t.nextExclusionsPage}</a
+						>
+					{/if}
+				</nav>
+			{/if}
+		{/if}
 	</section>
 
 	{#if run}
@@ -365,6 +466,12 @@
 						<dt>{t.included}</dt>
 						<dd>{number(publication.included, locale)}</dd>
 					</div>
+					{#if publication.excludedCount}
+						<div>
+							<dt>{t.excluded}</dt>
+							<dd>{number(publication.excludedCount, locale)}</dd>
+						</div>
+					{/if}
 				</dl>
 			</div>
 		{/if}
@@ -382,6 +489,9 @@
 			{/if}
 			{#if data.selected.researchRun}
 				<input type="hidden" name="researchRun" value={data.selected.researchRun} />
+			{/if}
+			{#if data.selected.exclusionsAfter !== null}
+				<input type="hidden" name="exclusionsAfter" value={data.selected.exclusionsAfter} />
 			{/if}
 			<label>
 				{t.rankingDate}
@@ -414,6 +524,8 @@
 						</thead>
 						<tbody>
 							{#each publication.rankings as row (row.instrumentId)}
+								{@const retryAvailability =
+									row.reviewed && research?.enabled && pendingAvailability.has(row.instrumentId)}
 								<tr>
 									<td class="numeric">{number(row.rank, locale)}</td>
 									<th scope="row">
@@ -436,7 +548,8 @@
 													aria-label={t.viewResearchFor(symbolOf(row.instrumentId))}
 													>{t.viewResearch}</a
 												>
-											{:else if row.researchEligible}
+											{/if}
+											{#if retryAvailability || (!row.reviewed && row.researchEligible)}
 												<form
 													method="post"
 													action={action('researchReview') + '#watchlist-research'}
@@ -446,9 +559,11 @@
 													<button
 														class="button"
 														type="submit"
-														aria-label={t.generateResearchFor(symbolOf(row.instrumentId))}
+														aria-label={retryAvailability
+															? t.retryAvailabilityFor(symbolOf(row.instrumentId))
+															: t.generateResearchFor(symbolOf(row.instrumentId))}
 													>
-														{t.generateResearch}
+														{retryAvailability ? t.retryAvailability : t.generateResearch}
 													</button>
 												</form>
 											{/if}
@@ -462,7 +577,57 @@
 			{:else}
 				<p class="empty">{t.noRanking}</p>
 			{/if}
-			{@render exclusions(publication.exclusions)}
+			{#if publication.previousBefore !== null || publication.nextAfter !== null}
+				<nav class="panel-body actions" aria-label={t.rankingPagination}>
+					{#if publication.previousBefore !== null}
+						<a
+							class="button"
+							rel="prev"
+							href={resolve(
+								`/market-data/watchlist/analysis?${rankingPageParams(publication.runKey, 'rankingBefore', publication.previousBefore)}#watchlist-ranking`
+							)}>{t.previousRankingPage}</a
+						>
+					{/if}
+					{#if publication.nextAfter !== null}
+						<a
+							class="button"
+							rel="next"
+							href={resolve(
+								`/market-data/watchlist/analysis?${rankingPageParams(publication.runKey, 'rankingAfter', publication.nextAfter)}#watchlist-ranking`
+							)}>{ui.next}</a
+						>
+					{/if}
+				</nav>
+			{/if}
+			{@const { items, nextAfter } = publication.exclusions}
+			{@const after = data.selected.publicationExclusionsAfter}
+			<div id="watchlist-publication-exclusions">
+				{@render exclusions(items)}
+				{#if after !== null && items.length === 0}
+					<p class="panel-body muted">{t.noExclusionsOnPage}</p>
+				{/if}
+				{#if after !== null || nextAfter !== null}
+					<nav class="panel-body actions" aria-label={t.publicationExclusionsPages}>
+						{#if after !== null}
+							<a
+								class="button"
+								href={resolve(
+									`/market-data/watchlist/analysis?${publicationExclusionsParams(publication.runKey, null)}#watchlist-publication-exclusions`
+								)}>{t.firstExclusionsPage}</a
+							>
+						{/if}
+						{#if nextAfter !== null}
+							<a
+								class="button"
+								rel="next"
+								href={resolve(
+									`/market-data/watchlist/analysis?${publicationExclusionsParams(publication.runKey, nextAfter)}#watchlist-publication-exclusions`
+								)}>{t.nextExclusionsPage}</a
+							>
+						{/if}
+					</nav>
+				{/if}
+			</div>
 		{:else}
 			<p class="empty">
 				{data.selected.date ? t.noPublicationForDate(data.selected.date) : t.noPublication}
@@ -484,22 +649,24 @@
 				{#if !form?.outcomesError}
 					<p class="small muted">{t.outcomes.errors.unavailable}</p>
 				{/if}
-			{:else if !outcomes.length}
-				<p class="small muted">{t.outcomes.empty}</p>
 			{:else}
-				<p>{t.outcomes.description}</p>
-				<p class="small muted">
-					{t.outcomes.interpretation}
-					{t.outcomes.verification}
-					{t.outcomes.limitations}
-				</p>
-				{#if canAdvanceOutcomes}
+				{#if outcomes.items.length}
+					<p>{t.outcomes.description}</p>
+					<p class="small muted">
+						{t.outcomes.interpretation}
+						{t.outcomes.verification}
+						{t.outcomes.limitations}
+					</p>
+				{:else}
+					<p class="small muted">{t.outcomes.empty}</p>
+				{/if}
+				{#if outcomes.canAdvance}
 					<form method="post" action={action('advanceOutcomes') + '#watchlist-outcomes'}>
 						<input type="hidden" name="runKey" value={publication.runKey} />
 						<button class="button" type="submit">{t.outcomes.advance}</button>
 					</form>
 				{/if}
-				{#each outcomes as event (event.eventId)}
+				{#each outcomes.items as event (event.eventId)}
 					<details class="outcome-event">
 						<summary id={'outcome-' + event.eventId}>
 							<strong>{symbolOf(event.instrumentId)}</strong>
@@ -587,6 +754,28 @@
 						</div>
 					</details>
 				{/each}
+				{#if outcomes.prevCursor || outcomes.nextCursor}
+					<nav class="actions" aria-label={t.outcomes.pagination}>
+						{#if outcomes.prevCursor}
+							<a
+								class="button"
+								rel="prev"
+								href={resolve(
+									`/market-data/watchlist/analysis?${outcomesPageParams(publication.runKey, 'outcomesBefore', outcomes.prevCursor)}#watchlist-outcomes`
+								)}>{t.outcomes.previousPage}</a
+							>
+						{/if}
+						{#if outcomes.nextCursor}
+							<a
+								class="button"
+								rel="next"
+								href={resolve(
+									`/market-data/watchlist/analysis?${outcomesPageParams(publication.runKey, 'outcomesAfter', outcomes.nextCursor)}#watchlist-outcomes`
+								)}>{ui.next}</a
+							>
+						{/if}
+					</nav>
+				{/if}
 			{/if}
 		</div>
 	</section>
@@ -727,10 +916,10 @@
 									<dd>{report.source}</dd>
 								</div>
 								<div>
-									<dt>{a.availableAt}</dt>
+									<dt>{report.availableAt ? a.availableAt : t.researchCreatedAt}</dt>
 									<dd>
-										<time datetime={report.availableAt}>
-											{localDateTime(report.availableAt, timeZone, locale)}
+										<time datetime={report.availableAt ?? report.createdAt}>
+											{localDateTime(report.availableAt ?? report.createdAt, timeZone, locale)}
 										</time>
 									</dd>
 								</div>

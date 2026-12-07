@@ -1,7 +1,7 @@
 import { json, type RequestEvent } from '@sveltejs/kit';
 import { V03ScreenValidationError, parseV03ScreenQuery } from '@trendivis/core';
 import { apiError } from '../api.ts';
-import { FixtureBacktestStore } from './backtest.ts';
+import { FixtureBacktestStore, parseFixtureHoldout } from './backtest.ts';
 import { FixtureInputError, normaliseFixtureHistory } from './fixture.ts';
 import { ResearchError } from './research.ts';
 import { FixtureRetentionError, FixtureRetentionStore, isFixtureRunPurged } from './retention.ts';
@@ -165,6 +165,11 @@ async function get(
 		const preview = await new FixtureRetentionStore(service.db, service.bucket).preview(key);
 		return preview ? json(preview) : notFound();
 	}
+	if (category === 'backtests' && !key && url.searchParams.has('runKey')) {
+		const runKey = textField(url.searchParams.get('runKey'), 'run key', 64);
+		const before = url.searchParams.get('before') ?? undefined;
+		return json(await new FixtureBacktestStore(service).listHoldouts(runKey, before));
+	}
 	if (category === 'backtests' && key && !suffix) {
 		const result = await new FixtureBacktestStore(service).get(key);
 		return result ? json(result) : notFound();
@@ -241,11 +246,20 @@ async function post(
 	}
 	if (category === 'backtests' && !key) {
 		const body = await readBody(event.request);
+		if (body.historicalUniverse !== undefined && typeof body.historicalUniverse !== 'boolean') {
+			throw new AnalysisRequestError(
+				400,
+				'invalid_backtest_mode',
+				'Use a boolean historicalUniverse'
+			);
+		}
 		return json(
 			await new FixtureBacktestStore(service).run(textField(body.runKey, 'run key'), {
 				endSession: body.endSession ? dateField(body.endSession) : undefined,
 				costBps: body.costBps as number | undefined,
-				slippageBps: body.slippageBps as number | undefined
+				slippageBps: body.slippageBps as number | undefined,
+				historicalUniverse: body.historicalUniverse === true,
+				holdout: body.holdout === undefined ? undefined : parseFixtureHoldout(body.holdout)
 			}),
 			{ status: 201 }
 		);

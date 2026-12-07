@@ -3,6 +3,7 @@ import {
 	marketBudgetLimits,
 	type MarketBudgetConfig
 } from './lib/server/market-budget.ts';
+import { MarketCaptureWitnesses } from './lib/server/market-capture-witnesses.ts';
 import { MarketDailyScanStore } from './lib/server/market-daily-scans.ts';
 import { runEodhdScanStep } from './lib/server/market-eodhd-scan.ts';
 import { MarketImportStore } from './lib/server/market-import-store.ts';
@@ -63,6 +64,16 @@ const worker = {
 		const jobs = await store.listReady({ mode, provider });
 		if (jobs.length)
 			await env.DAILY_SCANS.sendBatch(jobs.map(({ id }) => ({ body: { jobId: id } })));
+		if (mode === 'live' && marketList.some(({ provider }) => provider === 'jquants')) {
+			const witnesses = new MarketCaptureWitnesses(env.DB);
+			const progress = await Promise.allSettled([
+				witnesses.reconcileScans(),
+				witnesses.reconcileImports()
+			]);
+			if (progress.some(({ status }) => status === 'rejected')) {
+				console.warn('Market capture witness reconciliation failed');
+			}
+		}
 	},
 	async queue(batch, env) {
 		const config = scanConfig(env.MARKET_SCAN_MODE);
@@ -81,6 +92,13 @@ const worker = {
 				}
 				const job = await store.get(jobId);
 				if (job?.mode !== mode || !marketList.some(({ provider }) => provider === job.provider)) {
+					message.ack();
+					continue;
+				}
+				const witnesses =
+					mode === 'live' && job.provider === 'jquants' ? new MarketCaptureWitnesses(env.DB) : null;
+				if (job.status === 'complete' && witnesses) {
+					await witnesses.attestScan(jobId);
 					message.ack();
 					continue;
 				}
@@ -137,6 +155,7 @@ const worker = {
 						}
 					}
 				}
+				if (progress?.status === 'complete' && witnesses) await witnesses.attestScan(jobId);
 				if (progress?.status === 'retry') {
 					retryAt(message, progress.availableAt);
 					continue;

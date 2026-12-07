@@ -167,6 +167,11 @@ process.stdout.write(JSON.stringify({ snapshots, partitions: [], failures: {} })
 			request.socket.destroy();
 			return;
 		}
+		if (result instanceof Response) {
+			response.writeHead(result.status, Object.fromEntries(result.headers));
+			response.end(await result.text());
+			return;
+		}
 		response.setHeader('content-type', 'application/json');
 		response.end(JSON.stringify(result));
 	});
@@ -204,6 +209,17 @@ const completeRun = {
 	completedCount: 4,
 	eligibleCount: 4
 };
+
+function finalizing(
+	phase: 'rank_inputs' | 'ranked_shards' | 'partial_summary',
+	completedParts: number,
+	overrides: Record<string, unknown> = {}
+) {
+	return Response.json(
+		{ state: 'finalizing', phase, manifestHash, partCount: 4, completedParts, ...overrides },
+		{ status: 202 }
+	);
+}
 
 test('a replacement lease resumes at the second part and retries only the lost submissions', async (t) => {
 	const committed = new Set([0, 2]);
@@ -274,8 +290,8 @@ test('a replacement lease resumes at the second part and retries only the lost s
 	assert.deepEqual(
 		fixture.calls.filter(({ action }) => action === 'finish').map(({ body }) => body),
 		[
-			{ leaseToken, manifestHash },
-			{ leaseToken, manifestHash }
+			{ leaseToken, manifestHash, finalization: 'incremental', partialSummary: true },
+			{ leaseToken, manifestHash, finalization: 'incremental', partialSummary: true }
 		]
 	);
 	assert.equal(fixture.calls.filter(({ action }) => action === 'heartbeat').length, 3);
@@ -302,8 +318,251 @@ test('a replacement explicit lease finalizes completed parts without starting Do
 		fixture.calls.map(({ action }) => action),
 		['claim', 'input', 'heartbeat', 'finish']
 	);
-	assert.deepEqual(fixture.calls[3].body, { leaseToken, manifestHash });
+	assert.deepEqual(fixture.calls[3].body, {
+		leaseToken,
+		manifestHash,
+		finalization: 'incremental',
+		partialSummary: true
+	});
 });
+
+test('renews each finalization wave and accepts replayed progress without recomputing features', async (t) => {
+	let partPending = true;
+	const replies = [
+		finalizing('rank_inputs', 0),
+		'drop-response',
+		finalizing('rank_inputs', 0),
+		finalizing('rank_inputs', 3),
+		finalizing('ranked_shards', 0),
+		finalizing('ranked_shards', 4),
+		'drop-response',
+		completeRun
+	];
+	const fixture = await chunkRunner(t, ({ action }) => {
+		if (action === 'claim-next') return { leaseToken, run: { runKey: runId } };
+		if (action === 'input') {
+			return {
+				protocol: 2,
+				manifestHash,
+				partCount: 4,
+				part: partPending ? { index: 3, input: { marker: 'part-3' } } : null
+			};
+		}
+		if (action === 'part') {
+			partPending = false;
+			return { partIndex: 3 };
+		}
+		if (action === 'finish') return replies.shift();
+		return {};
+	});
+	const { stdout, stderr } = await fixture.execute();
+	assert.match(stdout, /JP 2026-12-07 complete .*4\/4 processed/);
+	assert.equal(stderr, '');
+	assert.deepEqual(await fixture.calculations(), ['part-3']);
+	assert.equal(replies.length, 0);
+	assert.deepEqual(
+		fixture.calls.map(({ action }) => action),
+		[
+			'claim-next',
+			'input',
+			'heartbeat',
+			'part',
+			'input',
+			'heartbeat',
+			'finish',
+			'heartbeat',
+			'finish',
+			'finish',
+			'heartbeat',
+			'finish',
+			'heartbeat',
+			'finish',
+			'heartbeat',
+			'finish',
+			'heartbeat',
+			'finish',
+			'finish'
+		]
+	);
+	assert.ok(
+		fixture.calls
+			.filter(({ action }) => action === 'finish')
+			.every(
+				({ body }) =>
+					body.leaseToken === leaseToken &&
+					body.manifestHash === manifestHash &&
+					body.finalization === 'incremental' &&
+					body.partialSummary === true
+			)
+	);
+});
+
+test('replays completion if a concurrent finish ended the lease after progress', async (t) => {
+	let heartbeats = 0;
+	let finishes = 0;
+	const fixture = await chunkRunner(t, ({ action }) => {
+		if (action === 'claim-next') return { leaseToken, run: { runKey: runId } };
+		if (action === 'input') return { protocol: 2, manifestHash, partCount: 4, part: null };
+		if (action === 'heartbeat' && ++heartbeats === 2) return new Response(null, { status: 409 });
+		if (action === 'finish') return ++finishes === 1 ? finalizing('ranked_shards', 4) : completeRun;
+		return {};
+	});
+	const { stdout } = await fixture.execute();
+	assert.match(stdout, /JP 2026-12-07 complete .*4\/4 processed/);
+	assert.deepEqual(await fixture.calculations(), []);
+	assert.deepEqual(
+		fixture.calls.map(({ action }) => action),
+		['claim-next', 'input', 'heartbeat', 'finish', 'heartbeat', 'finish']
+	);
+	assert.deepEqual(fixture.calls[3].body, fixture.calls[5].body);
+});
+
+test('replays partial summary progress with the same lease until a terminal partial response', async (t) => {
+	const replies = [
+		finalizing('partial_summary', 2),
+		'drop-response',
+		finalizing('partial_summary', 2),
+		finalizing('partial_summary', 4),
+		{ ...completeRun, status: 'partial', completedCount: 3 }
+	];
+	const fixture = await chunkRunner(t, ({ action }) => {
+		if (action === 'claim-next') return { leaseToken, run: { runKey: runId } };
+		if (action === 'input') return { protocol: 2, manifestHash, partCount: 4, part: null };
+		if (action === 'finish') return replies.shift();
+		return {};
+	});
+	await assert.rejects(fixture.execute, {
+		code: 1,
+		stdout: /^JP 2026-12-07 partial .*3\/4 processed\n$/,
+		stderr: ''
+	});
+	assert.equal(replies.length, 0);
+	assert.deepEqual(await fixture.calculations(), []);
+	assert.deepEqual(
+		fixture.calls.map(({ action }) => action),
+		[
+			'claim-next',
+			'input',
+			'heartbeat',
+			'finish',
+			'heartbeat',
+			'finish',
+			'finish',
+			'heartbeat',
+			'finish',
+			'heartbeat',
+			'finish'
+		]
+	);
+	for (const { body } of fixture.calls.filter(({ action }) => action === 'finish')) {
+		assert.deepEqual(body, {
+			leaseToken,
+			manifestHash,
+			finalization: 'incremental',
+			partialSummary: true
+		});
+	}
+});
+
+test('rejects a complete result after partial summary progress', async (t) => {
+	let finishes = 0;
+	const fixture = await chunkRunner(t, ({ action }) => {
+		if (action === 'claim-next') return { leaseToken, run: { runKey: runId } };
+		if (action === 'input') return { protocol: 2, manifestHash, partCount: 4, part: null };
+		if (action === 'finish')
+			return ++finishes === 1 ? finalizing('partial_summary', 4) : completeRun;
+		return {};
+	});
+	await assert.rejects(fixture.execute, /invalid completed run/);
+	assert.deepEqual(await fixture.calculations(), []);
+	assert.equal(finishes, 2);
+});
+
+for (const [name, overrides] of [
+	['wrong phase', { phase: 'unrecognized' }],
+	['wrong state', { state: 'complete' }],
+	['different manifest', { manifestHash: 'c'.repeat(64) }],
+	['different part count', { partCount: 5 }],
+	['negative progress', { completedParts: -1 }],
+	['noninteger progress', { completedParts: 1.5 }],
+	['progress beyond the part count', { completedParts: 5 }]
+] as const) {
+	test(`rejects a finalization response with ${name}`, async (t) => {
+		const fixture = await chunkRunner(t, ({ action }) => {
+			if (action === 'claim-next') return { leaseToken, run: { runKey: runId } };
+			if (action === 'input') return { protocol: 2, manifestHash, partCount: 4, part: null };
+			if (action === 'finish') return finalizing('partial_summary', 2, overrides);
+			return {};
+		});
+		await assert.rejects(fixture.execute, /invalid finalization progress/);
+		assert.deepEqual(await fixture.calculations(), []);
+		assert.deepEqual(
+			fixture.calls.map(({ action }) => action),
+			['claim-next', 'input', 'heartbeat', 'finish', 'fail']
+		);
+	});
+}
+
+for (const [name, steps, message] of [
+	[
+		'its count decreases',
+		[
+			['rank_inputs', 2],
+			['rank_inputs', 1]
+		],
+		/moved backward/
+	],
+	[
+		'its phase moves backward',
+		[
+			['ranked_shards', 1],
+			['rank_inputs', 4]
+		],
+		/moved backward/
+	],
+	[
+		'partial summary moves to rank finalization',
+		[
+			['partial_summary', 4],
+			['ranked_shards', 1]
+		],
+		/changed finalization path/
+	],
+	[
+		'rank finalization moves to partial summary',
+		[
+			['rank_inputs', 4],
+			['partial_summary', 1]
+		],
+		/changed finalization path/
+	],
+	[
+		'repeated progress stalls',
+		[
+			['ranked_shards', 1],
+			['ranked_shards', 1],
+			['ranked_shards', 1]
+		],
+		/stopped advancing/
+	]
+] as const) {
+	test(`stops finalization when ${name}`, async (t) => {
+		const progress = [...steps];
+		const fixture = await chunkRunner(t, ({ action }) => {
+			if (action === 'claim-next') return { leaseToken, run: { runKey: runId } };
+			if (action === 'input') return { protocol: 2, manifestHash, partCount: 4, part: null };
+			if (action === 'finish') {
+				const step = progress.shift();
+				return step ? finalizing(step[0], step[1]) : completeRun;
+			}
+			return {};
+		});
+		await assert.rejects(fixture.execute, message);
+		assert.deepEqual(await fixture.calculations(), []);
+		assert.equal(progress.length, 0);
+		assert.equal(fixture.calls.at(-1)?.action, 'fail');
+	});
+}
 
 test('checks the whole part submission against the byte limit after computation', async (t) => {
 	const fixture = await chunkRunner(t, ({ action }) => {

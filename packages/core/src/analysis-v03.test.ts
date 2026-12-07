@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { FeatureSnapshot, NormalizedBar } from '../../contracts/src/index.ts';
+import * as rankedAnalysis from './index.ts';
 import {
 	analyzeV03Market,
 	finalizeV03Market,
@@ -472,6 +473,297 @@ test('rejects duplicate instruments and mismatched market chunk contexts', () =>
 	]) {
 		assert.throws(() => finalizeV03Market([source, different]), /matching market chunk context/i);
 	}
+});
+
+test('composes ranked chunks with global rank tails, conflict, ties and missing inputs', () => {
+	const a = fixture('A');
+	const b = fixture('B');
+	const c = fixture('C');
+	const d = fixture('D');
+	const missing = { instrument_id: 'E', bars: [], snapshots: [] };
+	for (const [instrument, current, previous] of [
+		[a, 10, 0],
+		[b, 5, 5],
+		[c, 5, 5],
+		[d, 0, 10]
+	] as const) {
+		for (const key of [
+			'relative_strength_20',
+			'relative_strength_60',
+			'return_20_pct',
+			'return_60_pct'
+		]) {
+			instrument.snapshots[index].features[key] = current;
+			instrument.snapshots[index - 1].features[key] = previous;
+		}
+	}
+	a.snapshots[index - 1].features.rsi_14 = 71;
+	for (let offset = 1; offset <= 3; offset++) {
+		a.snapshots[index - offset].features.macd_hist = 2 + offset;
+	}
+	const input = {
+		market: 'JP',
+		session: dates[index],
+		asOf: `${dates[index]}T23:00:00Z`,
+		sessions: dates,
+		config
+	} as const;
+	function rankPair(current: number | null, previous: number | null) {
+		return {
+			current: { relative_strength_percentile: current, momentum_percentile: current },
+			previous: { relative_strength_percentile: previous, momentum_percentile: previous }
+		};
+	}
+	const ranks = new Map([
+		['A', rankPair(1, 0)],
+		['B', rankPair(0.5, 0.5)],
+		['C', rankPair(0.5, 0.5)],
+		['D', rankPair(0, 1)],
+		['E', rankPair(null, null)]
+	]);
+	const first = prepareV03MarketChunk({ ...input, instruments: [c, a] });
+	const second = prepareV03MarketChunk({ ...input, instruments: [missing, d, b] });
+	const ranked = [first, second].map((chunk) =>
+		rankedAnalysis.finalizeV03RankedChunk(chunk, ranks)
+	);
+	const result = rankedAnalysis.mergeV03RankedChunks(first.context, ranked.toReversed());
+	assert.equal(
+		JSON.stringify(result),
+		JSON.stringify(analyzeV03Market({ ...input, instruments: [a, b, c, d, missing] }))
+	);
+	assert.deepEqual(
+		ranked[0].events
+			.filter(({ strategy_id }) => ['momentum', 'relative_strength'].includes(strategy_id))
+			.map(({ instrument_id, strategy_id, direction }) => [instrument_id, strategy_id, direction]),
+		[
+			['A', 'momentum', 'bull'],
+			['A', 'relative_strength', 'bull']
+		]
+	);
+	assert.equal(result.instruments[0].candidate?.direction, 'conflict');
+	assert.deepEqual(
+		result.rankings
+			.filter(({ instrument_id }) => ['B', 'C'].includes(instrument_id))
+			.map(({ instrument_id }) => instrument_id),
+		['B', 'C']
+	);
+	assert.deepEqual(result.instruments[4].ranks, rankPair(null, null).current);
+});
+
+test('rejects absent or invalid ranks and refuses to merge incompatible or duplicate ranked chunks', () => {
+	const input = {
+		market: 'JP',
+		session: dates[index],
+		asOf: `${dates[index]}T23:00:00Z`,
+		sessions: dates,
+		config
+	} as const;
+	const chunk = prepareV03MarketChunk({ ...input, instruments: [fixture('A')] });
+	const noPercentiles = { relative_strength_percentile: null, momentum_percentile: null };
+	const ranks = new Map([['A', { current: noPercentiles, previous: noPercentiles }]]);
+	assert.throws(
+		() => rankedAnalysis.finalizeV03RankedChunk(chunk, new Map()),
+		/missing or invalid ranks/i
+	);
+	assert.throws(
+		() =>
+			rankedAnalysis.finalizeV03RankedChunk(
+				chunk,
+				new Map([
+					[
+						'A',
+						{ current: { ...noPercentiles, momentum_percentile: 1.01 }, previous: noPercentiles }
+					]
+				])
+			),
+		/missing or invalid ranks/i
+	);
+	const ranked = rankedAnalysis.finalizeV03RankedChunk(chunk, ranks);
+	const { context } = chunk;
+	assert.throws(
+		() =>
+			rankedAnalysis.mergeV03RankedChunks({ ...context, asOf: `${dates[index]}T23:01:00Z` }, [
+				ranked
+			]),
+		/matching market chunk context/i
+	);
+	assert.throws(
+		() => rankedAnalysis.mergeV03RankedChunks(context, [ranked, ranked]),
+		/unique instrument IDs/i
+	);
+	assert.throws(
+		() =>
+			rankedAnalysis.finalizeV03RankedChunk(
+				{ ...chunk, context: null as unknown as typeof context },
+				ranks
+			),
+		/market chunk context/i
+	);
+});
+
+function historicalFrame(
+	day: number,
+	members: readonly (readonly [string, number])[],
+	restatedPrevious?: ReadonlyMap<string, number>
+) {
+	return prepareV03MarketChunk({
+		market: 'JP',
+		session: dates[day],
+		asOf: `${dates[day]}T23:00:00Z`,
+		sessions: dates.slice(0, day + 1),
+		config: { ...config, universe_percentile: 0.25 },
+		instruments: members.map(([id, value]) => {
+			const instrument = fixture(id);
+			const revised = restatedPrevious?.get(id);
+			for (const field of [
+				'relative_strength_20',
+				'relative_strength_60',
+				'return_20_pct',
+				'return_60_pct'
+			]) {
+				instrument.snapshots[day].features[field] = value;
+				instrument.snapshots[day - 1].features[field] = revised ?? value;
+			}
+			if (revised !== undefined) {
+				const availableAt = `${dates[day]}T22:00:00Z`;
+				Object.assign(instrument.bars[day - 1], {
+					revision: 'corrected',
+					available_at: availableAt,
+					close: 101
+				});
+				Object.assign(instrument.snapshots[day - 1], {
+					input_revision: 'corrected',
+					available_at: availableAt
+				});
+			}
+			return instrument;
+		})
+	});
+}
+
+function rankTailEvents(result: ReturnType<typeof analyzeV03Market>) {
+	return result.events
+		.filter(({ strategy_id }) => strategy_id === 'relative_strength' || strategy_id === 'momentum')
+		.map(({ instrument_id, strategy_id, direction }) => [instrument_id, strategy_id, direction]);
+}
+
+test('historical rank tails compare independent shrinking and growing rosters', () => {
+	const earlier = historicalFrame(index - 1, [
+		['A', 9],
+		['B', 3],
+		['C', 20]
+	]);
+	const shrinking = historicalFrame(index, [
+		['A', 9],
+		['B', 3]
+	]);
+	const expected = [
+		['A', 'momentum', 'bull'],
+		['A', 'relative_strength', 'bull']
+	];
+	const before = structuredClone([earlier, shrinking]);
+	assert.deepEqual(
+		rankTailEvents(rankedAnalysis.finalizeV03HistoricalMarket(shrinking, earlier)),
+		expected
+	);
+	assert.deepEqual(rankTailEvents(finalizeV03Market([shrinking])), []);
+	assert.deepEqual([earlier, shrinking], before);
+
+	const growing = historicalFrame(
+		index,
+		[
+			['A', 9],
+			['B', 3],
+			['C', 20],
+			['D', 2],
+			['E', 1]
+		],
+		new Map([['E', 25]])
+	);
+	assert.ok(rankTailEvents(finalizeV03Market([growing])).some(([id]) => id === 'E'));
+	assert.deepEqual(
+		rankTailEvents(rankedAnalysis.finalizeV03HistoricalMarket(growing, earlier)),
+		expected
+	);
+});
+
+test('historical finalization uses the frozen prior rank and treats a missing prior as unknown', () => {
+	const prior = historicalFrame(index - 1, [
+		['A', 9],
+		['B', 3]
+	]);
+	const today = historicalFrame(
+		index,
+		[
+			['A', 9],
+			['B', 3]
+		],
+		new Map([['A', 0]])
+	);
+	assert.deepEqual(rankTailEvents(finalizeV03Market([today])), [
+		['A', 'momentum', 'bull'],
+		['A', 'relative_strength', 'bull'],
+		['B', 'momentum', 'bear'],
+		['B', 'relative_strength', 'bear']
+	]);
+	assert.deepEqual(rankTailEvents(rankedAnalysis.finalizeV03HistoricalMarket(today, prior)), []);
+	const first = rankedAnalysis.finalizeV03HistoricalMarket(today);
+	assert.deepEqual(rankTailEvents(first), []);
+	assert.ok(first.events.some(({ strategy_id }) => strategy_id === 'breakout_20'));
+	assert.equal(first.instruments[0].ranks.momentum_percentile, 1);
+});
+
+test('rejects nonadjacent dates, mismatched historical contexts and duplicate prior members', () => {
+	const current = historicalFrame(index, [['A', 9]]);
+	const prior = historicalFrame(index - 1, [['A', 9]]);
+	const withContext = (overrides: Partial<typeof prior.context>) => ({
+		...prior,
+		context: { ...prior.context, ...overrides }
+	});
+	for (const incompatible of [
+		historicalFrame(index - 2, [['A', 9]]),
+		withContext({ market: 'US' }),
+		withContext({ config: { ...prior.context.config, version: 'different-strategy' } }),
+		withContext({ config: { ...prior.context.config, universe_percentile: 0.1 } }),
+		withContext({ sessions: prior.context.sessions.filter((date) => date !== dates[index - 2]) }),
+		withContext({ asOf: `${dates[index]}T23:00:00+00:00` })
+	]) {
+		assert.throws(
+			() => rankedAnalysis.finalizeV03HistoricalMarket(current, incompatible),
+			/historical.*context/i
+		);
+	}
+	assert.throws(
+		() =>
+			rankedAnalysis.finalizeV03HistoricalMarket(
+				{ ...current, context: { ...current.context, sessions: [dates[index]] } },
+				prior
+			),
+		/historical.*context/i
+	);
+	assert.throws(
+		() =>
+			rankedAnalysis.finalizeV03HistoricalMarket(current, {
+				...prior,
+				instruments: [...prior.instruments, ...prior.instruments]
+			}),
+		/unique instrument IDs/i
+	);
+	assert.throws(
+		() =>
+			rankedAnalysis.finalizeV03HistoricalMarket(
+				{ ...current, instruments: [...current.instruments, ...current.instruments] },
+				prior
+			),
+		/unique instrument IDs/i
+	);
+	assert.deepEqual(
+		rankedAnalysis.finalizeV03HistoricalMarket(
+			current,
+			withContext({ sessions: prior.context.sessions.slice(1) })
+		),
+		rankedAnalysis.finalizeV03HistoricalMarket(current, prior)
+	);
 });
 
 test('publishes divergence only after five right-hand sessions confirm the price pivot', () => {

@@ -29,14 +29,16 @@ before(async () => {
 		'016_market_jquants_pages.sql',
 		'017_market_budget_policy.sql',
 		'018_market_jquants_symbol_index.sql',
-		'019_market_combined_history.sql'
+		'019_market_combined_history.sql',
+		'041_market_capture_witnesses.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8');
+		const statements =
+			migration === '041_market_capture_witnesses.sql'
+				? sql.trim().split(/\n\s*\n/)
+				: sql.split(';');
 		await db.batch(
-			sql
-				.split(';')
-				.filter((statement) => statement.trim())
-				.map((statement) => db.prepare(statement))
+			statements.filter((statement) => statement.trim()).map((statement) => db.prepare(statement))
 		);
 	}
 	store = new MarketDailyScanStore(db);

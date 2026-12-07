@@ -4,6 +4,7 @@
 	import { analysisMessages, strategyLabels } from '$lib/analysis-messages';
 	import Icon from '$lib/components/Icon.svelte';
 	import { localDateTime, messages, number } from '$lib/ui';
+	import DeliveryAlerts from './DeliveryAlerts.svelte';
 	import { watchlistAlertMessages } from './messages';
 	import type { PageProps } from './$types';
 
@@ -16,12 +17,22 @@
 	const route = '/market-data/watchlist/analysis/alerts';
 	const timeZone = 'Asia/Tokyo';
 
+	function historyParams(cursor: string | null) {
+		const query = new URLSearchParams();
+		if (cursor !== null) query.set('cursor', cursor);
+		if (data.discordCursor !== null) query.set('discordCursor', data.discordCursor);
+		if (data.telegramCursor !== null) query.set('telegramCursor', data.telegramCursor);
+		return query;
+	}
+
 	function historyQuery(cursor: string | null) {
-		return cursor === null ? '' : `&${new URLSearchParams({ cursor })}`;
+		const query = historyParams(cursor);
+		return query.size ? `&${query}` : '';
 	}
 
 	function historyPath(cursor: string | null): typeof route | `${typeof route}?${string}` {
-		return cursor === null ? route : `${route}?${new URLSearchParams({ cursor })}`;
+		const query = historyParams(cursor);
+		return query.size ? `${route}?${query}` : route;
 	}
 
 	function strategyLabel(strategy: string) {
@@ -57,7 +68,7 @@
 {#if data.loadError}
 	<div class="panel panel-body controls">
 		<p class="negative" role="alert">{t.errors[data.loadError]}</p>
-		<div><a class="button" href={resolve(route)}>{t.newest}</a></div>
+		<div><a class="button" href={resolve(historyPath(null))}>{t.newest}</a></div>
 	</div>
 {:else if journal}
 	<div class="panel-stack">
@@ -108,7 +119,7 @@
 						{t.refresh}
 					</a>
 					{#if journal.enabled && data.cursor === null}
-						<form method="post" action="?/advance" use:enhance>
+						<form method="post" action={'?/advance' + historyQuery(data.cursor)} use:enhance>
 							<button class="button" type="submit">{t.advance}</button>
 						</form>
 					{/if}
@@ -176,7 +187,7 @@
 			{/if}
 			{#if data.cursor || journal.nextCursor}
 				<nav class="panel-body actions" aria-label={t.pagination}>
-					{#if data.cursor}<a class="button" href={resolve(route)}>{t.newest}</a>{/if}
+					{#if data.cursor}<a class="button" href={resolve(historyPath(null))}>{t.newest}</a>{/if}
 					{#if journal.nextCursor}
 						<a class="button" href={resolve(historyPath(journal.nextCursor))}>{t.older}</a>
 					{/if}
@@ -185,6 +196,9 @@
 		</section>
 	</div>
 {/if}
+
+<DeliveryAlerts provider="discord" {data} {form} />
+<DeliveryAlerts provider="telegram" {data} {form} />
 
 <style>
 	.controls {

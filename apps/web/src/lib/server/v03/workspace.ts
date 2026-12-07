@@ -28,6 +28,7 @@ import {
 	OFFLINE_FEATURE_VERSION,
 	type AnalysisFixtureInput
 } from './fixture.ts';
+import { utcInstant } from './private-research-report.ts';
 import { FixtureResearchStore } from './research.ts';
 
 export interface PartitionReference {
@@ -231,7 +232,7 @@ export function replayFixtureEvents(fixture: AnalysisFixtureInput, features: Fea
 
 function isSnapshot(
 	value: unknown,
-	instrument: Instrument,
+	instrument: Pick<Instrument, 'id' | 'market'>,
 	asOf: string,
 	sessions: ReadonlySet<string>,
 	basis: PriceBasis = 'raw'
@@ -306,7 +307,7 @@ export function acceptFeatures(
 }
 
 export function acceptPrivateFeatures(
-	instruments: readonly Instrument[],
+	instruments: readonly Pick<Instrument, 'id' | 'market'>[],
 	wire: MarketAnalysisInput,
 	value: unknown,
 	failures: unknown
@@ -344,21 +345,23 @@ export function acceptPrivateFeatures(
 				'Worker returned incomplete private features'
 			);
 		}
-		let expectedAt = 0;
+		let expectedAt = '';
 		for (const [index, bar] of bars.entries()) {
 			const row: unknown = rows[index];
 			const session = wire.calendar[index];
 			const comparison = wire.benchmark_bars?.[index];
-			expectedAt = Math.max(
-				expectedAt,
-				Date.parse(session.closes_at),
-				Date.parse(bar.available_at),
-				comparison ? Date.parse(comparison.available_at) : 0
+			const timestamps = [session.closes_at, bar.available_at];
+			if (comparison) timestamps.push(comparison.available_at);
+			const normalized = timestamps.map(utcInstant);
+			expectedAt = normalized.reduce<string>(
+				(latest, time) => (time && time > latest ? time : latest),
+				expectedAt
 			);
 			if (
 				!isSnapshot(row, instrument, wire.as_of, sessions, bar.adjustment_policy) ||
 				row.session !== bar.session ||
-				Date.parse(row.available_at) !== expectedAt
+				normalized.some((time) => time === null) ||
+				utcInstant(row.available_at) !== expectedAt
 			) {
 				throw new AnalysisRequestError(
 					422,

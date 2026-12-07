@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
+import type { SignalEvent } from '@trendivis/contracts';
 import { Miniflare } from 'miniflare';
 import {
 	AnalysisBatchStore,
-	type AnalysisBatchInput
+	type AnalysisBatchInput,
+	type AnalysisCompactBatchResult,
+	type AnalysisRun,
+	type WatchlistCompactPartialDescriptor,
+	type WatchlistCompactPublicationDescriptor
 } from '../../apps/web/src/lib/server/v03/batch.ts';
+import { WatchlistChunkResultStore } from '../../apps/web/src/lib/server/v03/watchlist-chunk-results.ts';
+import { WatchlistPublicationEventStore } from '../../apps/web/src/lib/server/v03/watchlist-publication-events.ts';
 
 type Snapshot = { rankings: string[] };
 const runtime = new Miniflare({
@@ -39,6 +46,20 @@ before(async () => {
 	await applyMigration(db, '002_analysis_batch.sql');
 	await applyMigration(db, '020_analysis_source.sql');
 	await applyMigration(db, '021_analysis_scope.sql');
+	await applyMigration(db, '027_private_watchlist_outcomes.sql');
+	for (const migration of [
+		'025_watchlist_chunk_results',
+		'032_watchlist_rank_values',
+		'033_watchlist_ranked_parts',
+		'035_watchlist_ranking_index',
+		'036_watchlist_publication_reads',
+		'037_watchlist_staged_publication_events',
+		'038_watchlist_receipt_outcomes',
+		'028_private_watchlist_evaluations',
+		'039_private_watchlist_cohorts',
+		'043_private_watchlist_holdouts'
+	])
+		await applyMigration(db, `${migration}.sql`);
 	discoveryDb = await runtime.getD1Database('DISCOVERY_DB');
 	await applyMigration(discoveryDb, '002_analysis_batch.sql');
 	await applyMigration(discoveryDb, '020_analysis_source.sql');
@@ -627,4 +648,622 @@ test('migration preserves a previous fixture pointer and enforces publication sc
 		legacy.prepare("UPDATE analysis_runs SET scope = 'watchlist' WHERE sequence = 1").run(),
 		/check constraint/i
 	);
+});
+
+test('captures all Unicode watchlist events in byte-bounded batches and rolls back together', async () => {
+	const captureValueLimit = 512 * 1024;
+	const sessionDate = '2026-12-31';
+	const capturedBinds: { statement: 'signals' | 'links'; eventIds: string[] }[] = [];
+	const boundedDatabase = new Proxy(db, {
+		get(target, property, receiver) {
+			if (property === 'prepare') {
+				return (sql: string) => {
+					const statement = target.prepare(sql);
+					const capture = /INSERT INTO private_watchlist_(signals|run_signals)/.exec(sql);
+					if (!capture) return statement;
+					return {
+						bind(...values: unknown[]) {
+							const [body] = values;
+							assert.ok(typeof body === 'string');
+							assert.ok(
+								Buffer.byteLength(body, 'utf8') <= captureValueLimit,
+								'one capture statement exceeds its UTF-8 binding limit'
+							);
+							capturedBinds.push({
+								statement: capture[1] === 'signals' ? 'signals' : 'links',
+								eventIds: (JSON.parse(body) as SignalEvent[]).map(({ event_id }) => event_id)
+							});
+							return statement.bind(...values);
+						}
+					};
+				};
+			}
+			const value = Reflect.get(target, property, receiver);
+			return typeof value === 'function' ? value.bind(target) : value;
+		}
+	});
+	const watchlist = new AnalysisBatchStore<SignalEvent[]>(boundedDatabase, bucket, {
+		source: 'private',
+		scope: 'watchlist',
+		now: () => Date.parse(`${sessionDate}T08:05:00.000Z`),
+		publicationEvents: (events) => events
+	});
+	const run = await watchlist.enqueue(input(sessionDate, 'e'));
+	const lease = await watchlist.claim(run.runKey);
+	assert.ok(lease);
+	const events: SignalEvent[] = Array.from({ length: 100 }, (_, index) => ({
+		event_id: `utf8-${String(index).padStart(2, '0')}`,
+		instrument_id: '0101',
+		strategy_id: 'breakout_20',
+		strategy_version: run.strategyVersion,
+		engine_version: run.featureVersion,
+		data_revision: 'test',
+		event_date: sessionDate,
+		observed_date: sessionDate,
+		observed_at: run.inputCutoffAt,
+		direction: 'bull',
+		score: 90,
+		quality_flags: Array.from({ length: 25 }, (_, flag) => `${flag}:${'漢'.repeat(76)}`),
+		evidence_ids: []
+	}));
+	const serialized = JSON.stringify(events);
+	assert.ok(serialized.length < captureValueLimit, 'fixture fits a character-based limit');
+	assert.ok(
+		Buffer.byteLength(serialized, 'utf8') > captureValueLimit,
+		'fixture must split by bytes'
+	);
+
+	const output = { ...snapshot(undefined, ['0101']), result: events };
+	await db
+		.prepare(
+			`CREATE TRIGGER reject_last_capture BEFORE INSERT ON private_watchlist_run_signals
+			WHEN NEW.event_id = 'utf8-99' BEGIN SELECT RAISE(ABORT, 'synthetic capture failure'); END`
+		)
+		.run();
+	try {
+		await assert.rejects(
+			watchlist.finish(run.runKey, lease.leaseToken, output),
+			/synthetic capture failure/
+		);
+		assert.equal((await watchlist.getRun(run.runKey))?.status, 'active');
+		assert.equal(await watchlist.getPublished('JP', sessionDate), null);
+		assert.equal(
+			await db.prepare('SELECT count(*) AS n FROM private_watchlist_signals').first<number>('n'),
+			0
+		);
+	} finally {
+		await db.prepare('DROP TRIGGER reject_last_capture').run();
+	}
+
+	capturedBinds.length = 0;
+	assert.equal((await watchlist.finish(run.runKey, lease.leaseToken, output))?.status, 'complete');
+	const signals = capturedBinds.filter(({ statement }) => statement === 'signals');
+	const links = capturedBinds.filter(({ statement }) => statement === 'links');
+	assert.ok(signals.length > 1);
+	assert.deepEqual(
+		links.map(({ eventIds }) => eventIds),
+		signals.map(({ eventIds }) => eventIds)
+	);
+	assert.deepEqual(
+		signals.flatMap(({ eventIds }) => eventIds),
+		events.map(({ event_id }) => event_id)
+	);
+	const { results } = await db
+		.prepare(
+			`SELECT signal.event_json FROM private_watchlist_run_signals AS link
+			JOIN private_watchlist_signals AS signal ON signal.event_id = link.event_id
+			WHERE link.run_key = ? ORDER BY signal.event_id`
+		)
+		.bind(run.runKey)
+		.all<{ event_json: string }>();
+	assert.deepEqual(
+		results.map(({ event_json }) => JSON.parse(event_json)),
+		events
+	);
+});
+
+function compactEvent(run: AnalysisRun, eventId: string, instrumentId: string): SignalEvent {
+	return {
+		event_id: eventId,
+		instrument_id: instrumentId,
+		strategy_id: 'breakout_20',
+		strategy_version: run.strategyVersion,
+		engine_version: run.featureVersion,
+		data_revision: 'fixture-revision',
+		event_date: run.sessionDate,
+		observed_date: run.sessionDate,
+		observed_at: run.inputCutoffAt,
+		direction: 'bull',
+		score: 90,
+		quality_flags: [],
+		evidence_ids: []
+	};
+}
+
+async function seedCompactParts(run: AnalysisRun, artifacts: readonly string[]) {
+	const { runKey, inputManifestHash } = run;
+	await db.batch([
+		db.prepare('INSERT INTO watchlist_rank_materializations VALUES (?, 2)').bind(runKey),
+		db.prepare('INSERT INTO watchlist_ranking_indexes VALUES (?, 2, 1)').bind(runKey),
+		db
+			.prepare("INSERT INTO watchlist_publication_headers VALUES (?, ?, '{}', 2, 2, 0, '[]')")
+			.bind(runKey, inputManifestHash)
+	]);
+	for (const [partIndex, artifact] of artifacts.entries()) {
+		const id = run.eligibleInstrumentIds[partIndex];
+		await db.batch([
+			db
+				.prepare('INSERT INTO watchlist_chunk_results VALUES (?, ?, 1, ?, 0)')
+				.bind(runKey, partIndex, artifact),
+			db
+				.prepare('INSERT INTO watchlist_rank_parts VALUES (?, ?, ?, ?, 1)')
+				.bind(runKey, partIndex, artifact, artifact),
+			db
+				.prepare(
+					'INSERT INTO watchlist_rank_inputs (run_key,instrument_id,part_index) VALUES (?, ?, ?)'
+				)
+				.bind(runKey, id, partIndex),
+			db
+				.prepare('INSERT INTO watchlist_ranked_parts VALUES (?, ?, ?, ?)')
+				.bind(runKey, partIndex, artifact, artifact),
+			db
+				.prepare('INSERT INTO watchlist_ranking_parts VALUES (?, ?, ?, ?)')
+				.bind(runKey, partIndex, artifact, Number(partIndex === 1)),
+			db
+				.prepare("INSERT INTO watchlist_publication_parts VALUES (?, ?, ?, '[]')")
+				.bind(runKey, partIndex, artifact)
+		]);
+	}
+}
+
+test('stages canonical event parts and commits compact publication, signal ledger and outcome entries together', async () => {
+	const date = '2027-01-04';
+	const cutoff = `${date}T08:00:00.000Z`;
+	let tick = Date.parse(`${date}T09:05:00.000Z`);
+	type Result = SignalEvent[] | WatchlistCompactPublicationDescriptor;
+	const watchlist = new AnalysisBatchStore<Result>(db, bucket, {
+		source: 'private',
+		scope: 'watchlist',
+		now: () => tick,
+		publicationEvents: (result) => {
+			assert.ok(Array.isArray(result), 'compact finish must not call the legacy event binder');
+			return result;
+		}
+	});
+	const original = await watchlist.enqueue({ ...input(date, '4'), inputCutoffAt: cutoff });
+	const originalLease = await watchlist.claim(original.runKey);
+	assert.ok(originalLease);
+	const reused = compactEvent(original, 'compact-reused', '0101');
+	assert.equal(
+		(
+			await watchlist.finish(original.runKey, originalLease.leaseToken, {
+				...snapshot(),
+				result: [reused]
+			})
+		)?.status,
+		'complete'
+	);
+
+	const run = await watchlist.enqueue({ ...input(date, '5'), inputCutoffAt: cutoff });
+	const lease = await watchlist.claim(run.runKey);
+	assert.ok(lease);
+	const compact: AnalysisCompactBatchResult = {
+		manifestHash: run.inputManifestHash,
+		partCount: 2,
+		candidateCount: 1,
+		result: { format: 'watchlist-indexed-v1', manifestHash: run.inputManifestHash, partCount: 2 }
+	};
+	const events = new WatchlistPublicationEventStore(db);
+	const artifacts = ['a'.repeat(64), 'b'.repeat(64)];
+	await seedCompactParts(run, artifacts);
+	await assert.rejects(
+		events.stage(run.runKey, [{ partIndex: 0, artifactHash: artifacts[1], events: [] }]),
+		/canonical/
+	);
+	await assert.rejects(
+		events.stage(run.runKey, [
+			{
+				partIndex: 1,
+				artifactHash: artifacts[1],
+				events: [compactEvent(run, 'wrong-instrument', '0101')]
+			}
+		]),
+		/not null|constraint/i
+	);
+	await assert.rejects(
+		events.stage(run.runKey, [
+			{
+				partIndex: 1,
+				artifactHash: artifacts[1],
+				events: [
+					{
+						...compactEvent(run, 'too-late', '100A'),
+						observed_at: `${date}T08:00:00.000001Z`
+					}
+				]
+			}
+		]),
+		/not null|constraint/i
+	);
+	assert.equal(
+		await db
+			.prepare('SELECT count(*) AS n FROM watchlist_staged_event_parts WHERE run_key = ?')
+			.bind(run.runKey)
+			.first<number>('n'),
+		0
+	);
+
+	const emptyPart = { partIndex: 0, artifactHash: artifacts[0], events: [] };
+	await events.stage(run.runKey, [emptyPart]);
+	assert.equal(await watchlist.finishCompact(run.runKey, lease.leaseToken, compact), null);
+	const fresh = compactEvent(run, 'compact-fresh', '100A');
+	const completedPart = {
+		partIndex: 1,
+		artifactHash: artifacts[1],
+		events: [compactEvent(run, reused.event_id, '100A'), fresh]
+	};
+	await events.stage(run.runKey, [completedPart]);
+	await events.stage(run.runKey, [
+		{ ...completedPart, events: [...completedPart.events].reverse() }
+	]);
+	await assert.rejects(
+		events.stage(run.runKey, [{ ...completedPart, events: [fresh] }]),
+		/canonical/
+	);
+	assert.equal(await watchlist.finishCompact(run.runKey, 'wrong-token', compact), null);
+	assert.equal(
+		await watchlist.finishCompact(run.runKey, lease.leaseToken, { ...compact, candidateCount: 0 }),
+		null
+	);
+	assert.equal((await watchlist.getPublished('JP', date))?.run.runKey, original.runKey);
+	assert.equal(
+		await db
+			.prepare('SELECT count(*) AS n FROM private_watchlist_outcome_entries WHERE run_key = ?')
+			.bind(run.runKey)
+			.first<number>('n'),
+		0
+	);
+
+	await db
+		.prepare(
+			`CREATE TRIGGER reject_compact_projection BEFORE INSERT ON private_watchlist_outcome_entries
+		WHEN NEW.event_id = 'compact-fresh' BEGIN SELECT RAISE(ABORT, 'compact projection failure'); END`
+		)
+		.run();
+	try {
+		await assert.rejects(
+			watchlist.finishCompact(run.runKey, lease.leaseToken, compact),
+			/compact projection failure/
+		);
+		assert.equal((await watchlist.getRun(run.runKey))?.status, 'active');
+		assert.equal((await watchlist.getPublished('JP', date))?.run.runKey, original.runKey);
+		assert.equal(
+			await db
+				.prepare(
+					"SELECT count(*) AS n FROM private_watchlist_signals WHERE event_id = 'compact-fresh'"
+				)
+				.first<number>('n'),
+			0
+		);
+	} finally {
+		await db.prepare('DROP TRIGGER reject_compact_projection').run();
+	}
+
+	tick += 100;
+	const done = await watchlist.finishCompact(run.runKey, lease.leaseToken, compact);
+	assert.equal(done?.status, 'complete');
+	assert.equal(done.completedCount, 2);
+	assert.equal(done.candidateCount, 1);
+	assert.equal(done.publishedAt, new Date(tick).toISOString());
+	assert.deepEqual(await watchlist.finishCompact(run.runKey, lease.leaseToken, compact), done);
+	assert.equal(
+		await watchlist.finishCompact(run.runKey, lease.leaseToken, { ...compact, candidateCount: 0 }),
+		null
+	);
+	assert.deepEqual((await watchlist.getPublished('JP', date))?.result, compact.result);
+	const { results } = await db
+		.prepare(
+			`SELECT entry.instrument_id, entry.event_id, signal.first_run_key, signal.first_published_at
+		 FROM private_watchlist_outcome_entries AS entry JOIN private_watchlist_signals AS signal USING (event_id)
+		 WHERE entry.run_key = ? ORDER BY entry.instrument_id, entry.event_id`
+		)
+		.bind(run.runKey)
+		.all();
+	assert.deepEqual(results, [
+		{
+			instrument_id: '0101',
+			event_id: reused.event_id,
+			first_run_key: original.runKey,
+			first_published_at: new Date(tick - 100).toISOString()
+		},
+		{
+			instrument_id: '100A',
+			event_id: fresh.event_id,
+			first_run_key: run.runKey,
+			first_published_at: done.publishedAt
+		}
+	]);
+});
+
+test('backfills outcome entries for an already recorded watchlist signal linkage', async () => {
+	const historical = new AnalysisBatchStore<Snapshot>(discoveryDb, bucket, {
+		source: 'private',
+		scope: 'watchlist',
+		now: () => Date.parse('2026-09-30T09:00:00Z')
+	});
+	const run = await historical.enqueue(input('2026-09-30', 'a'));
+	const lease = await historical.claim(run.runKey);
+	assert.ok(lease);
+	const finished = await historical.finish(run.runKey, lease.leaseToken, snapshot());
+	assert.ok(finished?.publishedAt);
+	await applyMigration(discoveryDb, '027_private_watchlist_outcomes.sql');
+	const event = compactEvent(run, 'old-watchlist-link', '100A');
+	await discoveryDb.batch([
+		discoveryDb
+			.prepare('INSERT INTO private_watchlist_signals VALUES (?, ?, ?, ?, ?, ?, ?)')
+			.bind(
+				event.event_id,
+				event.instrument_id,
+				run.runKey,
+				finished.publishedAt,
+				JSON.stringify(event),
+				run.inputManifestHash,
+				run.sessionDate
+			),
+		discoveryDb
+			.prepare('INSERT INTO private_watchlist_run_signals VALUES (?, ?)')
+			.bind(run.runKey, event.event_id)
+	]);
+	for (const migration of [
+		'025_watchlist_chunk_results',
+		'032_watchlist_rank_values',
+		'033_watchlist_ranked_parts',
+		'035_watchlist_ranking_index',
+		'036_watchlist_publication_reads',
+		'037_watchlist_staged_publication_events'
+	])
+		await applyMigration(discoveryDb, `${migration}.sql`);
+	const projected = await discoveryDb
+		.prepare('SELECT run_key, instrument_id, event_id FROM private_watchlist_outcome_entries')
+		.all();
+	assert.deepEqual(projected.results, [
+		{ run_key: run.runKey, instrument_id: event.instrument_id, event_id: event.event_id }
+	]);
+});
+
+test('compact partial finish requires a private JP watchlist lease for the frozen manifest', async () => {
+	const watchlist = new AnalysisBatchStore<Snapshot>(db, bucket, {
+		source: 'private',
+		scope: 'watchlist',
+		now: () => now
+	});
+	const run = await watchlist.enqueue(input('2026-12-25', 'f'));
+	const lease = await watchlist.claim(run.runKey);
+	assert.ok(lease);
+	const output = {
+		manifestHash: run.inputManifestHash,
+		partCount: 1,
+		result: {
+			format: 'watchlist-partial-v1',
+			manifestHash: run.inputManifestHash,
+			partCount: 1,
+			attempt: lease.run.attempts
+		}
+	} as const;
+	assert.equal(await store.finishCompactPartial(run.runKey, lease.leaseToken, output), null);
+	await assert.rejects(
+		watchlist.finishCompactPartial(run.runKey, lease.leaseToken, {
+			...output,
+			manifestHash: 'a'.repeat(64)
+		}),
+		/invalid compact watchlist partial/i
+	);
+	assert.equal(await watchlist.finishCompactPartial(run.runKey, 'other-lease', output), null);
+	assert.equal((await watchlist.getRun(run.runKey))?.status, 'active');
+});
+
+test('compact partial finish records exact mixed outcomes across attempts and keeps the prior JP publication', async () => {
+	let clock = now;
+	const options = {
+		source: 'private',
+		scope: 'watchlist',
+		now: () => clock,
+		leaseMs: 100,
+		retryBaseMs: 20,
+		random: () => 0,
+		publicationEvents: () => {
+			throw new Error('A compact partial run must never capture signals');
+		}
+	} as const;
+	const watchlist = new AnalysisBatchStore<Snapshot | WatchlistCompactPartialDescriptor>(
+		db,
+		bucket,
+		options
+	);
+	const originalStore = new AnalysisBatchStore<Snapshot>(db, bucket, {
+		...options,
+		publicationEvents: undefined
+	});
+	const date = '2026-12-26';
+	const original = await originalStore.enqueue(input(date, 'a'));
+	const originalLease = await originalStore.claim(original.runKey);
+	assert.ok(originalLease);
+	await originalStore.finish(original.runKey, originalLease.leaseToken, snapshot());
+	const run = await watchlist.enqueue({
+		...input(date, 'b'),
+		eligibleInstrumentIds: [
+			'jquants:01010',
+			'jquants:01020',
+			'jquants:01030',
+			'jquants:01040',
+			'jquants:01050',
+			'jquants:01060',
+			'jquants:01070'
+		]
+	});
+	const saved = new WatchlistChunkResultStore(db, options);
+	const first = await watchlist.claim(run.runKey);
+	assert.ok(first);
+	const successfulPartHash = 'c'.repeat(64);
+	const oldFailureHash = 'd'.repeat(64);
+	const newFailureHash = 'e'.repeat(64);
+	assert.equal(
+		(await saved.save(run.runKey, first.leaseToken, 0, successfulPartHash, false)).status,
+		'saved'
+	);
+	assert.equal(
+		(await saved.save(run.runKey, first.leaseToken, 1, oldFailureHash, true)).status,
+		'saved'
+	);
+	async function summarize(
+		part: number,
+		attempt: number,
+		hash: string,
+		outcomes: ReadonlyArray<readonly [instrumentId: string, reason: string | null]>
+	) {
+		await db.batch([
+			db
+				.prepare(
+					`INSERT INTO watchlist_receipt_outcome_summaries
+					(run_key, part_index, attempt, artifact_sha256, member_count, failed_count, outcomes_sha256)
+					VALUES (?, ?, ?, ?, ?, ?, ?)`
+				)
+				.bind(
+					run.runKey,
+					part,
+					attempt,
+					hash,
+					outcomes.length,
+					outcomes.filter(([, reason]) => reason !== null).length,
+					'f'.repeat(64)
+				),
+			...outcomes.map(([id, reason]) =>
+				db
+					.prepare(
+						`INSERT INTO watchlist_receipt_instrument_outcomes
+						(run_key, part_index, attempt, instrument_id, failure_reason)
+						VALUES (?, ?, ?, ?, ?)`
+					)
+					.bind(run.runKey, part, attempt, id, reason)
+			)
+		]);
+	}
+	await summarize(0, 1, successfulPartHash, [
+		['jquants:01010', null],
+		['jquants:01020', null],
+		['jquants:01030', null],
+		['jquants:01040', null],
+		['jquants:01050', null]
+	]);
+	await summarize(1, 1, oldFailureHash, [
+		['jquants:01060', 'feature_input_invalid'],
+		['jquants:01070', null]
+	]);
+	await watchlist.fail(run.runKey, first.leaseToken, 'worker interrupted');
+	assert.equal((await watchlist.retry(run.runKey))?.status, 'queued');
+	clock += 10;
+	const second = await watchlist.claim(run.runKey);
+	assert.ok(second);
+	assert.equal(second.run.attempts, 2);
+	const output = {
+		manifestHash: run.inputManifestHash,
+		partCount: 2,
+		result: {
+			format: 'watchlist-partial-v1',
+			manifestHash: run.inputManifestHash,
+			partCount: 2,
+			attempt: second.run.attempts
+		}
+	} as const;
+	assert.equal(await watchlist.finishCompactPartial(run.runKey, first.leaseToken, output), null);
+	assert.equal(await watchlist.finishCompactPartial(run.runKey, second.leaseToken, output), null);
+	assert.equal(
+		(await saved.save(run.runKey, second.leaseToken, 1, newFailureHash, true)).status,
+		'saved'
+	);
+	assert.equal(await watchlist.finishCompactPartial(run.runKey, second.leaseToken, output), null);
+	await summarize(1, 2, newFailureHash, [
+		['jquants:01060', null],
+		['jquants:99990', 'feature_input_invalid']
+	]);
+	assert.equal(await watchlist.finishCompactPartial(run.runKey, second.leaseToken, output), null);
+	await db
+		.prepare(
+			`UPDATE watchlist_receipt_instrument_outcomes SET instrument_id = 'jquants:01070'
+			WHERE run_key = ? AND part_index = 1 AND attempt = 2 AND instrument_id = 'jquants:99990'`
+		)
+		.bind(run.runKey)
+		.run();
+
+	const [partial, replay] = await Promise.all([
+		watchlist.finishCompactPartial(run.runKey, second.leaseToken, output),
+		watchlist.finishCompactPartial(run.runKey, second.leaseToken, output)
+	]);
+	assert.ok(partial);
+	assert.deepEqual(replay, partial);
+	assert.equal(partial.status, 'partial');
+	assert.equal(partial.completedCount, 6);
+	assert.equal(partial.failedCount, 1);
+	assert.equal(partial.candidateCount, 0);
+	assert.deepEqual(partial.failures, { 'jquants:01070': 'feature_input_invalid' });
+	assert.equal(partial.publishedAt, null);
+	assert.equal(partial.retryAfterAt, new Date(clock + 20).toISOString());
+	assert.deepEqual((await watchlist.getResult(run.runKey))?.result, output.result);
+	assert.equal(
+		await watchlist.finishCompactPartial(run.runKey, second.leaseToken, {
+			...output,
+			partCount: 3,
+			result: { ...output.result, partCount: 3 }
+		}),
+		null
+	);
+	assert.equal((await watchlist.getPublished('JP', date))?.run.runKey, original.runKey);
+	assert.equal(
+		await db
+			.prepare('SELECT count(*) AS n FROM private_watchlist_run_signals WHERE run_key = ?')
+			.bind(run.runKey)
+			.first('n'),
+		0
+	);
+	assert.equal(await watchlist.retry(run.runKey, { expectedAttempt: first.run.attempts }), null);
+	assert.equal((await watchlist.getRun(run.runKey))?.status, 'partial');
+	await assert.rejects(watchlist.retry(run.runKey, { expectedAttempt: 0 }), /invalid.*attempt/i);
+	assert.equal(
+		(await watchlist.retry(run.runKey, { expectedAttempt: second.run.attempts }))?.status,
+		'queued'
+	);
+	assert.equal(await watchlist.claim(run.runKey), null);
+	clock += 20;
+	const third = await watchlist.claim(run.runKey);
+	assert.ok(third);
+	assert.equal(third.run.attempts, 3);
+	assert.equal(
+		(await saved.save(run.runKey, third.leaseToken, 1, newFailureHash, true)).status,
+		'saved'
+	);
+	await summarize(1, 3, newFailureHash, [
+		['jquants:01060', null],
+		['jquants:01070', 'feature_input_invalid']
+	]);
+	const expiresWhileStaging = new AnalysisBatchStore(
+		db,
+		{
+			get: (key) => bucket.get(key),
+			put: async (key, bytes, putOptions) => {
+				const saved = await bucket.put(key, bytes, putOptions);
+				clock += 100;
+				return saved;
+			}
+		},
+		options
+	);
+	assert.equal(
+		await expiresWhileStaging.finishCompactPartial(run.runKey, third.leaseToken, {
+			...output,
+			result: { ...output.result, attempt: third.run.attempts }
+		}),
+		null
+	);
+	assert.equal(await watchlist.getResult(run.runKey), null);
+	assert.equal((await watchlist.getPublished('JP', date))?.run.runKey, original.runKey);
 });

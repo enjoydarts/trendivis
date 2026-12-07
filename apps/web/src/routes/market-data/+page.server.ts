@@ -1,5 +1,6 @@
 import { error, fail } from '@sveltejs/kit';
 import { MarketBudget, marketBudgetLimits } from '$lib/server/market-budget.ts';
+import { MarketCaptureWitnesses } from '$lib/server/market-capture-witnesses.ts';
 import { MarketJQuantsPageStore } from '$lib/server/market-jquants-page-store.ts';
 import { loadMarketVaultKey, MarketVault } from '$lib/server/market-vault.ts';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
@@ -53,6 +54,14 @@ export const actions = {
 		}
 		try {
 			const repair = await new MarketJQuantsPageStore(env.DB, env.HISTORY).reindexCommittedPages();
+			const witnesses = new MarketCaptureWitnesses(env.DB);
+			const progress = await Promise.allSettled([
+				witnesses.reconcileScans(),
+				witnesses.reconcileImports()
+			]);
+			if (progress.some(({ status }) => status === 'rejected')) {
+				console.warn('Market capture witness reconciliation failed');
+			}
 			return { repair };
 		} catch {
 			return fail(503, { repairUnavailable: true } as const);

@@ -13,11 +13,11 @@ const retryDelays = [minute, 5 * minute];
 const attemptLimit = retryDelays.length + 1;
 const utcSql = '%Y-%m-%dT%H:%M:%fZ';
 
-function shifted(clock: string, milliseconds: number) {
+export function privateAlertShifted(clock: string, milliseconds: number) {
 	return `strftime('${utcSql}', ${clock}, '${milliseconds / 1000} seconds')`;
 }
 
-function deliveryHours(clock: string) {
+export function privateAlertDeliveryHours(clock: string) {
 	return `CAST(strftime('%H', ${clock}, '+9 hours') AS INTEGER) BETWEEN 7 AND 21`;
 }
 
@@ -41,7 +41,7 @@ interface DeliveryClaim {
 	payload_json: string;
 }
 
-const currentRanking = `EXISTS (
+export const privateAlertCurrentRanking = `EXISTS (
 	SELECT 1 FROM analysis_publications AS publication
 	JOIN analysis_runs AS run ON run.sequence = publication.run_sequence
 	WHERE publication.source = 'private' AND publication.scope = 'watchlist' AND publication.market = 'JP'
@@ -151,13 +151,13 @@ export class PrivateWatchlistAlerts {
 		if (!(await this.store.policy()).enabled) return false;
 		const now = new Date(this.now()).toISOString();
 		const clock = this.transitionTime('?2');
-		const freshAfter = shifted(clock, -PRIVATE_ALERT_FRESHNESS_MS);
+		const freshAfter = privateAlertShifted(clock, -PRIVATE_ALERT_FRESHNESS_MS);
 		const [stale, exhausted] = await this.db.batch([
 			this.db
 				.prepare(
 					`UPDATE private_watchlist_alerts SET status = 'suppressed', reason = 'stale', lease_token = NULL, lease_expires_at = NULL
 				WHERE id IN (SELECT alert.id FROM private_watchlist_alerts AS alert WHERE destination = ?1
-				  AND status IN ('pending', 'leased') AND (first_published_at <= ${freshAfter} OR NOT ${currentRanking})
+				  AND status IN ('pending', 'leased') AND (first_published_at <= ${freshAfter} OR NOT ${privateAlertCurrentRanking})
 				  ORDER BY id LIMIT 25)`
 				)
 				.bind(PRIVATE_ALERT_DESTINATION, now),
@@ -174,10 +174,10 @@ export class PrivateWatchlistAlerts {
 		const claim = await this.db
 			.prepare(
 				`UPDATE private_watchlist_alerts SET status = 'leased', reason = NULL, attempts = attempts + 1,
-			  lease_token = ?1, lease_expires_at = ${shifted(clock, leaseTime)} WHERE id = (
+			  lease_token = ?1, lease_expires_at = ${privateAlertShifted(clock, leaseTime)} WHERE id = (
 				SELECT alert.id FROM private_watchlist_alerts AS alert WHERE destination = ?3 AND attempts < ?4
 				  AND ((status = 'pending' AND available_at <= ${clock}) OR (status = 'leased' AND lease_expires_at <= ${clock}))
-				  AND first_published_at > ${freshAfter} AND ${deliveryHours(clock)} AND ${currentRanking} AND ${activePolicy}
+				  AND first_published_at > ${freshAfter} AND ${privateAlertDeliveryHours(clock)} AND ${privateAlertCurrentRanking} AND ${activePolicy}
 				ORDER BY available_at, id LIMIT 1
 			) RETURNING id, attempts, payload_json`
 			)
@@ -205,7 +205,7 @@ export class PrivateWatchlistAlerts {
 		const clock = this.transitionTime('?3');
 		await this.db
 			.prepare(
-				`UPDATE private_watchlist_alerts SET status = ?1, reason = ?2, available_at = ${shifted(clock, delay ?? 0)},
+				`UPDATE private_watchlist_alerts SET status = ?1, reason = ?2, available_at = ${privateAlertShifted(clock, delay ?? 0)},
 			  lease_token = NULL, lease_expires_at = NULL
 			WHERE id = ?4 AND status = 'leased' AND lease_token = ?5 AND lease_expires_at > ${clock}`
 			)
@@ -231,8 +231,8 @@ export class PrivateWatchlistAlerts {
 					`INSERT INTO private_watchlist_mock_receipts (alert_id, attempt, delivered_at, message_json)
 				SELECT id, attempts, ${clock}, ?2 FROM private_watchlist_alerts AS alert
 				WHERE id = ?3 AND status = 'leased' AND lease_token = ?4 AND lease_expires_at > ${clock}
-				  AND first_published_at > ${shifted(clock, -PRIVATE_ALERT_FRESHNESS_MS)} AND ${deliveryHours(clock)}
-				  AND ${currentRanking} AND ${activePolicy}
+				  AND first_published_at > ${privateAlertShifted(clock, -PRIVATE_ALERT_FRESHNESS_MS)} AND ${privateAlertDeliveryHours(clock)}
+				  AND ${privateAlertCurrentRanking} AND ${activePolicy}
 				ON CONFLICT (alert_id) DO NOTHING`
 				)
 				.bind(new Date(this.now()).toISOString(), JSON.stringify(message), claim.id, leaseToken),

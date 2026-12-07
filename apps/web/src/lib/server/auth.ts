@@ -9,10 +9,15 @@ const secretKeyPattern = /^[a-zA-Z0-9_-]{32,128}$/;
 const privateAnalysisWorkerRoute =
 	/^\/api\/v1\/private-analysis\/worker\/[0-9a-f]{64}\/(claim|input|heartbeat|part|finish|fail)$/;
 const privateAnalysisClaimNextRoute = '/api/v1/private-analysis/worker/claim-next';
-const privateAnalysisOwnerRoute = /^\/api\/v1\/private-analysis\/runs(?:\/[0-9a-f]{64})?$/;
+const privateAnalysisOwnerRoute =
+	/^\/api\/v1\/private-analysis\/(?:runs(?:\/[0-9a-f]{64})?|watchlist\/rankings|historical-input\/[0-9a-f]{64})$/;
 const privateAnalysisPageRoute = /^\/market-data\/([^/]+)\/analysis$/;
 const privateAnalysisPageInstrument = /^(?:jquants|eodhd):[a-zA-Z0-9.:_-]{1,70}$/;
 const privateWatchlistAlertsPage = '/market-data/watchlist/analysis/alerts';
+const privateWatchlistRunsPage = '/market-data/watchlist/analysis/runs';
+const privateWatchlistCohortsPage = '/market-data/watchlist/analysis/cohorts';
+const privateWatchlistUniversePage = '/market-data/watchlist/analysis/universe';
+const privateWatchlistHistoricalInputPage = '/market-data/watchlist/analysis/historical-input';
 const passkeyEntryPosts = new Set([
 	'/api/v1/auth/setup-options',
 	'/api/v1/auth/setup-verify',
@@ -50,7 +55,14 @@ export function isPrivateAnalysisOwnerPath(pathname: string) {
 }
 
 function isPrivateAnalysisPagePath(pathname: string) {
-	if (pathname === '/market-data/watchlist/analysis' || pathname === privateWatchlistAlertsPage)
+	if (
+		pathname === '/market-data/watchlist/analysis' ||
+		pathname === privateWatchlistAlertsPage ||
+		pathname === privateWatchlistRunsPage ||
+		pathname === privateWatchlistCohortsPage ||
+		pathname === privateWatchlistUniversePage ||
+		pathname === privateWatchlistHistoricalInputPage
+	)
 		return true;
 	const match = privateAnalysisPageRoute.exec(pathname);
 	if (!match) return false;
@@ -63,7 +75,7 @@ function isPrivateAnalysisPagePath(pathname: string) {
 
 type PrivateAnalysisPageTarget =
 	| `/market-data/${string}/analysis${'' | `?${string}`}`
-	| `${typeof privateWatchlistAlertsPage}${'' | `?${string}`}`;
+	| `${typeof privateWatchlistAlertsPage | typeof privateWatchlistRunsPage | typeof privateWatchlistCohortsPage | typeof privateWatchlistUniversePage | typeof privateWatchlistHistoricalInputPage}${'' | `?${string}`}`;
 
 export function privateAnalysisPageTarget(value: string | null): PrivateAnalysisPageTarget | null {
 	if (!value?.startsWith('/') || value.startsWith('//') || value.includes('\\')) return null;

@@ -58,6 +58,11 @@ export interface V03Ranks {
 	momentum_percentile: number | null;
 }
 
+export interface V03RankPair {
+	current: V03Ranks;
+	previous: V03Ranks;
+}
+
 export interface V03Candidate {
 	instrument_id: string;
 	market: Market;
@@ -107,12 +112,12 @@ interface Trigger {
 	evidence?: V03DivergenceEvidence;
 }
 
-interface V03RankInput {
+export interface V03RankInput {
 	relativeStrength: number | null;
 	returns: readonly [number, number] | null;
 }
 
-interface V03PreparedInstrument {
+export interface V03PreparedInstrument {
 	id: string;
 	snapshot: FeatureSnapshot | null;
 	eligibility: V03Eligibility;
@@ -123,15 +128,24 @@ interface V03PreparedInstrument {
 	triggers: Trigger[];
 }
 
+export interface V03MarketChunkContext {
+	market: Market;
+	session: string;
+	asOf: string;
+	sessions: readonly string[];
+	config: V03AnalysisConfig;
+}
+
 export interface V03MarketChunk {
-	context: {
-		market: Market;
-		session: string;
-		asOf: string;
-		sessions: readonly string[];
-		config: V03AnalysisConfig;
-	};
+	context: V03MarketChunkContext;
 	instruments: readonly V03PreparedInstrument[];
+}
+
+export interface V03RankedMarketChunk {
+	context: V03MarketChunkContext;
+	instruments: V03InstrumentAnalysis[];
+	events: SignalEvent[];
+	candidates: (V03Candidate & { score: number })[];
 }
 
 const DIRECTIONS: readonly V03Direction[] = ['bull', 'bear'];
@@ -659,9 +673,13 @@ function rankTailTriggers(current: V03Ranks, previous: V03Ranks, percentile: num
 	return results;
 }
 
-function orderUniqueInstruments<T extends { id: string }>(instruments: T[]): T[] {
-	instruments.sort((a, b) => compareId(a.id, b.id));
-	if (instruments.some(({ id }, index) => index > 0 && instruments[index - 1].id === id)) {
+function orderUniqueInstruments<T>(instruments: T[], id: (instrument: T) => string): T[] {
+	instruments.sort((a, b) => compareId(id(a), id(b)));
+	if (
+		instruments.some(
+			(instrument, index) => index > 0 && id(instruments[index - 1]) === id(instrument)
+		)
+	) {
 		throw new RangeError('Scan requires unique instrument IDs within a market');
 	}
 	return instruments;
@@ -709,41 +727,78 @@ export function prepareV03MarketChunk(input: V03MarketInput): V03MarketChunk {
 	});
 	return {
 		context: { market, session, asOf, sessions: calendar, config },
-		instruments: orderUniqueInstruments(instruments)
+		instruments: orderUniqueInstruments(instruments, ({ id }) => id)
 	};
 }
 
-function contextIdentity({ market, session, asOf, sessions, config }: V03MarketChunk['context']) {
-	return JSON.stringify([market, session, asOf, sessions, config], (_key, value: unknown) => {
-		if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
-		return Object.fromEntries(Object.entries(value).sort(([a], [b]) => compareId(a, b)));
+function canonicalIdentity(value: unknown) {
+	return JSON.stringify(value, (_key, entry: unknown) => {
+		if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return entry;
+		return Object.fromEntries(Object.entries(entry).sort(([a], [b]) => compareId(a, b)));
 	});
 }
 
-/** Finalize every instrument against the same current and prior market universe. */
-export function finalizeV03Market(chunks: readonly V03MarketChunk[]): V03MarketAnalysis {
-	const first = chunks[0];
-	if (!first) throw new RangeError('Scan requires at least one market chunk');
-	const { market, session, asOf, config } = first.context;
-	if (chunks.length > 1) {
-		const identity = contextIdentity(first.context);
-		if (chunks.slice(1).some((chunk) => contextIdentity(chunk.context) !== identity)) {
-			throw new RangeError('Scan requires matching market chunk context');
-		}
+function contextIdentity({ market, session, asOf, sessions, config }: V03MarketChunkContext) {
+	return canonicalIdentity([market, session, asOf, sessions, config]);
+}
+
+function assertMarketChunkContext(context: V03MarketChunkContext) {
+	if (
+		!context ||
+		(context.market !== 'JP' && context.market !== 'US') ||
+		!isSession(context.session) ||
+		!Number.isFinite(utcInstant(context.asOf)) ||
+		!Array.isArray(context.sessions) ||
+		!context.sessions.includes(context.session) ||
+		typeof context.config?.version !== 'string' ||
+		!Number.isFinite(context.config.universe_percentile)
+	) {
+		throw new RangeError('Scan requires a valid market chunk context');
 	}
-	const universe = orderUniqueInstruments(chunks.flatMap(({ instruments }) => instruments));
-	const currentRanks = marketPercentiles(universe, 'currentRankInput');
-	const previousRanks = marketPercentiles(universe, 'previousRankInput');
+}
+
+function validPercentile(value: number | null, inputPresent: boolean) {
+	return value === null || (inputPresent && finiteV03(value) && value >= 0 && value <= 1);
+}
+
+function validRanks(rank: V03Ranks, input: V03RankInput | null) {
+	return (
+		rank &&
+		validPercentile(rank.relative_strength_percentile, input?.relativeStrength != null) &&
+		validPercentile(rank.momentum_percentile, input?.returns != null)
+	);
+}
+
+/** Apply ranks computed across the full market universe, including explicit null ranks. */
+export function finalizeV03RankedChunk(
+	chunk: V03MarketChunk,
+	marketRanks: ReadonlyMap<string, V03RankPair>
+): V03RankedMarketChunk {
+	const { context } = chunk;
+	assertMarketChunkContext(context);
+	const { market, session, asOf, config } = context;
 	const events: SignalEvent[] = [];
-	const candidates: (V03Candidate & { score: number })[] = [];
-	const instruments = universe.map((instrument): V03InstrumentAnalysis => {
+	const candidates: V03RankedMarketChunk['candidates'] = [];
+	const ordered = orderUniqueInstruments([...chunk.instruments], ({ id }) => id);
+	const instruments = ordered.map((instrument): V03InstrumentAnalysis => {
 		const { id, snapshot, eligibility: gate, qualityFlags, scores } = instrument;
-		const ranks = currentRanks(id);
+		const pair = marketRanks.get(id);
+		if (
+			!pair ||
+			!validRanks(pair.current, instrument.currentRankInput) ||
+			!validRanks(pair.previous, instrument.previousRankInput)
+		) {
+			throw new RangeError(`Scan has missing or invalid ranks for instrument ${id}`);
+		}
+		const ranks: V03Ranks = {
+			relative_strength_percentile: pair.current.relative_strength_percentile,
+			momentum_percentile: pair.current.momentum_percentile
+		};
 		let candidate: V03Candidate | null = null;
 		if (snapshot && gate.status === 'eligible') {
 			const triggers = [
 				...instrument.triggers,
-				...rankTailTriggers(ranks, previousRanks(id), config.universe_percentile)
+				...rankTailTriggers(ranks, pair.previous, config.universe_percentile)
 			].sort((a, b) => compareId(a.strategy, b.strategy));
 			const matched = triggers.map(({ strategy, direction, evidence }): SignalEvent => ({
 				event_id: [
@@ -791,10 +846,102 @@ export function finalizeV03Market(chunks: readonly V03MarketChunk[]): V03MarketA
 		}
 		return { instrument_id: id, snapshot, eligibility: gate, scores, candidate, ranks };
 	});
-	const rankings = candidates
+	return { context, instruments, events, candidates };
+}
+
+/** Assemble ranked chunks without changing their cross-sectional market ranks. */
+export function mergeV03RankedChunks(
+	context: V03MarketChunkContext,
+	chunks: readonly V03RankedMarketChunk[]
+): V03MarketAnalysis {
+	assertMarketChunkContext(context);
+	if (!chunks.length) throw new RangeError('Scan requires at least one market chunk');
+	const identity = contextIdentity(context);
+	for (const chunk of chunks) {
+		if (chunk.context === context) continue;
+		assertMarketChunkContext(chunk.context);
+		if (contextIdentity(chunk.context) !== identity) {
+			throw new RangeError('Scan requires matching market chunk context');
+		}
+	}
+	const instruments = orderUniqueInstruments(
+		chunks.flatMap((chunk) => chunk.instruments),
+		({ instrument_id }) => instrument_id
+	);
+	// Stable sorting preserves each instrument's trigger order within its ranked chunk.
+	const events = chunks
+		.flatMap((chunk) => chunk.events)
+		.sort((a, b) => compareId(a.instrument_id, b.instrument_id));
+	const rankings = chunks
+		.flatMap((chunk) => chunk.candidates)
 		.sort((a, b) => b.score - a.score || compareId(a.instrument_id, b.instrument_id))
 		.map((candidate, index) => ({ ...candidate, rank: index + 1 }));
+	const { market, session, config } = context;
 	return { market, session, strategy_version: config.version, instruments, events, rankings };
+}
+
+/** Finalize every instrument against the same current and prior market universe. */
+export function finalizeV03Market(chunks: readonly V03MarketChunk[]): V03MarketAnalysis {
+	const first = chunks[0];
+	if (!first) throw new RangeError('Scan requires at least one market chunk');
+	const universe = chunks.flatMap(({ instruments }) => instruments);
+	const current = marketPercentiles(universe, 'currentRankInput');
+	const previous = marketPercentiles(universe, 'previousRankInput');
+	const ranks = new Map(
+		universe.map(({ id }) => [id, { current: current(id), previous: previous(id) }])
+	);
+	return mergeV03RankedChunks(
+		first.context,
+		chunks.map((chunk) => finalizeV03RankedChunk(chunk, ranks))
+	);
+}
+
+/** Compare historical ranks using each session's own frozen roster and features. */
+export function finalizeV03HistoricalMarket(
+	current: V03MarketChunk,
+	previous?: V03MarketChunk
+): V03MarketAnalysis {
+	const { context } = current;
+	assertMarketChunkContext(context);
+	marketSessions({ ...context, instruments: [] });
+	if (previous) {
+		const prior = previous.context;
+		assertMarketChunkContext(prior);
+		marketSessions({ ...prior, instruments: [] });
+		const currentPriorIndex = context.sessions.indexOf(context.session) - 1;
+		const priorIndex = prior.sessions.indexOf(prior.session);
+		const sharedSessions = Math.min(currentPriorIndex, priorIndex) + 1;
+		const currentStart = currentPriorIndex + 1 - sharedSessions;
+		const priorStart = priorIndex + 1 - sharedSessions;
+		if (
+			context.market !== prior.market ||
+			context.sessions[currentPriorIndex] !== prior.session ||
+			utcInstant(prior.asOf) >= utcInstant(context.asOf) ||
+			canonicalIdentity(context.config) !== canonicalIdentity(prior.config) ||
+			!context.sessions
+				.slice(currentStart, currentPriorIndex + 1)
+				.every((date, offset) => date === prior.sessions[priorStart + offset])
+		) {
+			throw new RangeError(
+				'Scan requires matching historical context and an earlier adjacent session'
+			);
+		}
+	}
+
+	const priorRoster = orderUniqueInstruments([...(previous?.instruments ?? [])], ({ id }) => id);
+	const priorInputs = new Map(
+		priorRoster.map(({ id, currentRankInput }) => [id, currentRankInput])
+	);
+	const currentRanks = marketPercentiles(current.instruments, 'currentRankInput');
+	const previousRanks = marketPercentiles(priorRoster, 'currentRankInput');
+	const instruments = current.instruments.map((instrument) => ({
+		...instrument,
+		previousRankInput: priorInputs.get(instrument.id) ?? null
+	}));
+	const ranks = new Map(
+		instruments.map(({ id }) => [id, { current: currentRanks(id), previous: previousRanks(id) }])
+	);
+	return mergeV03RankedChunks(context, [finalizeV03RankedChunk({ context, instruments }, ranks)]);
 }
 
 export function analyzeV03Market(input: V03MarketInput): V03MarketAnalysis {

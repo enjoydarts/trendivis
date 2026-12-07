@@ -1,4 +1,5 @@
 import type { Bar, Instrument } from '@trendivis/contracts';
+import { isProviderSession } from '@trendivis/providers';
 import { MarketJQuantsPageStore, type JQuantsPagePart } from './market-jquants-page-store.ts';
 import { sha256 } from './v03/artifacts.ts';
 
@@ -9,8 +10,12 @@ const maxArchiveRevisions = 366;
 const maxArchiveSourceArtifacts = 32;
 const maxListedHistoryMonths = 120;
 const simultaneousArtifactReads = 5;
+const witnessReadsPerBatch = 16;
 const sessionPattern = /^\d{4}-\d{2}-\d{2}$/;
 const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
+const historicalInstrumentPattern = /^jquants:(?:[A-Z0-9]{4}[0-9]|TOPIX)$/;
+const utcTimestamp =
+	/^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.(\d{1,6}))?(?:Z|\+00:00)$/;
 
 interface MarketBucket {
 	get(key: string): Promise<Pick<R2ObjectBody, 'arrayBuffer'> | null>;
@@ -67,6 +72,7 @@ export interface MarketObservationWindow {
 interface HistorySelection {
 	sessions: readonly MarketObservationWindow[];
 	asOf: string;
+	verified?: boolean;
 }
 
 type InstrumentRow = { instrument_json: string };
@@ -90,8 +96,12 @@ type HistoryRow = InstrumentRow &
 		total_sessions: number;
 		available_at: string;
 		first_available_at: string;
+		source_part_json?: string | null;
+		witness_hash?: string | null;
+		witnessed_at?: string | null;
 	};
 type ImportArtifact = { instrumentId: string; bars: Omit<Bar, 'availableAt'>[] };
+type ScheduledCapture = { hash: string; at: string; part: JQuantsPagePart };
 
 function indexedBar(artifacts: Map<string, ImportArtifact>, pointer: ArtifactPointer) {
 	const bar = artifacts.get(pointer.artifact_key)?.bars[pointer.bar_offset];
@@ -107,6 +117,33 @@ function boundLimit(value: number, fallback: number, maximum: number): number {
 
 function parseInstrument(row: InstrumentRow): Instrument {
 	return JSON.parse(row.instrument_json) as Instrument;
+}
+
+function historicalTimestamp(value: string, lowerBound = false): string {
+	const match = utcTimestamp.exec(value);
+	if (!match || !isProviderSession(match[1]))
+		throw new RangeError('Historical price selection requires a valid UTC timestamp');
+	// Stored observations have millisecond precision. Round lower bounds up and upper bounds
+	// down so neither admits an observation outside a narrower interval.
+	const adjustment = lowerBound && Number(match[2]?.slice(3)) > 0 ? 1 : 0;
+	const normalized = new Date(Date.parse(value) + adjustment).toISOString();
+	if (!isProviderSession(normalized.slice(0, 10)))
+		throw new RangeError('Historical price timestamp exceeds the supported date range');
+	return normalized;
+}
+
+function capturePage(part: JQuantsPagePart) {
+	return JSON.stringify({
+		phase: part.phase,
+		ordinal: part.ordinal,
+		cursor: part.cursor,
+		nextCursor: part.nextCursor,
+		observedAt: part.observedAt,
+		rowCount: part.rowCount,
+		skippedCount: part.skipped,
+		artifactKey: part.key,
+		artifactHash: part.hash
+	});
 }
 
 function summarize(row: JobRow): MarketImportSummary {
@@ -535,6 +572,30 @@ export class MarketImportStore {
 		return this.readHistory(id, sessions.length, { from, to }, { sessions, asOf });
 	}
 
+	async historicalHistoryAt(
+		id: string,
+		sessions: readonly MarketObservationWindow[],
+		asOf: string
+	): Promise<ImportedMarketHistory | null> {
+		if (!historicalInstrumentPattern.test(id) || sessions.length === 0) return null;
+		const cutoff = historicalTimestamp(asOf);
+		const windows = sessions.map(({ session, notBefore, notAfter }, index) => {
+			if (!isProviderSession(session) || (index > 0 && session <= sessions[index - 1].session))
+				throw new RangeError('Historical price selection requires ascending trading dates');
+			return {
+				session,
+				notBefore: historicalTimestamp(notBefore, true),
+				notAfter: notAfter === undefined ? undefined : historicalTimestamp(notAfter)
+			};
+		});
+		const range = { from: windows[0].session, to: windows[windows.length - 1].session };
+		return this.readHistory(id, windows.length, range, {
+			sessions: windows,
+			asOf: cutoff,
+			verified: true
+		});
+	}
+
 	private async readHistory(
 		id: string,
 		limit: number,
@@ -546,6 +607,13 @@ export class MarketImportStore {
 			notBefore,
 			notAfter ?? null
 		]);
+		const verified = selection?.verified === true;
+		const manualVisibility = verified
+			? 'max(observation.available_at, observation_job.observed_at, capture.witnessed_at)'
+			: 'max(observation.available_at, observation_job.observed_at)';
+		const scheduledVisibility = verified
+			? 'max(observation.visible_at, capture.witnessed_at)'
+			: 'observation.visible_at';
 		const { results: latest } = await this.db
 			.prepare(
 				`
@@ -555,20 +623,27 @@ export class MarketImportStore {
 					FROM json_each(?1)
 				), observations AS (
 					SELECT observation.session, observation.revision, observation.available_at,
-						max(observation.available_at, observation_job.observed_at) AS visible_at,
+						${manualVisibility} AS visible_at,
 						observation_job.instrument_json, artifact_job.artifact_key, bar.bar_offset,
 						bar.first_available_at, NULL AS part_json, observation.job_order, observation.response_offset
+						${verified ? ', NULL AS witness_hash, NULL AS witnessed_at' : ''}
 					FROM market_bar_observations AS observation
 					JOIN market_import_jobs AS observation_job ON observation_job.job_order = observation.job_order
 					JOIN market_bar_revisions AS bar ON bar.instrument_id = observation.instrument_id
 						AND bar.session = observation.session AND bar.revision = observation.revision
 					JOIN market_import_jobs AS artifact_job ON artifact_job.id = bar.import_id
+					${verified ? 'JOIN market_import_capture_witnesses AS capture ON capture.import_id = observation_job.id' : ''}
 					WHERE observation.instrument_id = ?2 AND observation.session BETWEEN ?3 AND ?4
+					${verified ? "AND json_extract(observation_job.instrument_json, '$.market') = 'JP' AND json_extract(observation_job.instrument_json, '$.provider') = 'jquants'" : ''}
 					UNION ALL
-					SELECT session, revision, observed_at, visible_at, instrument_json, artifact_key, bar_offset,
-						visible_at, part_json, 0, 0
-					FROM market_jquants_symbol_observations
-					WHERE substr(?2, 1, 8) = 'jquants:' AND code = substr(?2, 9) AND session BETWEEN ?3 AND ?4
+					SELECT observation.session, observation.revision, observation.observed_at, ${scheduledVisibility},
+						observation.instrument_json, observation.artifact_key, observation.bar_offset,
+						observation.visible_at, observation.part_json, 0, 0
+						${verified ? ', capture.pages_sha256, capture.witnessed_at' : ''}
+					FROM market_jquants_symbol_observations AS observation
+					${verified ? 'JOIN market_jquants_capture_witnesses AS capture ON capture.job_id = observation.job_id' : ''}
+					WHERE substr(?2, 1, 8) = 'jquants:' AND observation.code = substr(?2, 9)
+						AND observation.session BETWEEN ?3 AND ?4
 				), ranked AS (
 					SELECT observation.*,
 						min(observation.first_available_at) OVER (
@@ -598,6 +673,7 @@ export class MarketImportStore {
 					coalesce(archive.artifact_key, selected.artifact_key) AS artifact_key,
 					CASE WHEN archive.artifact_key IS NULL THEN selected.part_json END AS part_json,
 					selected.instrument_json
+					${verified ? ', selected.part_json AS source_part_json, selected.witness_hash, selected.witnessed_at' : ''}
 				FROM selected
 				LEFT JOIN market_history_archives AS archive ON archive.instrument_id = ?2
 					AND archive.session = selected.session AND archive.revision = selected.revision
@@ -625,6 +701,7 @@ export class MarketImportStore {
 			rows.push(row);
 			if (row.available_at > lastObservedAt) lastObservedAt = row.available_at;
 		}
+		if (verified) await this.verifyScheduledCaptures(rows);
 
 		const [artifacts, instrument] = await Promise.all([
 			this.loadArtifacts(id, rows),
@@ -641,6 +718,65 @@ export class MarketImportStore {
 			limited: bars.length < newest.total_sessions,
 			lastObservedAt
 		};
+	}
+
+	private async verifyScheduledCaptures(rows: readonly HistoryRow[]) {
+		const captures: ScheduledCapture[] = [];
+		for (const row of rows) {
+			if (!row.source_part_json) continue;
+			if (!row.witness_hash || !row.witnessed_at)
+				throw new Error('Missing J-Quants capture witness');
+			captures.push({
+				hash: row.witness_hash,
+				at: row.witnessed_at,
+				part: JSON.parse(row.source_part_json) as JQuantsPagePart
+			});
+		}
+
+		// Proof reads are bounded separately from price artifacts because an archive can contain
+		// a month of revisions from individual captures. Match the original selected page as well
+		// as the current vector to detect a restore between the two D1 reads.
+		for (let offset = 0; offset < captures.length; offset += witnessReadsPerBatch) {
+			const group = captures.slice(offset, offset + witnessReadsPerBatch);
+			const { results } = await this.db
+				.prepare(
+					`SELECT selected.key AS position, witness.pages_json AS pagesJson
+					FROM json_each(?1) AS selected
+					JOIN market_jquants_capture_witnesses AS witness ON witness.job_id = json_extract(selected.value, '$[0]')
+						AND witness.pages_sha256 = json_extract(selected.value, '$[1]')
+						AND witness.witnessed_at = json_extract(selected.value, '$[2]')
+					JOIN market_jquants_completed_scans AS scan ON scan.id = witness.job_id
+						AND scan.completed_at <= witness.witnessed_at
+					WHERE length(CAST(witness.pages_json AS BLOB)) <= 524288 AND witness.pages_json = (
+						SELECT json_group_array(json_object(
+							'phase', page.phase, 'ordinal', page.ordinal, 'cursor', page.input_cursor,
+							'nextCursor', page.next_cursor, 'observedAt', page.observed_at, 'rowCount', page.row_count,
+							'skippedCount', page.skipped_count, 'artifactKey', page.artifact_key,
+							'artifactHash', page.artifact_sha256
+						) ORDER BY page.phase, page.ordinal)
+						FROM market_jquants_pages AS page WHERE page.job_id = witness.job_id
+							AND page.session_date = scan.session_date AND page.observed_at <= witness.witnessed_at
+					)`
+				)
+				.bind(JSON.stringify(group.map(({ part, hash, at }) => [part.jobId, hash, at])))
+				.all<{ position: number; pagesJson: string }>();
+			if (results.length !== group.length)
+				throw new Error('J-Quants capture witness does not match');
+			await Promise.all(
+				results.map(async ({ position, pagesJson }) => {
+					const { part, hash } = group[position];
+					const digest = await sha256(new TextEncoder().encode(pagesJson));
+					const selectedPage = capturePage(part);
+					if (
+						digest !== hash ||
+						!(JSON.parse(pagesJson) as unknown[]).some(
+							(page) => JSON.stringify(page) === selectedPage
+						)
+					)
+						throw new Error('J-Quants capture witness does not match');
+				})
+			);
+		}
 	}
 
 	private async novelBars(id: string, bars: readonly Bar[]): Promise<Bar[]> {

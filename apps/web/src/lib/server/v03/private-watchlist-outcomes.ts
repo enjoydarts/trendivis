@@ -1,12 +1,10 @@
 import type { Bar, Instrument, Session, SignalEvent } from '@trendivis/contracts';
 import { evaluateV03Backtest } from '@trendivis/core';
-import {
-	exchangeCalendarCoverage,
-	exchangeSessions,
-	normalizeJapaneseSplitHistory
-} from '@trendivis/providers';
+import { exchangeCalendarCoverage, normalizeJapaneseSplitHistory } from '@trendivis/providers';
 import { MarketImportStore } from '../market-import-store.ts';
 import { writeArtifact, type AnalysisBucket } from './artifacts.ts';
+import { PrivateWatchlistAvailability } from './private-watchlist-availability.ts';
+import { privateWatchlistEntrySchedule } from './private-watchlist-entry.ts';
 import { AnalysisRequestError } from './workspace.ts';
 
 const horizons = [1, 5, 20, 60] as const;
@@ -18,6 +16,7 @@ const priceWindow = 48 * hour;
 const evaluationLease = 15 * 60_000;
 const historyPartSize = 12;
 const descriptiveLookback = 30;
+const maximumPageSize = 50;
 const policyVersion = 'jp-watchlist-prospective-v1';
 const cutoffAfter = (time: string, ms: number) => new Date(Date.parse(time) + ms).toISOString();
 
@@ -69,6 +68,19 @@ export interface PrivateWatchlistOutcomeView {
 	horizons: OutcomeView[];
 }
 
+export interface PrivateWatchlistOutcomeCursor {
+	instrumentId: string;
+	eventId: string;
+}
+
+interface OutcomePageOptions {
+	after?: PrivateWatchlistOutcomeCursor;
+	before?: PrivateWatchlistOutcomeCursor;
+	limit: number;
+}
+
+type OutcomeRow = SignalRow & (Plan | { horizon: null }) & { outcome_json: string | null };
+
 function pending(sessions: Horizon, plan?: Plan): OutcomeView {
 	return {
 		sessions,
@@ -88,19 +100,38 @@ function eventFrom(row: SignalRow): SignalEvent {
 	return JSON.parse(row.event_json) as SignalEvent;
 }
 
-function schedule(event: SignalEvent, publishedAt: string) {
-	const observed = Date.parse(event.observed_at ?? '');
-	const known = Math.max(observed, Date.parse(publishedAt));
-	const { from, to } = exchangeCalendarCoverage('JP');
-	const lastNeeded = Number.isFinite(known)
-		? new Date(known + 120 * 24 * hour).toISOString().slice(0, 10)
-		: from;
-	const calendar =
-		exchangeSessions('JP', event.event_date, lastNeeded < to ? lastNeeded : to) ?? [];
-	const entry = calendar.findIndex(
-		(day) => day.date > event.event_date && Date.parse(day.opensAt ?? '') > known
-	);
-	return { calendar, entry, coverage: `${from}/${to}` };
+function outcomeViews(rows: OutcomeRow[]): PrivateWatchlistOutcomeView[] {
+	const byEvent = new Map<string, PrivateWatchlistOutcomeView>();
+	for (const row of rows) {
+		let view = byEvent.get(row.event_id);
+		if (!view) {
+			const event = eventFrom(row);
+			view = {
+				eventId: row.event_id,
+				instrumentId: row.instrument_id,
+				strategyId: event.strategy_id,
+				direction: event.direction,
+				signalDate: event.event_date,
+				observedDate: event.observed_date,
+				firstPublishedAt: row.first_published_at,
+				firstRunKey: row.first_run_key,
+				horizons: horizons.map((horizon) => pending(horizon))
+			};
+			byEvent.set(row.event_id, view);
+		}
+		if (row.horizon !== null) {
+			view.horizons[horizons.indexOf(row.horizon)] = row.outcome_json
+				? (JSON.parse(row.outcome_json) as OutcomeView)
+				: pending(row.horizon, row);
+		}
+	}
+	return [...byEvent.values()];
+}
+
+function cursorFor(
+	view: PrivateWatchlistOutcomeView | undefined
+): PrivateWatchlistOutcomeCursor | null {
+	return view ? { instrumentId: view.instrumentId, eventId: view.eventId } : null;
 }
 
 function splitAdjusted(instrument: Instrument, raw: Bar[]): Bar[] | null {
@@ -130,12 +161,90 @@ export class PrivateWatchlistOutcomes {
 	private readonly bucket: AnalysisBucket;
 	private readonly imports: MarketImportStore;
 	private readonly now: () => number;
+	private readonly useDatabaseClock: boolean;
 
 	constructor(db: D1Database, bucket: AnalysisBucket, options: { now?: () => number } = {}) {
 		this.db = db;
 		this.bucket = bucket;
 		this.imports = new MarketImportStore(db, bucket);
 		this.now = options.now ?? Date.now;
+		this.useDatabaseClock = options.now === undefined;
+	}
+
+	async page(runKey: string, { after, before, limit }: OutcomePageOptions) {
+		const cursor = after ?? before;
+		if (
+			!Number.isSafeInteger(limit) ||
+			limit < 1 ||
+			limit > maximumPageSize ||
+			(after && before) ||
+			(cursor &&
+				(typeof cursor.instrumentId !== 'string' ||
+					!cursor.instrumentId ||
+					typeof cursor.eventId !== 'string' ||
+					!cursor.eventId))
+		) {
+			throw new AnalysisRequestError(400, 'outcome_cursor', 'Invalid watchlist outcome page');
+		}
+		await this.requirePublishedRun(runKey);
+		if (
+			cursor &&
+			!(await this.db
+				.prepare(
+					`SELECT 1 AS found FROM private_watchlist_outcome_entries
+			WHERE run_key = ? AND instrument_id = ? AND event_id = ?`
+				)
+				.bind(runKey, cursor.instrumentId, cursor.eventId)
+				.first<number>('found'))
+		) {
+			throw new AnalysisRequestError(
+				400,
+				'outcome_cursor',
+				'Cursor belongs to another watchlist outcome page'
+			);
+		}
+		const order = before ? 'DESC' : 'ASC';
+		const boundary = cursor ? `AND (instrument_id, event_id) ${before ? '<' : '>'} (?, ?)` : '';
+		const { results } = await this.db
+			.prepare(
+				`WITH entries AS MATERIALIZED (
+				SELECT instrument_id, event_id FROM private_watchlist_outcome_entries
+				WHERE run_key = ? ${boundary}
+				ORDER BY instrument_id ${order}, event_id ${order} LIMIT ?
+			)
+			SELECT signal.*, evaluation.horizon, evaluation.due_at, evaluation.entry_date, evaluation.exit_date, evaluation.outcome_json
+			FROM entries
+			JOIN private_watchlist_signals AS signal ON signal.event_id = entries.event_id
+			LEFT JOIN private_watchlist_evaluations AS evaluation ON evaluation.event_id = entries.event_id
+			ORDER BY entries.instrument_id ${order}, entries.event_id ${order}, evaluation.horizon`
+			)
+			.bind(runKey, ...(cursor ? [cursor.instrumentId, cursor.eventId] : []), limit + 1)
+			.all<OutcomeRow>();
+		const views = outcomeViews(results);
+		const extra = views.length > limit;
+		const items = views.slice(0, limit);
+		if (before) items.reverse();
+		return {
+			items,
+			prevCursor: (before ? extra : after) ? cursorFor(items[0]) : null,
+			nextCursor: before || extra ? cursorFor(items.at(-1)) : null
+		};
+	}
+
+	async canAdvance(runKey: string): Promise<boolean> {
+		await this.requirePublishedRun(runKey);
+		const pending = await this.db
+			.prepare(
+				`SELECT 1 AS found FROM private_watchlist_outcome_entries AS entry
+			WHERE entry.run_key = ?1 AND (
+				EXISTS (SELECT 1 FROM private_watchlist_evaluations AS task
+					WHERE task.event_id = entry.event_id AND task.status = 'pending')
+				OR (SELECT count(*) FROM private_watchlist_evaluations WHERE event_id = entry.event_id) < ?2
+			) LIMIT 1`
+			)
+			.bind(runKey, horizons.length)
+			.first<number>('found');
+		return pending === 1;
 	}
 
 	async list(runKey: string): Promise<PrivateWatchlistOutcomeView[]> {
@@ -148,37 +257,12 @@ export class PrivateWatchlistOutcomes {
 			WHERE link.run_key = ? ORDER BY signal.instrument_id, link.event_id, evaluation.horizon`
 			)
 			.bind(runKey)
-			.all<SignalRow & (Plan | { horizon: null }) & { outcome_json: string | null }>();
-		const byEvent = new Map<string, PrivateWatchlistOutcomeView>();
-		for (const row of results) {
-			let view = byEvent.get(row.event_id);
-			if (!view) {
-				const event = eventFrom(row);
-				view = {
-					eventId: row.event_id,
-					instrumentId: row.instrument_id,
-					strategyId: event.strategy_id,
-					direction: event.direction,
-					signalDate: event.event_date,
-					observedDate: event.observed_date,
-					firstPublishedAt: row.first_published_at,
-					firstRunKey: row.first_run_key,
-					horizons: horizons.map((horizon) => pending(horizon))
-				};
-				byEvent.set(row.event_id, view);
-			}
-			if (row.horizon !== null) {
-				view.horizons[horizons.indexOf(row.horizon)] = row.outcome_json
-					? (JSON.parse(row.outcome_json) as OutcomeView)
-					: pending(row.horizon, row);
-			}
-		}
-		return [...byEvent.values()];
+			.all<OutcomeRow>();
+		return outcomeViews(results);
 	}
 
-	async advance(runKey?: string): Promise<boolean> {
+	private async requirePublishedRun(runKey: string): Promise<void> {
 		if (
-			runKey &&
 			!(await this.db
 				.prepare(
 					`SELECT 1 AS found FROM analysis_runs WHERE run_key = ? AND source = 'private' AND scope = 'watchlist'
@@ -193,6 +277,10 @@ export class PrivateWatchlistOutcomes {
 				'Published watchlist analysis was not found'
 			);
 		}
+	}
+
+	async advance(runKey?: string): Promise<boolean> {
+		if (runKey) await this.requirePublishedRun(runKey);
 		const now = new Date(this.now()).toISOString();
 		const due = await this.db
 			.prepare(
@@ -225,12 +313,12 @@ export class PrivateWatchlistOutcomes {
 				`SELECT signal.* FROM private_watchlist_signals AS signal
 			WHERE first_published_at <= ?1 AND (?2 IS NULL OR EXISTS (
 				SELECT 1 FROM private_watchlist_run_signals WHERE event_id = signal.event_id AND run_key = ?2
-			)) AND (NOT EXISTS (SELECT 1 FROM private_watchlist_evaluations WHERE event_id = signal.event_id)
+			)) AND ((SELECT count(*) FROM private_watchlist_evaluations WHERE event_id = signal.event_id) < ?4
 				OR EXISTS (SELECT 1 FROM private_watchlist_evaluations WHERE event_id = signal.event_id
 				AND status = 'pending' AND due_at IS NULL AND calendar_coverage <> ?3))
 			ORDER BY first_published_at, event_id LIMIT 1`
 			)
-			.bind(now, runKey ?? null, `${from}/${to}`)
+			.bind(now, runKey ?? null, `${from}/${to}`, horizons.length)
 			.first<SignalRow>();
 		if (!next) return false;
 		await this.plan(next);
@@ -238,7 +326,11 @@ export class PrivateWatchlistOutcomes {
 	}
 
 	private async plan(signal: SignalRow) {
-		const { calendar, entry, coverage } = schedule(eventFrom(signal), signal.first_published_at);
+		const event = eventFrom(signal);
+		const { calendar, entry, coverage } = privateWatchlistEntrySchedule(
+			{ eventDate: event.event_date, observedAt: event.observed_at ?? null },
+			signal.first_published_at
+		);
 		const plans = horizons.map((horizon) => {
 			const exit = entry < 0 ? null : calendar[entry + horizon - 1];
 			return [
@@ -290,7 +382,10 @@ export class PrivateWatchlistOutcomes {
 
 	private async evaluate(task: Task, leaseExpiresAt: string) {
 		const event = eventFrom(task);
-		const { calendar, entry, coverage } = schedule(event, task.first_published_at);
+		const { calendar, entry, coverage } = privateWatchlistEntrySchedule(
+			{ eventDate: event.event_date, observedAt: event.observed_at ?? null },
+			task.first_published_at
+		);
 		const exit = entry + task.horizon - 1;
 		const exitSession = entry < 0 ? undefined : calendar[exit];
 		const dueAt = exitSession ? cutoffAfter(exitSession.closesAt, priceWindow) : null;
@@ -400,24 +495,33 @@ export class PrivateWatchlistOutcomes {
 			costBps: 0,
 			slippageBps: 0
 		});
-		const evaluatedAt = new Date(this.now()).toISOString();
-		await this.db
+		const now = new Date(this.now()).toISOString();
+		// A queued D1 write can cross a report cutoff or the evaluation lease expiry.
+		const evaluatedAt = this.useDatabaseClock
+			? "max(?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+			: '?4';
+		const settled = await this.db
 			.prepare(
 				`UPDATE private_watchlist_evaluations SET status = ?1, outcome_json = ?2, artifact_key = ?3,
-				  evaluated_at = ?4, lease_expires_at = NULL
+				  evaluated_at = ${evaluatedAt}, lease_expires_at = NULL
 			WHERE event_id = ?5 AND horizon = ?6 AND status = 'pending' AND due_at = ?7
-			  AND lease_expires_at = ?8 AND lease_expires_at > ?4`
+			  AND lease_expires_at = ?8 AND lease_expires_at > ${evaluatedAt}`
 			)
 			.bind(
 				outcome.status,
 				JSON.stringify(outcome),
 				artifact.key,
-				evaluatedAt,
+				now,
 				task.event_id,
 				task.horizon,
 				task.due_at,
 				leaseExpiresAt
 			)
 			.run();
+		if (settled.meta.changes === 1) {
+			await new PrivateWatchlistAvailability(this.db, this.now)
+				.outcome(task.event_id, task.horizon, artifact.key)
+				.catch(() => console.warn({ event: 'watchlist_outcome_witness_failed' }));
+		}
 	}
 }

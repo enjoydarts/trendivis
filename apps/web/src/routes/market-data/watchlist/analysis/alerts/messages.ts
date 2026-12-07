@@ -121,3 +121,261 @@ export const watchlistAlertMessages = {
 		}
 	}
 } as const;
+
+const discordEn = {
+	settings: 'Discord delivery settings',
+	history: 'Discord delivery history',
+	credential: 'Discord webhook URL',
+	credentialHelp: 'Trendivis encrypts the webhook URL before saving it.',
+	configured: 'Webhook saved',
+	unconfigured: 'No webhook saved',
+	saveDestination: 'Save webhook',
+	replaceDestination: 'Replace webhook',
+	removeDestination: 'Remove webhook',
+	pausedOnChange: 'Replacing or removing a webhook pauses Discord delivery.',
+	enable: 'Enable Discord delivery',
+	sharing: 'Allow sending selected signal details to Discord',
+	sharingDetails:
+		'Discord receives the symbol, market, strategy, signal direction and timestamps, score, grade, rank, watchlist coverage totals, up to three score components, and a link to the saved ranking.',
+	dailyLimit: 'Daily Discord delivery limit',
+	savePolicy: 'Save Discord delivery settings',
+	enabled: 'Discord delivery enabled',
+	paused: 'Discord delivery paused',
+	verify: 'Verify with a passkey to change Discord settings.',
+	httpsRequired: 'Live Discord delivery requires an HTTPS installation outside localhost.',
+	advance: 'Advance Discord delivery',
+	refresh: 'Refresh Discord history',
+	newest: 'Newest Discord alerts',
+	older: 'Older Discord alerts',
+	pages: 'Discord history pages',
+	empty: 'No Discord delivery attempts have been recorded yet.',
+	emptyPage: 'No older Discord alerts.',
+	uncertain: 'Delivery uncertain',
+	uncertainHelp:
+		'Discord may have received this alert. Automatic retries stop when delivery cannot be confirmed.',
+	delivered: 'Delivered',
+	deliveredAt: 'Discord delivery (JST)',
+	rateLimitedUntil: 'Discord rate limit until (JST)',
+	activatedAt: 'Discord enabled at (JST)',
+	messageId: 'Discord message ID',
+	reasons: {
+		daily_limit: 'The daily Discord delivery limit was reached.',
+		disabled: 'Discord delivery was paused.',
+		delivery_retry: 'Discord delivery encountered a temporary failure.',
+		delivery_failed: 'Discord delivery failed.'
+	},
+	errors: {
+		fresh_passkey_required: 'Verify with your passkey and try again.',
+		destination_invalid: 'Enter a valid Discord webhook URL.',
+		stale_destination: 'The destination changed. Reload this page and review the sharing settings.',
+		policy_invalid:
+			'Use a whole-number daily limit from 1 to 50. Enabling delivery requires a saved webhook and sharing permission.',
+		vault_unavailable: 'The Discord credential vault is temporarily unavailable.',
+		delivery_unavailable: 'Discord delivery is paused or unavailable on this installation.',
+		invalid_cursor: 'This Discord history page is unavailable. Open the newest Discord alerts.',
+		unavailable: 'Discord delivery settings or history are temporarily unavailable.'
+	},
+	notices: {
+		destination_saved: 'Discord webhook saved.',
+		destination_removed: 'Discord webhook removed.',
+		policy_saved: 'Discord delivery settings saved.',
+		advanced: 'Discord delivery history updated.',
+		idle: 'No Discord alert was processed.'
+	}
+};
+
+const discordJa: typeof discordEn = {
+	settings: 'Discord 配信設定',
+	history: 'Discord 配信履歴',
+	credential: 'Discord Webhook URL',
+	credentialHelp: 'Trendivis は Webhook URL を暗号化して保存します。',
+	configured: 'Webhook を保存済み',
+	unconfigured: 'Webhook は未保存',
+	saveDestination: 'Webhook を保存',
+	replaceDestination: 'Webhook を置き換える',
+	removeDestination: 'Webhook を削除',
+	pausedOnChange: 'Webhook を置き換えたり削除したりすると、Discord 配信が一時停止します。',
+	enable: 'Discord 配信を有効にする',
+	sharing: '選択されたシグナルの情報を Discord に送信することを許可する',
+	sharingDetails:
+		'銘柄コード、市場、戦略、シグナルの方向と日時、スコア、評価、順位、対象銘柄の集計、最大3項目のスコア内訳、保存済みランキングへのリンクを Discord に送信します。',
+	dailyLimit: 'Discord の1日あたりの配信上限',
+	savePolicy: 'Discord 配信設定を保存',
+	enabled: 'Discord 配信は有効です',
+	paused: 'Discord 配信は停止中です',
+	verify: 'Discord 設定を変更するには、パスキーで本人確認を行ってください。',
+	httpsRequired: 'Discord への実配信には、localhost 以外の HTTPS 環境が必要です。',
+	advance: 'Discord 配信を進める',
+	refresh: 'Discord 配信履歴を更新',
+	newest: '最新の Discord 通知',
+	older: '過去の Discord 通知',
+	pages: 'Discord 配信履歴のページ',
+	empty: 'Discord への配信試行はまだ記録されていません。',
+	emptyPage: 'これより前の Discord 通知はありません。',
+	uncertain: '配信を確認できない',
+	uncertainHelp:
+		'Discord に届いている可能性があります。配信を確認できない場合、自動再試行は停止します。',
+	delivered: '配信済み',
+	deliveredAt: 'Discord 配信日時（日本時間）',
+	rateLimitedUntil: 'Discord の送信制限解除時刻（日本時間）',
+	activatedAt: 'Discord を有効にした日時（日本時間）',
+	messageId: 'Discord メッセージID',
+	reasons: {
+		daily_limit: 'Discord の1日あたりの配信上限に達しました。',
+		disabled: 'Discord 配信が停止されました。',
+		delivery_retry: 'Discord 配信で一時的なエラーが発生しました。',
+		delivery_failed: 'Discord 配信に失敗しました。'
+	},
+	errors: {
+		fresh_passkey_required: 'パスキーで本人確認してから、もう一度お試しください。',
+		destination_invalid: '有効な Discord Webhook URL を入力してください。',
+		stale_destination:
+			'配信先が変更されました。このページを再読み込みし、共有設定を確認してください。',
+		policy_invalid:
+			'1日あたりの上限は1〜50の整数で入力してください。配信を有効にするには、Webhook の保存と共有の許可が必要です。',
+		vault_unavailable: 'Discord の認証情報を一時的に利用できません。',
+		delivery_unavailable: 'Discord 配信は停止中か、この環境では利用できません。',
+		invalid_cursor: 'この Discord 配信履歴は表示できません。最新の Discord 通知を開いてください。',
+		unavailable: 'Discord の配信設定または履歴を一時的に利用できません。'
+	},
+	notices: {
+		destination_saved: 'Discord Webhook を保存しました。',
+		destination_removed: 'Discord Webhook を削除しました。',
+		policy_saved: 'Discord 配信設定を保存しました。',
+		advanced: 'Discord 配信履歴を更新しました。',
+		idle: '処理された Discord 通知はありません。'
+	}
+};
+
+export const discordAlertMessages = { en: discordEn, ja: discordJa };
+
+const telegramEn: typeof discordEn = {
+	settings: 'Telegram delivery settings',
+	history: 'Telegram delivery history',
+	credential: 'Telegram bot token',
+	credentialHelp:
+		'Create a bot with BotFather, start a conversation with the bot, and enter your numeric chat ID. Trendivis encrypts the saved destination.',
+	configured: 'Telegram destination saved',
+	unconfigured: 'No Telegram destination saved',
+	saveDestination: 'Save Telegram destination',
+	replaceDestination: 'Replace Telegram destination',
+	removeDestination: 'Remove Telegram destination',
+	pausedOnChange: 'Replacing or removing the destination pauses Telegram delivery.',
+	enable: 'Enable Telegram delivery',
+	sharing: 'Allow sending selected signal details to Telegram',
+	sharingDetails:
+		'Telegram receives the symbol, market, strategy, signal direction and timestamps, score, grade, rank, watchlist coverage totals, up to three score components, and a link to the saved ranking.',
+	dailyLimit: 'Daily Telegram delivery limit',
+	savePolicy: 'Save Telegram delivery settings',
+	enabled: 'Telegram delivery enabled',
+	paused: 'Telegram delivery paused',
+	verify: 'Verify with a passkey to change Telegram settings.',
+	httpsRequired: 'Live Telegram delivery requires an HTTPS installation outside localhost.',
+	advance: 'Advance Telegram delivery',
+	refresh: 'Refresh Telegram history',
+	newest: 'Newest Telegram alerts',
+	older: 'Older Telegram alerts',
+	pages: 'Telegram history pages',
+	empty: 'No Telegram delivery attempts have been recorded yet.',
+	emptyPage: 'No older Telegram alerts.',
+	uncertain: 'Delivery uncertain',
+	uncertainHelp:
+		'Telegram may have received this alert. Automatic retries stop when delivery cannot be confirmed.',
+	delivered: 'Delivered',
+	deliveredAt: 'Telegram delivery (JST)',
+	rateLimitedUntil: 'Telegram rate limit until (JST)',
+	activatedAt: 'Telegram enabled at (JST)',
+	messageId: 'Telegram message ID',
+	reasons: {
+		daily_limit: 'The daily Telegram delivery limit was reached.',
+		disabled: 'Telegram delivery was paused.',
+		delivery_retry: 'Telegram delivery encountered a temporary failure.',
+		delivery_failed: 'Telegram delivery failed.'
+	},
+	errors: {
+		fresh_passkey_required: 'Verify with your passkey and try again.',
+		destination_invalid: 'Enter a valid bot token and numeric Telegram chat ID.',
+		stale_destination: 'The destination changed. Reload this page and review the sharing settings.',
+		policy_invalid:
+			'Use a whole-number daily limit from 1 to 50. Enabling delivery requires a saved destination and sharing permission.',
+		vault_unavailable: 'The Telegram credential vault is temporarily unavailable.',
+		delivery_unavailable: 'Telegram delivery is paused or unavailable on this installation.',
+		invalid_cursor: 'This Telegram history page is unavailable. Open the newest Telegram alerts.',
+		unavailable: 'Telegram delivery settings or history are temporarily unavailable.'
+	},
+	notices: {
+		destination_saved: 'Telegram destination saved.',
+		destination_removed: 'Telegram destination removed.',
+		policy_saved: 'Telegram delivery settings saved.',
+		advanced: 'Telegram delivery history updated.',
+		idle: 'No Telegram alert was processed.'
+	}
+};
+
+const telegramJa: typeof discordEn = {
+	settings: 'Telegram 配信設定',
+	history: 'Telegram 配信履歴',
+	credential: 'Telegram Bot トークン',
+	credentialHelp:
+		'BotFather で Bot を作成し、Bot とのチャットを開始してから、数字のチャット ID を入力してください。配信先の情報は暗号化して保存します。',
+	configured: 'Telegram の配信先を保存済み',
+	unconfigured: 'Telegram の配信先は未保存',
+	saveDestination: 'Telegram の配信先を保存',
+	replaceDestination: 'Telegram の配信先を置き換える',
+	removeDestination: 'Telegram の配信先を削除',
+	pausedOnChange: '配信先を置き換えたり削除したりすると、Telegram 配信が一時停止します。',
+	enable: 'Telegram 配信を有効にする',
+	sharing: '選択されたシグナルの情報を Telegram に送信することを許可する',
+	sharingDetails:
+		'銘柄コード、市場、戦略、シグナルの方向と日時、スコア、評価、順位、対象銘柄の集計、最大3項目のスコア内訳、保存済みランキングへのリンクを Telegram に送信します。',
+	dailyLimit: 'Telegram の1日あたりの配信上限',
+	savePolicy: 'Telegram 配信設定を保存',
+	enabled: 'Telegram 配信は有効です',
+	paused: 'Telegram 配信は停止中です',
+	verify: 'Telegram 設定を変更するには、パスキーで本人確認を行ってください。',
+	httpsRequired: 'Telegram への実配信には、localhost 以外の HTTPS 環境が必要です。',
+	advance: 'Telegram 配信を進める',
+	refresh: 'Telegram 配信履歴を更新',
+	newest: '最新の Telegram 通知',
+	older: '過去の Telegram 通知',
+	pages: 'Telegram 配信履歴のページ',
+	empty: 'Telegram への配信試行はまだ記録されていません。',
+	emptyPage: 'これより前の Telegram 通知はありません。',
+	uncertain: '配信を確認できない',
+	uncertainHelp:
+		'Telegram に届いている可能性があります。配信を確認できない場合、自動再試行は停止します。',
+	delivered: '配信済み',
+	deliveredAt: 'Telegram 配信日時（日本時間）',
+	rateLimitedUntil: 'Telegram の送信制限解除時刻（日本時間）',
+	activatedAt: 'Telegram を有効にした日時（日本時間）',
+	messageId: 'Telegram メッセージID',
+	reasons: {
+		daily_limit: 'Telegram の1日あたりの配信上限に達しました。',
+		disabled: 'Telegram 配信が停止されました。',
+		delivery_retry: 'Telegram 配信で一時的なエラーが発生しました。',
+		delivery_failed: 'Telegram 配信に失敗しました。'
+	},
+	errors: {
+		fresh_passkey_required: 'パスキーで本人確認してから、もう一度お試しください。',
+		destination_invalid: '有効な Bot トークンと数字の Telegram チャット ID を入力してください。',
+		stale_destination:
+			'配信先が変更されました。このページを再読み込みし、共有設定を確認してください。',
+		policy_invalid:
+			'1日あたりの上限は1〜50の整数で入力してください。配信を有効にするには、配信先の保存と共有の許可が必要です。',
+		vault_unavailable: 'Telegram の認証情報を一時的に利用できません。',
+		delivery_unavailable: 'Telegram 配信は停止中か、この環境では利用できません。',
+		invalid_cursor:
+			'この Telegram 配信履歴は表示できません。最新の Telegram 通知を開いてください。',
+		unavailable: 'Telegram の配信設定または履歴を一時的に利用できません。'
+	},
+	notices: {
+		destination_saved: 'Telegram の配信先を保存しました。',
+		destination_removed: 'Telegram の配信先を削除しました。',
+		policy_saved: 'Telegram 配信設定を保存しました。',
+		advanced: 'Telegram 配信履歴を更新しました。',
+		idle: '処理された Telegram 通知はありません。'
+	}
+};
+
+export const telegramAlertMessages = { en: telegramEn, ja: telegramJa };
+export const telegramChatIdLabel = { en: 'Telegram chat ID', ja: 'Telegram チャット ID' };

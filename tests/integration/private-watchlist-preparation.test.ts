@@ -32,7 +32,12 @@ function symbol(id: string): Instrument {
 	};
 }
 
-function fixture(t: TestContext, missingBenchmark = false) {
+function fixture(
+	t: TestContext,
+	missingBenchmark = false,
+	beforeProgress?: (sqlite: DatabaseSync) => void,
+	maxInstruments?: number
+) {
 	const sqlite = new DatabaseSync(':memory:');
 	t.after(() => sqlite.close());
 	for (const name of [
@@ -45,8 +50,17 @@ function fixture(t: TestContext, missingBenchmark = false) {
 	]) {
 		sqlite.exec(readFileSync(new URL(`../../migrations/${name}`, import.meta.url), 'utf8'));
 	}
+	beforeProgress?.(sqlite);
+	sqlite.exec(
+		readFileSync(
+			new URL('../../migrations/034_watchlist_preparation_progress.sql', import.meta.url),
+			'utf8'
+		)
+	);
+	const queries: string[] = [];
 	const db = {
 		prepare(sql: string) {
+			queries.push(sql);
 			const statement = sqlite.prepare(sql);
 			let values: SQLInputValue[] = [];
 			return {
@@ -132,7 +146,12 @@ function fixture(t: TestContext, missingBenchmark = false) {
 		calls,
 		faults,
 		clock,
-		store: new PrivateWatchlistPreparationStore(db, bucket, { history, now: () => clock.now })
+		queries,
+		store: new PrivateWatchlistPreparationStore(db, bucket, {
+			history,
+			now: () => clock.now,
+			maxInstruments
+		})
 	};
 }
 
@@ -266,6 +285,20 @@ test('rejects an empty or oversized equity scope before reading history', async 
 	assert.deepEqual(calls, []);
 });
 
+test('can freeze a larger roster when an isolated caller explicitly sets a higher limit', async (t) => {
+	const max = privateWatchlistLimit + 1;
+	const { sqlite, calls, store } = fixture(t, false, undefined, max);
+	for (let index = 0; index < max; index++) {
+		sqlite
+			.prepare("INSERT INTO market_watchlist VALUES ('jquants',?,1)")
+			.run(String(12340 + index));
+	}
+	const progress = await store.createProgress(session, cutoff);
+	assert.equal(progress.requested, max);
+	assert.equal(progress.remaining, max);
+	assert.deepEqual(calls, []);
+});
+
 test('an expired part lease cannot overwrite a completed replacement attempt', async (t) => {
 	const { sqlite, faults, clock, store } = fixture(t);
 	sqlite.exec(`INSERT INTO market_watchlist VALUES ('jquants','11110',1)`);
@@ -320,4 +353,145 @@ test('resumes the latest preparation and its matching queued run', async (t) => 
 	assert.equal((await store.latest())?.runKey, runKey);
 	sqlite.prepare('DELETE FROM analysis_runs WHERE run_key = ?').run(runKey);
 	assert.equal((await store.latest())?.runKey, null);
+});
+
+test('uses compact progress with the same ready and excluded counts as the frozen preparation', async (t) => {
+	const { sqlite, store } = fixture(t);
+	sqlite.exec("INSERT INTO market_watchlist VALUES ('jquants','11110',1), ('jquants','33330',1)");
+	const created = await store.createProgress(session, cutoff);
+	assert.equal(created.requested, 2);
+	assert.equal(created.excluded, 0);
+	assert.equal(created.remaining, 2);
+	assert.equal(created.benchmarkStatus, 'pending');
+	assert.deepEqual(await store.latestProgress(), created);
+	await Promise.all([store.advanceProgress(created.id), store.advanceProgress(created.id)]);
+	assert.equal((await store.getProgress(created.id))?.benchmarkStatus, 'ready');
+	await store.advanceProgress(created.id);
+	const finished = await store.advanceProgress(created.id);
+	assert.ok(finished);
+	assert.equal(finished.status, 'ready');
+	assert.equal(finished.ready, 1);
+	assert.equal(finished.excluded, 1);
+	assert.equal(finished.remaining, 0);
+	assert.equal(await store.getAttachedRunKey(created.id), null);
+	assert.deepEqual(await store.listExclusions(created.id), {
+		items: [{ instrumentId: unavailable, reason: 'confirmed_history_short' }],
+		nextAfter: null
+	});
+	assert.deepEqual((await store.get(created.id))?.instrumentIds, [first, unavailable]);
+});
+
+test('backfills an older 4,000-stock preparation and advances only the indexed remaining position', async (t) => {
+	const id = '4'.repeat(64);
+	const { sqlite, calls, queries, store } = fixture(t, false, (sqlite) => {
+		sqlite
+			.prepare(
+				`INSERT INTO private_watchlist_preparations (id, session_date, input_cutoff_at, input_version)
+			VALUES (?, ?, ?, 2)`
+			)
+			.run(id, session, cutoff);
+		sqlite
+			.prepare(
+				`WITH RECURSIVE positions(position) AS (
+			SELECT 0 UNION ALL SELECT position + 1 FROM positions WHERE position < 4000
+		)
+		INSERT INTO private_watchlist_preparation_parts
+			(preparation_id, position, instrument_id, status, artifact_hash, reason)
+		SELECT ?, position, CASE WHEN position = 0 THEN 'jquants:TOPIX' ELSE 'jquants:' || (10000 + position) END,
+			CASE WHEN position = 4000 THEN 'pending' WHEN position BETWEEN 1 AND 249 THEN 'excluded' ELSE 'ready' END,
+			CASE WHEN position = 0 OR position BETWEEN 250 AND 3999 THEN 'fixture-artifact' END,
+			CASE WHEN position BETWEEN 1 AND 249 THEN 'confirmed_history_short' END
+		FROM positions`
+			)
+			.run(id);
+	});
+	const progress = await store.getProgress(id);
+	assert.ok(progress);
+	assert.equal(progress.requested, 4000);
+	assert.equal(progress.ready, 3750);
+	assert.equal(progress.excluded, 249);
+	assert.equal(progress.remaining, 1);
+	assert.equal(progress.benchmarkStatus, 'ready');
+	assert.deepEqual(await store.latestProgress(), progress);
+	const firstPage = await store.listExclusions(id);
+	assert.equal(firstPage.items.length, 50);
+	assert.equal(firstPage.items[0].instrumentId, 'jquants:10001');
+	assert.equal(firstPage.nextAfter, 50);
+	const page = await store.listExclusions(id, firstPage.nextAfter ?? undefined);
+	assert.equal(page.items[0].instrumentId, 'jquants:10051');
+	assert.equal(page.nextAfter, 100);
+	assert.equal((await store.listExclusions(id, 200)).items.length, 49);
+	assert.equal((await store.listExclusions(id, 200)).nextAfter, null);
+
+	const after = await store.advanceProgress(id);
+	assert.equal(after?.status, 'ready');
+	assert.equal(after.ready, 3751);
+	assert.equal(after.excluded, 249);
+	assert.equal(after.remaining, 0);
+	assert.deepEqual(calls, ['jquants:14000']);
+	assert.ok(!queries.some((query) => query.includes('SELECT part.*')));
+	const plan = (sql: string | undefined, ...parameters: SQLInputValue[]) => {
+		assert.ok(sql);
+		return sqlite
+			.prepare(`EXPLAIN QUERY PLAN ${sql}`)
+			.all(...parameters)
+			.map(({ detail }) => detail)
+			.join('\n');
+	};
+	assert.match(
+		plan(
+			queries.find((query) => query.includes("SET status = 'active'")),
+			id,
+			'token',
+			cutoff,
+			cutoff
+		),
+		/private_watchlist_preparation_unfinished/
+	);
+	assert.match(
+		plan(
+			queries.find((query) => query.includes('AS active')),
+			id,
+			cutoff
+		),
+		/private_watchlist_preparation_active/
+	);
+	assert.match(
+		plan(
+			queries.find((query) => query.includes('SELECT position, instrument_id, reason')),
+			id,
+			0,
+			51
+		),
+		/private_watchlist_preparation_exclusions/
+	);
+});
+
+test('a reclaimed stock lease moves compact counters only once', async (t) => {
+	const { sqlite, faults, clock, store } = fixture(t);
+	sqlite.exec("INSERT INTO market_watchlist VALUES ('jquants','11110',1)");
+	const { id } = await store.createProgress(session, cutoff);
+	await store.advanceProgress(id);
+	const gate = new EventEmitter();
+	const staged = once(gate, 'staged');
+	const resume = once(gate, 'resume');
+	faults.waitForWrite = async () => {
+		gate.emit('staged');
+		await resume;
+	};
+	const expired = store.advanceProgress(id);
+	await staged;
+	assert.equal((await store.getProgress(id))?.active, true);
+	clock.now += 120_001;
+	assert.equal((await store.getProgress(id))?.active, false);
+	faults.waitForWrite = null;
+	await store.advanceProgress(id);
+	gate.emit('resume');
+	await expired;
+	const finished = await store.getProgress(id);
+	assert.ok(finished);
+	assert.equal(finished.status, 'ready');
+	assert.equal(finished.remaining, 0);
+	assert.equal(finished.ready, 1);
+	assert.equal(finished.excluded, 0);
 });

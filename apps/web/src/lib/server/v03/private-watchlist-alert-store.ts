@@ -2,12 +2,8 @@ import type { SignalEvent } from '@trendivis/contracts';
 import { V03_NOTIFICATION_COOLDOWN_SESSIONS, V03_STRATEGIES } from '@trendivis/core';
 import { exchangeCalendarCoverage, exchangeSessions } from '@trendivis/providers';
 import { scheduledScanDate } from '../market-scan-schedule.ts';
-import {
-	AnalysisBatchStore,
-	AnalysisSnapshotIntegrityError,
-	type AnalysisSnapshotBucket
-} from './batch.ts';
-import type { WatchlistAnalysisPublication } from './watchlist-workspace.ts';
+import { AnalysisSnapshotIntegrityError, type AnalysisSnapshotBucket } from './batch.ts';
+import { WatchlistPublicationReader } from './watchlist-publication.ts';
 import { AnalysisRequestError } from './workspace.ts';
 
 const dayMs = 86_400_000;
@@ -19,7 +15,11 @@ export const PRIVATE_ALERT_FRESHNESS_MS = dayMs;
 export const PRIVATE_ALERT_DESTINATION = 'discord_mock' as const;
 export const PRIVATE_ALERT_DAILY_LIMIT_MAX = 50;
 
-type Status = 'pending' | 'suppressed' | 'leased' | 'delivered' | 'failed';
+export type PrivateLiveAlertDestination = 'discord' | 'telegram';
+export type PrivateAlertDestination =
+	typeof PRIVATE_ALERT_DESTINATION | PrivateLiveAlertDestination;
+type MockStatus = 'pending' | 'suppressed' | 'leased' | 'delivered' | 'failed';
+export type PrivateAlertStatus = MockStatus | 'uncertain';
 type AdmissionReason =
 	| 'stale'
 	| 'not_ranked'
@@ -29,7 +29,35 @@ type AdmissionReason =
 	| 'daily_limit'
 	| 'calendar_unavailable'
 	| 'publication_unavailable';
-type Reason = AdmissionReason | 'disabled' | 'delivery_retry' | 'delivery_failed' | 'lease_expired';
+type MockReason =
+	AdmissionReason | 'disabled' | 'delivery_retry' | 'delivery_failed' | 'lease_expired';
+export type PrivateAlertReason = MockReason | 'delivery_uncertain';
+
+const livePolicyGate =
+	'policy.enabled = 1 AND policy.sharing_allowed = 1 AND policy.ciphertext IS NOT NULL';
+
+export const privateAlertLocations = {
+	discord_mock: {
+		policy: 'private_watchlist_alert_policy',
+		outbox: 'private_watchlist_alerts',
+		gate: 'policy.enabled = 1',
+		remoteColumn: ''
+	},
+	discord: {
+		policy: 'private_watchlist_discord_policy',
+		outbox: 'private_watchlist_discord_alerts',
+		gate: livePolicyGate,
+		remoteColumn: ', remote_message_id',
+		credentialVersion: 'webhook_version'
+	},
+	telegram: {
+		policy: 'private_watchlist_telegram_policy',
+		outbox: 'private_watchlist_telegram_alerts',
+		gate: livePolicyGate,
+		remoteColumn: ', remote_message_id',
+		credentialVersion: 'credential_version'
+	}
+} as const;
 
 export interface PrivateWatchlistAlertPayload {
 	runKey: string;
@@ -48,23 +76,26 @@ export interface PrivateWatchlistAlertPayload {
 	evidence: { group: (typeof groups)[number]; points: number }[];
 }
 
-export interface PrivateWatchlistAlert {
+export interface PrivateWatchlistAlert<
+	Destination extends PrivateAlertDestination = PrivateAlertDestination
+> {
 	id: number;
 	eventId: string;
-	destination: typeof PRIVATE_ALERT_DESTINATION;
+	destination: Destination;
 	firstRunKey: string;
 	firstPublishedAt: string;
 	instrumentId: string;
 	strategyId: string;
 	direction: SignalEvent['direction'];
 	admitted: boolean;
-	status: Status;
-	reason: Reason | null;
+	status: Destination extends 'discord_mock' ? MockStatus : PrivateAlertStatus;
+	reason: (Destination extends 'discord_mock' ? MockReason : PrivateAlertReason) | null;
 	payload: PrivateWatchlistAlertPayload | null;
 	createdAt: string;
 	availableAt: string;
 	attempts: number;
 	deliveredAt: string | null;
+	remoteMessageId?: string | null;
 }
 
 interface PolicyRow {
@@ -87,30 +118,33 @@ interface Head {
 	revision: number;
 }
 
-interface OutboxRow {
+interface OutboxRow<Destination extends PrivateAlertDestination> {
 	id: number;
 	event_id: string;
-	destination: typeof PRIVATE_ALERT_DESTINATION;
+	destination: Destination;
 	first_run_key: string;
 	first_published_at: string;
 	instrument_id: string;
 	strategy_id: string;
 	direction: SignalEvent['direction'];
 	admitted: 0 | 1;
-	status: Status;
-	reason: Reason | null;
+	status: PrivateWatchlistAlert<Destination>['status'];
+	reason: PrivateWatchlistAlert<Destination>['reason'];
 	payload_json: string | null;
 	created_at: string;
 	available_at: string;
 	attempts: number;
 	delivered_at: string | null;
+	remote_message_id?: string | null;
 }
 
 type Decision =
 	| { reason: AdmissionReason; payload: null; cooldownUntil: null }
 	| { reason: null; payload: PrivateWatchlistAlertPayload; cooldownUntil: string };
 
-const firstUnprocessed = `SELECT signal.*, policy.revision, policy.daily_limit, clock.tick,
+function firstUnprocessed(destination: PrivateAlertDestination) {
+	const { policy, outbox, gate } = privateAlertLocations[destination];
+	return `SELECT signal.*, policy.revision, policy.daily_limit, clock.tick,
 	strftime('%Y-%m-%d', clock.tick, '+9 hours') AS admission_day, EXISTS (
 		SELECT 1 FROM analysis_publications AS pointer JOIN analysis_runs AS run
 			ON run.sequence = pointer.run_sequence
@@ -118,15 +152,18 @@ const firstUnprocessed = `SELECT signal.*, policy.revision, policy.daily_limit, 
 			AND run.run_key = signal.first_run_key AND run.status = 'complete'
 			AND run.published_at = signal.first_published_at
 	) AS current_run
-	FROM private_watchlist_signals AS signal JOIN private_watchlist_alert_policy AS policy ON policy.id = 1
+	FROM private_watchlist_signals AS signal JOIN ${policy} AS policy ON policy.id = 1
 	CROSS JOIN clock
-	WHERE policy.enabled = 1 AND signal.first_published_at > policy.activated_at
+	WHERE ${gate} AND signal.first_published_at > policy.activated_at
 		AND signal.first_published_at <= clock.tick
-		AND NOT EXISTS (SELECT 1 FROM private_watchlist_alerts
-			WHERE event_id = signal.event_id AND destination = '${PRIVATE_ALERT_DESTINATION}')
+		AND NOT EXISTS (SELECT 1 FROM ${outbox}
+			WHERE event_id = signal.event_id AND destination = '${destination}')
 	ORDER BY signal.first_published_at, signal.event_id LIMIT 1`;
+}
 
-function outboxView(row: OutboxRow): PrivateWatchlistAlert {
+function outboxView<Destination extends PrivateAlertDestination>(
+	row: OutboxRow<Destination>
+): PrivateWatchlistAlert<Destination> {
 	return {
 		id: row.id,
 		eventId: row.event_id,
@@ -145,7 +182,10 @@ function outboxView(row: OutboxRow): PrivateWatchlistAlert {
 		createdAt: row.created_at,
 		availableAt: row.available_at,
 		attempts: row.attempts,
-		deliveredAt: row.delivered_at
+		deliveredAt: row.delivered_at,
+		...(row.destination !== PRIVATE_ALERT_DESTINATION
+			? { remoteMessageId: row.remote_message_id ?? null }
+			: {})
 	};
 }
 
@@ -168,27 +208,38 @@ function suppress(reason: AdmissionReason): Decision {
 	return { reason, payload: null, cooldownUntil: null };
 }
 
-export class PrivateWatchlistAlertStore {
+function unavailablePublication(cause: unknown): null {
+	if (cause instanceof AnalysisSnapshotIntegrityError) return null;
+	throw cause;
+}
+
+export class PrivateWatchlistAlertStore<
+	Destination extends PrivateAlertDestination = typeof PRIVATE_ALERT_DESTINATION
+> {
 	private readonly db: D1Database;
-	private readonly batch: AnalysisBatchStore<WatchlistAnalysisPublication>;
+	private readonly publications: WatchlistPublicationReader;
 	private readonly now: () => number;
 	private readonly databaseClock: boolean;
+	private readonly destination: PrivateAlertDestination;
 
 	constructor(
 		db: D1Database,
 		bucket: AnalysisSnapshotBucket,
-		options: { now?: () => number } = {}
+		options: { now?: () => number; destination?: Destination } = {}
 	) {
 		this.db = db;
-		this.batch = new AnalysisBatchStore(db, bucket, { source: 'private', scope: 'watchlist' });
+		this.publications = new WatchlistPublicationReader(db, bucket);
 		this.now = options.now ?? Date.now;
 		this.databaseClock = options.now === undefined || options.now === Date.now;
+		this.destination = options.destination ?? PRIVATE_ALERT_DESTINATION;
 	}
 
 	async policy() {
+		const { policy: table, gate } = privateAlertLocations[this.destination];
 		const policy = await this.db
 			.prepare(
-				'SELECT enabled, activated_at, revision, daily_limit FROM private_watchlist_alert_policy WHERE id = 1'
+				`SELECT (${gate}) AS enabled, activated_at, revision, daily_limit
+				FROM ${table} AS policy WHERE id = 1`
 			)
 			.first<PolicyRow>();
 		if (!policy) throw new Error('Private watchlist alert policy is unavailable');
@@ -201,6 +252,13 @@ export class PrivateWatchlistAlertStore {
 	}
 
 	async setEnabled(enabled: boolean, dailyLimit?: number): Promise<void> {
+		if (this.destination !== PRIVATE_ALERT_DESTINATION) {
+			throw new AnalysisRequestError(
+				400,
+				'alert_settings',
+				'Discord settings require separate authorization'
+			);
+		}
 		if (
 			dailyLimit !== undefined &&
 			(!Number.isSafeInteger(dailyLimit) ||
@@ -234,27 +292,31 @@ export class PrivateWatchlistAlertStore {
 
 	async list(
 		beforeId?: number
-	): Promise<{ items: PrivateWatchlistAlert[]; nextBeforeId: number | null }> {
+	): Promise<{ items: PrivateWatchlistAlert<Destination>[]; nextBeforeId: number | null }> {
 		if (beforeId !== undefined && (!Number.isSafeInteger(beforeId) || beforeId < 1)) {
 			throw new AnalysisRequestError(400, 'invalid_alert_cursor', 'Invalid alert journal cursor');
 		}
+		const { outbox, remoteColumn } = privateAlertLocations[this.destination];
 		const { results } = await this.db
 			.prepare(
 				`SELECT id, event_id, destination, first_run_key, first_published_at,
 			instrument_id, strategy_id, direction, admitted, status, reason, payload_json, created_at,
-			available_at, attempts, delivered_at
-			FROM private_watchlist_alerts WHERE ?1 IS NULL OR id < ?1 ORDER BY id DESC LIMIT ?2`
+			available_at, attempts, delivered_at${remoteColumn}
+			FROM ${outbox} WHERE ?1 IS NULL OR id < ?1 ORDER BY id DESC LIMIT ?2`
 			)
 			.bind(beforeId ?? null, pageSize + 1)
-			.all<OutboxRow>();
+			.all<OutboxRow<Destination>>();
 		const items = results.slice(0, pageSize).map(outboxView);
 		return { items, nextBeforeId: results.length > pageSize ? (items.at(-1)?.id ?? null) : null };
 	}
 
 	async admitNext(): Promise<boolean> {
+		const destination = this.destination;
+		const { outbox } = privateAlertLocations[destination];
+		const nextSignal = firstUnprocessed(destination);
 		const clock = `clock AS (SELECT ${this.databaseClock ? `max(?1, ${databaseNow})` : '?1'} AS tick)`;
 		const head = await this.db
-			.prepare(`WITH ${clock} ${firstUnprocessed}`)
+			.prepare(`WITH ${clock} ${nextSignal}`)
 			.bind(new Date(this.now()).toISOString())
 			.first<Head>();
 		if (!head) return false;
@@ -264,24 +326,24 @@ export class PrivateWatchlistAlertStore {
 		// The same earliest signal, active policy revision and publication pointer must still apply.
 		const row = await this.db
 			.prepare(
-				`WITH ${clock}, head AS (${firstUnprocessed}), decision AS (
+				`WITH ${clock}, head AS (${nextSignal}), decision AS (
 				SELECT head.*, CASE
 					WHEN head.first_published_at <= strftime('%Y-%m-%dT%H:%M:%fZ', head.tick, '-24 hours') THEN 'stale'
 					WHEN ?8 IS NOT NULL THEN ?8
-					WHEN EXISTS (SELECT 1 FROM private_watchlist_alerts AS previous
-						WHERE previous.destination = '${PRIVATE_ALERT_DESTINATION}' AND previous.admitted = 1
+					WHEN EXISTS (SELECT 1 FROM ${outbox} AS previous
+						WHERE previous.destination = '${destination}' AND previous.admitted = 1
 							AND previous.instrument_id = head.instrument_id AND previous.strategy_id = ?5
 							AND previous.direction = ?6 AND previous.cooldown_until_date > ?7) THEN 'cooldown'
-					WHEN (SELECT COUNT(*) FROM private_watchlist_alerts
-						WHERE destination = '${PRIVATE_ALERT_DESTINATION}' AND admission_day = head.admission_day AND admitted = 1)
+					WHEN (SELECT COUNT(*) FROM ${outbox}
+						WHERE destination = '${destination}' AND admission_day = head.admission_day AND admitted = 1)
 							>= head.daily_limit THEN 'daily_limit'
 				END AS final_reason FROM head WHERE event_id = ?2 AND revision = ?3 AND current_run = ?4
 			)
-			INSERT INTO private_watchlist_alerts (
+			INSERT INTO ${outbox} (
 				event_id, destination, first_run_key, first_published_at, instrument_id, strategy_id, direction,
 				admission_day, admitted, cooldown_until_date, status, reason, payload_json, created_at, available_at
 			)
-			SELECT event_id, '${PRIVATE_ALERT_DESTINATION}', first_run_key, first_published_at, instrument_id, ?5, ?6,
+			SELECT event_id, '${destination}', first_run_key, first_published_at, instrument_id, ?5, ?6,
 				admission_day, final_reason IS NULL, CASE WHEN final_reason IS NULL THEN ?9 END,
 				CASE WHEN final_reason IS NULL THEN 'pending' ELSE 'suppressed' END, final_reason,
 				CASE WHEN final_reason IS NULL THEN ?10 END, tick, tick FROM decision WHERE true
@@ -310,34 +372,20 @@ export class PrivateWatchlistAlertStore {
 		const cooldownUntil = cooldownDate(publishedAt);
 		if (!readySession || !cooldownUntil) return suppress('calendar_unavailable');
 		if (readySession !== head.first_session_date) return suppress('stale');
-		const snapshot = await this.batch.getResult(head.first_run_key).catch((cause: unknown) => {
-			if (cause instanceof AnalysisSnapshotIntegrityError) return null;
-			throw cause;
-		});
-		if (!snapshot?.result?.analysis) return suppress('publication_unavailable');
-		const {
-			run,
-			result: { instruments, requestedInstrumentIds, analysis }
-		} = snapshot;
-		const instrument = instruments.find(({ id }) => id === head.instrument_id);
-		const row = analysis.instruments.find(
-			({ instrument_id }) => instrument_id === head.instrument_id
-		);
-		const ranking = analysis.rankings.find(
-			({ instrument_id }) => instrument_id === head.instrument_id
-		);
-		const original = analysis.events.find(({ event_id }) => event_id === head.event_id);
+		const publication = await this.publications
+			.open({ runKey: head.first_run_key })
+			.catch(unavailablePublication);
+		if (!publication) return suppress('publication_unavailable');
+		const { run, header } = publication;
 		if (
 			run.status !== 'complete' ||
 			run.market !== 'JP' ||
 			run.publishedAt !== head.first_published_at ||
 			run.sessionDate !== head.first_session_date ||
 			run.inputManifestHash !== head.first_input_manifest_hash ||
-			analysis.market !== 'JP' ||
-			analysis.session !== run.sessionDate ||
-			analysis.strategy_version !== run.strategyVersion ||
-			!original ||
-			JSON.stringify(original) !== JSON.stringify(event) ||
+			header.market !== 'JP' ||
+			header.session !== run.sessionDate ||
+			header.strategyVersion !== run.strategyVersion ||
 			event.instrument_id !== head.instrument_id ||
 			event.observed_date !== run.sessionDate ||
 			event.strategy_version !== run.strategyVersion ||
@@ -350,6 +398,12 @@ export class PrivateWatchlistAlertStore {
 			)
 		)
 			return suppress('publication_unavailable');
+		const evidence = await publication.evidence(head.instrument_id).catch(unavailablePublication);
+		const original = evidence?.events.find(({ event_id }) => event_id === head.event_id);
+		if (!evidence || !original || JSON.stringify(original) !== JSON.stringify(event)) {
+			return suppress('publication_unavailable');
+		}
+		const { instrument, row, ranking } = evidence;
 		if (row?.candidate?.direction === 'conflict' || ranking?.direction === 'conflict')
 			return suppress('conflict');
 		if (
@@ -388,7 +442,7 @@ export class PrivateWatchlistAlertStore {
 			directionalScore.grade !== grade
 		)
 			return suppress('not_strong');
-		const evidence = groups
+		const scoreEvidence = groups
 			.flatMap((group) => {
 				const points = directionalScore.groups?.[group];
 				return typeof points === 'number' && Number.isFinite(points) ? [{ group, points }] : [];
@@ -410,8 +464,8 @@ export class PrivateWatchlistAlertStore {
 				grade,
 				firstPublishedAt: head.first_published_at,
 				asOf: run.inputCutoffAt,
-				coverage: { included: instruments.length, requested: requestedInstrumentIds.length },
-				evidence
+				coverage: { included: header.included, requested: header.requested },
+				evidence: scoreEvidence
 			}
 		};
 	}

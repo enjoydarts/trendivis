@@ -4,6 +4,9 @@ export const watchlistAnalysisMessages = {
 		description: 'Prepare confirmed prices for active Japanese watchlist symbols and TOPIX.',
 		watchlist: 'Watchlist',
 		alerts: 'Alert journal',
+		runs: 'Run journal',
+		cohorts: 'Signal comparison',
+		universe: 'Historical roster',
 		session: 'Trading date',
 		schedule: 'Scheduled analysis',
 		scheduleStatus: {
@@ -38,6 +41,10 @@ export const watchlistAnalysisMessages = {
 		ready: 'Symbols ready',
 		noEligible: 'No watchlist symbols have confirmed history for this trading date.',
 		excluded: 'Excluded symbols',
+		exclusionsPages: 'Excluded symbols pages',
+		firstExclusionsPage: 'First exclusions page',
+		nextExclusionsPage: 'Next exclusions page',
+		noExclusionsOnPage: 'No excluded symbols on this page.',
 		exclusionReasons: {
 			confirmed_history_short: 'Confirmed history is incomplete for this trading date.',
 			private_analysis_instrument_not_found: 'No stored prices for this symbol.',
@@ -57,6 +64,9 @@ export const watchlistAnalysisMessages = {
 		copyManually: 'Select and copy the command.',
 		publication: 'Published watchlist ranking',
 		rankingDate: 'Ranking trading date',
+		rankingPagination: 'Ranking pages',
+		previousRankingPage: 'Previous page',
+		publicationExclusionsPages: 'Published ranking exclusion pages',
 		noPublication: 'The ranking will appear after the local worker completes a run.',
 		noPublicationForDate: (date: string) => `No watchlist ranking was published for ${date}.`,
 		stale: 'Stale',
@@ -67,6 +77,8 @@ export const watchlistAnalysisMessages = {
 		included: 'Symbols analyzed',
 		outcomes: {
 			title: 'Hypothetical signal outcomes',
+			pagination: 'Signal outcome pages',
+			previousPage: 'Previous page',
 			description:
 				'Each check uses stored, confirmed daily prices. The hypothetical entry uses the first eligible open after publication. Exit uses the close, counting the entry session as day 1.',
 			interpretation:
@@ -135,6 +147,8 @@ export const watchlistAnalysisMessages = {
 		researchAction: 'Mock research',
 		viewResearch: 'View mock review',
 		viewResearchFor: (symbol: string) => `View mock review for ${symbol}`,
+		retryAvailability: 'Retry recording availability',
+		retryAvailabilityFor: (symbol: string) => `Retry recording availability for ${symbol}`,
 		generateResearch: 'Generate mock review',
 		generateResearchFor: (symbol: string) => `Generate mock review for ${symbol}`,
 		researchReport: 'Mock review',
@@ -159,6 +173,7 @@ export const watchlistAnalysisMessages = {
 		researchRunId: 'Ranking run ID',
 		researchOtherRanking: 'This review belongs to a different saved ranking.',
 		researchSource: 'Data source',
+		researchCreatedAt: 'Created at',
 		researchInput: 'Input hash',
 		researchScoreGroups: {
 			trend: 'Trend',
@@ -198,6 +213,9 @@ export const watchlistAnalysisMessages = {
 		description: 'ウォッチリストで有効な日本銘柄と TOPIX の確認済み価格を準備します。',
 		watchlist: 'ウォッチリスト',
 		alerts: '通知履歴',
+		runs: '実行履歴',
+		cohorts: 'シグナル比較',
+		universe: '過去の銘柄マスター',
 		session: '取引日',
 		schedule: '定期分析',
 		scheduleStatus: {
@@ -232,6 +250,10 @@ export const watchlistAnalysisMessages = {
 		ready: '準備済みの銘柄',
 		noEligible: 'この取引日の確認済みの価格履歴を持つ銘柄がありません。',
 		excluded: '除外された銘柄',
+		exclusionsPages: '除外銘柄のページ',
+		firstExclusionsPage: '除外銘柄の最初のページ',
+		nextExclusionsPage: '除外銘柄の次のページ',
+		noExclusionsOnPage: 'このページに除外銘柄はありません。',
 		exclusionReasons: {
 			confirmed_history_short: 'この取引日の確認済みの価格履歴が不足しています。',
 			private_analysis_instrument_not_found: 'この銘柄の価格データが保存されていません。',
@@ -250,6 +272,9 @@ export const watchlistAnalysisMessages = {
 		copyManually: 'コマンドを選択してコピーしてください。',
 		publication: '公開済みのウォッチリストランキング',
 		rankingDate: 'ランキングの取引日',
+		rankingPagination: 'ランキングのページ',
+		previousRankingPage: '前のページ',
+		publicationExclusionsPages: '公開ランキングの除外銘柄のページ',
 		noPublication: 'ローカルワーカーの実行完了後にランキングを表示します。',
 		noPublicationForDate: (date: string) => `${date} のウォッチリストランキングはまだありません。`,
 		stale: '前回の結果',
@@ -260,6 +285,8 @@ export const watchlistAnalysisMessages = {
 		included: '分析済みの銘柄',
 		outcomes: {
 			title: 'シグナルの仮想成績',
+			pagination: 'シグナルの仮想成績のページ',
+			previousPage: '前のページ',
 			description:
 				'保存済みの確認済み日足で検証します。公開後に最初に取引可能な取引日の始値を仮想エントリー価格とし、その日を1日目として、各保有期間の最終日の終値で決済した場合を評価します。',
 			interpretation:
@@ -327,6 +354,8 @@ export const watchlistAnalysisMessages = {
 		researchAction: '模擬リサーチ',
 		viewResearch: '模擬レビューを表示',
 		viewResearchFor: (symbol: string) => `${symbol} の模擬レビューを表示`,
+		retryAvailability: '利用可能時刻の記録を再試行',
+		retryAvailabilityFor: (symbol: string) => `${symbol} の利用可能時刻の記録を再試行`,
 		generateResearch: '模擬レビューを生成',
 		generateResearchFor: (symbol: string) => `${symbol} の模擬レビューを生成`,
 		researchReport: '模擬レビュー',
@@ -351,6 +380,7 @@ export const watchlistAnalysisMessages = {
 		researchRunId: 'ランキングの実行 ID',
 		researchOtherRanking: 'このレビューは別の保存済みランキングに基づいています。',
 		researchSource: 'データソース',
+		researchCreatedAt: '作成日時',
 		researchInput: '入力ハッシュ',
 		researchScoreGroups: {
 			trend: 'トレンド',

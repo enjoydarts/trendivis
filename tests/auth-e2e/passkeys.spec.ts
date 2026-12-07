@@ -1,9 +1,9 @@
 import { expect, request, test, type Page } from '@playwright/test';
 import type { Bar, Instrument } from '@trendivis/contracts';
 import type { V03Candidate, V03Score } from '@trendivis/core';
-import { exchangeSessions } from '@trendivis/providers';
+import { exchangeCalendarCoverage, exchangeSessions } from '@trendivis/providers';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -12,12 +12,21 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { getPlatformProxy } from '../../apps/web/node_modules/wrangler/wrangler-dist/cli.js';
+import { MarketCaptureWitnesses } from '../../apps/web/src/lib/server/market-capture-witnesses.ts';
 import { MarketDailyScanStore } from '../../apps/web/src/lib/server/market-daily-scans.ts';
 import {
 	MarketImportStore,
 	type MarketImportSummary
 } from '../../apps/web/src/lib/server/market-import-store.ts';
 import { MarketJQuantsPageStore } from '../../apps/web/src/lib/server/market-jquants-page-store.ts';
+import { writeArtifact } from '../../apps/web/src/lib/server/v03/artifacts.ts';
+import { PrivateWatchlistAvailability } from '../../apps/web/src/lib/server/v03/private-watchlist-availability.ts';
+import {
+	mockPrivateResearch,
+	PRIVATE_RESEARCH_MODEL,
+	PRIVATE_RESEARCH_PROMPT_VERSION,
+	type PrivateResearchInput
+} from '../../apps/web/src/lib/server/v03/private-research-report.ts';
 import { PrivateAnalysisWorkspace } from '../../apps/web/src/lib/server/v03/private-workspace.ts';
 import { PrivateWatchlistSchedule } from '../../apps/web/src/lib/server/v03/watchlist-schedule.ts';
 import { WatchlistAnalysisWorkspace } from '../../apps/web/src/lib/server/v03/watchlist-workspace.ts';
@@ -35,6 +44,15 @@ const topixId = 'jquants:TOPIX';
 const chartPath = '/market-data/' + importedSymbol;
 const indexPath = '/market-data/eodhd:INDX:SOX';
 const analysisPath = '/market-data/jquants:99990/analysis-input?session=2026-08-20';
+const watchlistRunsPath = '/market-data/watchlist/analysis/runs';
+const comparisonPath = '/market-data/watchlist/analysis/cohorts';
+const historicalRosterPath = '/market-data/watchlist/analysis/universe';
+const historicalInputPath = '/market-data/watchlist/analysis/historical-input';
+const historicalInputApi = '/api/v1/private-analysis/historical-input/';
+const historicalInputSession = '2026-07-15';
+const historicalInputSymbol = '86010';
+const comparisonPublicationDate = '2026-08-04';
+const comparisonCutoffJst = '2026-08-08T18:00:00';
 const firstSession = '2026-08-19';
 const lastSession = '2026-08-20';
 const observedAt = '2026-08-21T00:00:00.000Z';
@@ -48,6 +66,7 @@ let origin: string;
 let importedHistory: MarketImportSummary;
 let completedAnalysisRun: string;
 let failedAnalysisRun: string;
+let partialWatchlistRun: string;
 
 async function seedScheduledHistory({ DB, HISTORY }: { DB: D1Database; HISTORY: R2Bucket }) {
 	const sourceObservedAt = lastSession + 'T08:10:00.000Z';
@@ -79,6 +98,20 @@ async function seedScheduledHistory({ DB, HISTORY }: { DB: D1Database; HISTORY: 
 					provider: 'jquants',
 					symbol: scheduledSymbol,
 					name: 'Synthetic JP Daily Scan',
+					market: 'JP',
+					mic: 'XTKS',
+					currency: 'JPY',
+					timezone: 'Asia/Tokyo',
+					asset: 'stock'
+				}
+			},
+			{
+				code: '707A0',
+				instrument: {
+					id: 'jquants:707A0',
+					provider: 'jquants',
+					symbol: '707A0',
+					name: 'Synthetic Listed Without Daily Price',
 					market: 'JP',
 					mic: 'XTKS',
 					currency: 'JPY',
@@ -119,6 +152,113 @@ async function seedScheduledHistory({ DB, HISTORY }: { DB: D1Database; HISTORY: 
 	if (finished?.status !== 'complete') throw new Error('Synthetic JP scan did not complete');
 	const schedule = await new PrivateWatchlistSchedule(DB, HISTORY, { now }).ensure(lastSession);
 	if (schedule?.status !== 'waiting') throw new Error('Synthetic analysis schedule did not start');
+}
+
+async function seedVerifiedReplay({ DB, HISTORY }: { DB: D1Database; HISTORY: R2Bucket }) {
+	const sessionDate = historicalInputSession;
+	const observedAt = `${sessionDate}T08:10:00.000Z`;
+	const witnessedAt = `${sessionDate}T08:25:00.000Z`;
+	const now = () => Date.parse(observedAt);
+	const instrument: Instrument = {
+		id: 'jquants:' + historicalInputSymbol,
+		provider: 'jquants',
+		symbol: historicalInputSymbol,
+		name: 'Synthetic Historical Equity',
+		market: 'JP',
+		mic: 'XTKS',
+		currency: 'JPY',
+		timezone: 'Asia/Tokyo',
+		asset: 'stock'
+	};
+	const benchmark: Instrument = {
+		...instrument,
+		id: topixId,
+		symbol: 'TOPIX',
+		name: 'TOPIX',
+		asset: 'index'
+	};
+	const calendar = exchangeSessions('JP', exchangeCalendarCoverage('JP').from, sessionDate)?.slice(
+		-301
+	);
+	if (calendar?.length !== 301) throw new Error('Missing synthetic historical calendar');
+	const bars: Bar[] = calendar.map(({ date, closesAt }, index) => ({
+		session: date,
+		open: 100 + index,
+		high: 102 + index,
+		low: 99 + index,
+		close: 101 + index,
+		volume: 5_000_000,
+		volumeBasis: 'raw',
+		adjustedClose: null,
+		adjustment: { kind: 'none', factor: 1 },
+		basis: 'raw',
+		revision: `synthetic-historical:${date}`,
+		availableAt: new Date(Date.parse(closesAt) + 5_400_000).toISOString()
+	}));
+	const scans = new MarketDailyScanStore(DB, { now });
+	const pages = new MarketJQuantsPageStore(DB, HISTORY, { now });
+	const witnesses = new MarketCaptureWitnesses(DB, () => Date.parse(witnessedAt));
+	const job = await scans.ensure({ provider: 'jquants', exchange: 'JP', sessionDate });
+	const lease = await scans.claim(job.id);
+	if (!lease) throw new Error('Cannot claim the synthetic replay archive');
+	const { leaseToken } = lease;
+	const page = {
+		jobId: job.id,
+		sessionDate,
+		leaseToken,
+		observedAt,
+		cursor: null,
+		nextCursor: null
+	};
+	const master = await scans.next(job.id, leaseToken);
+	if (!master) throw new Error('Missing synthetic replay master');
+	await pages.savePage({
+		...page,
+		phase: 'master',
+		items: [
+			{ code: instrument.symbol, instrument },
+			{
+				code: '86020',
+				instrument: {
+					...instrument,
+					id: 'jquants:86020',
+					symbol: '86020',
+					name: 'Synthetic Unpriced Equity'
+				}
+			}
+		]
+	});
+	await scans.checkpoint(job.id, leaseToken, master, null);
+	const prices = await scans.next(job.id, leaseToken);
+	if (!prices) throw new Error('Missing synthetic replay prices');
+	await pages.savePage({
+		...page,
+		phase: 'prices',
+		skipped: 0,
+		items: [{ code: instrument.symbol, bar: { ...bars.at(-1)!, availableAt: observedAt } }]
+	});
+	if ((await scans.checkpoint(job.id, leaseToken, prices, null))?.status !== 'complete')
+		throw new Error('Synthetic replay archive did not complete');
+	await witnesses.attestScan(job.id);
+	const history = new MarketImportStore(DB, HISTORY);
+	const warmup = await history.save({
+		instrument,
+		bars: bars.slice(0, -1),
+		from: bars[0].session,
+		to: bars[299].session,
+		observedAt,
+		requests: 0
+	});
+	const index = await history.save({
+		instrument: benchmark,
+		bars: bars.map((bar) => ({ ...bar, volume: null })),
+		from: bars[0].session,
+		to: sessionDate,
+		observedAt,
+		requests: 0
+	});
+	await witnesses.attestImport(warmup.id);
+	await witnesses.attestImport(index.id);
 }
 
 async function seedCompletedAnalysis(
@@ -207,7 +347,18 @@ async function seedWatchlistRanking(
 	benchmark: Instrument
 ) {
 	const { batch } = new WatchlistAnalysisWorkspace(DB, HISTORY);
-	const eligibleInstrumentIds = instruments.map(({ id }) => id);
+	const filler = Array.from({ length: 24 }, (_, index): Instrument => {
+		const symbol = String(81000 + index * 10);
+		return {
+			...instruments[1],
+			id: 'jquants:' + symbol,
+			symbol,
+			name: 'Synthetic ranked stock ' + symbol,
+			localizedNames: undefined
+		};
+	});
+	const universe = [...instruments, ...filler];
+	const eligibleInstrumentIds = universe.map(({ id }) => id);
 	const batchInput = {
 		market: 'JP',
 		sessionDate: firstSession,
@@ -231,6 +382,21 @@ async function seedWatchlistRanking(
 	const eventId = 'synthetic-watchlist-breakout';
 	const inputRevision = `sha256:${'3'.repeat(64)}`;
 	const snapshotAt = firstSession + 'T08:30:00.000Z';
+	const signal = {
+		event_id: eventId,
+		instrument_id: instrumentId,
+		strategy_id: 'breakout_20',
+		strategy_version: batchInput.strategyVersion,
+		engine_version: batchInput.featureVersion,
+		data_revision: inputRevision,
+		event_date: firstSession,
+		observed_date: firstSession,
+		observed_at: snapshotAt,
+		direction: 'bull' as const,
+		score: 83,
+		quality_flags: [],
+		evidence_ids: []
+	};
 	const candidate: V03Candidate = {
 		...ranking,
 		instrument_id: instrumentId,
@@ -251,9 +417,9 @@ async function seedWatchlistRanking(
 	};
 	const completed = await batch.finish(run.runKey, lease.leaseToken, {
 		completedInstrumentIds: eligibleInstrumentIds,
-		candidateCount: 2,
+		candidateCount: universe.length,
 		result: {
-			instruments,
+			instruments: universe,
 			benchmark,
 			requestedInstrumentIds: [...eligibleInstrumentIds, 'jquants:' + scheduledSymbol],
 			exclusions: [
@@ -298,21 +464,13 @@ async function seedWatchlistRanking(
 					}
 				],
 				events: [
-					{
-						event_id: eventId,
-						instrument_id: instrumentId,
-						strategy_id: 'breakout_20',
-						strategy_version: batchInput.strategyVersion,
-						engine_version: batchInput.featureVersion,
-						data_revision: inputRevision,
-						event_date: firstSession,
-						observed_date: firstSession,
-						observed_at: snapshotAt,
-						direction: 'bull',
-						score: 83,
-						quality_flags: [],
-						evidence_ids: []
-					}
+					signal,
+					...[...filler, instruments[1]].map(({ id }) => ({
+						...signal,
+						event_id: 'uncorroborated-test-signal:' + id,
+						instrument_id: id,
+						score: 60
+					}))
 				],
 				rankings: [
 					{ ...candidate, rank: 1 },
@@ -325,7 +483,17 @@ async function seedWatchlistRanking(
 						direction: 'bear',
 						score: 71,
 						grade: 'B'
-					}
+					},
+					...filler.map(({ id }, index) => ({
+						...ranking,
+						event_ids: [],
+						strategy_ids: [],
+						rank: index + 3,
+						instrument_id: id,
+						direction: 'bull' as const,
+						score: 60,
+						grade: 'C' as const
+					}))
 				]
 			}
 		}
@@ -340,6 +508,297 @@ async function seedWatchlistRanking(
 	const newerLease = await batch.claim(newer.runKey);
 	if (!newerLease) throw new Error('Could not claim the newer synthetic watchlist run');
 	await batch.fail(newer.runKey, newerLease.leaseToken, 'synthetic watchlist worker error');
+	const partial = await batch.enqueue({
+		...batchInput,
+		sessionDate: lastSession,
+		inputManifestHash: 'c'.repeat(64),
+		eligibleInstrumentIds: instruments.map(({ id }) => id)
+	});
+	const firstPartialLease = await batch.claim(partial.runKey);
+	if (!firstPartialLease) throw new Error('Could not claim the first synthetic watchlist attempt');
+	await batch.fail(partial.runKey, firstPartialLease.leaseToken, 'synthetic first attempt failure');
+	if (!(await batch.retry(partial.runKey)))
+		throw new Error('Could not retry the synthetic watchlist run');
+	await DB.prepare('UPDATE analysis_runs SET retry_after_at = ? WHERE run_key = ?')
+		.bind(observedAt, partial.runKey)
+		.run();
+	const partialLease = await batch.claim(partial.runKey);
+	if (partialLease?.run.attempts !== 2)
+		throw new Error('Could not claim the second synthetic watchlist attempt');
+	const partialResult = await batch.finish(partial.runKey, partialLease.leaseToken, {
+		completedInstrumentIds: [instruments[0].id],
+		failures: { [instruments[1].id]: 'feature_input_invalid' },
+		candidateCount: 0,
+		result: {
+			instruments,
+			benchmark,
+			requestedInstrumentIds: instruments.map(({ id }) => id),
+			exclusions: [],
+			historyKey: 'synthetic-partial-watchlist-history',
+			partitions: [],
+			analysis: {
+				market: 'JP',
+				session: lastSession,
+				strategy_version: batchInput.strategyVersion,
+				instruments: [],
+				events: [],
+				rankings: []
+			}
+		}
+	});
+	if (partialResult?.status !== 'partial' || !partialResult.retryAfterAt)
+		throw new Error('Synthetic watchlist run did not become a retryable partial result');
+	partialWatchlistRun = partial.runKey;
+}
+
+async function seedComparison({ DB, HISTORY }: { DB: D1Database; HISTORY: R2Bucket }) {
+	const session = comparisonPublicationDate;
+	const publishedAt = session + 'T07:00:00.000Z';
+	const inputCutoffAt = session + 'T06:45:00.000Z';
+	const entry = '2026-08-05';
+	const dueAt = '2026-08-07T06:30:00.000Z';
+	const runKey = 'e'.repeat(64);
+	const manifestHash = '1'.repeat(64);
+	const inputRevision = `sha256:${'2'.repeat(64)}`;
+	const version = 'browser-comparison';
+	const observations = [
+		{ instrumentId: 'jquants:96010', score: 90, availableAt: session + 'T08:00:00.000Z', gain: 1 },
+		{ instrumentId: 'jquants:96020', score: 85, availableAt: entry + 'T00:00:00.000Z', gain: 20 },
+		{ instrumentId: 'jquants:96030', score: 75, availableAt: null, gain: null }
+	];
+	const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+	const statements = [
+		DB.prepare(
+			`INSERT INTO analysis_runs
+			(run_key, market, session_date, input_manifest_hash, input_cutoff_at, feature_version,
+			 strategy_version, eligible_ids_json, eligible_count, completed_count, status, created_at,
+			 published_at, source, scope)
+			VALUES (?1, 'JP', ?2, ?3, ?4, ?5, ?5, ?6, 3, 3, 'complete', ?7, ?7, 'private', 'watchlist')`
+		).bind(
+			runKey,
+			session,
+			manifestHash,
+			inputCutoffAt,
+			version,
+			JSON.stringify(observations.map(({ instrumentId }) => instrumentId)),
+			publishedAt
+		)
+	];
+	for (const { instrumentId, score, availableAt, gain } of observations) {
+		const eventId = `browser-comparison:${instrumentId}`;
+		const event = {
+			event_id: eventId,
+			instrument_id: instrumentId,
+			direction: 'bull',
+			score,
+			event_date: session,
+			observed_date: session,
+			observed_at: inputCutoffAt,
+			strategy_id: 'breakout_20',
+			strategy_version: version,
+			engine_version: version,
+			data_revision: inputRevision,
+			quality_flags: [],
+			evidence_ids: []
+		};
+		statements.push(
+			DB.prepare('INSERT INTO private_watchlist_signals VALUES (?, ?, ?, ?, ?, ?, ?)').bind(
+				eventId,
+				instrumentId,
+				runKey,
+				publishedAt,
+				JSON.stringify(event),
+				manifestHash,
+				session
+			)
+		);
+		if (!availableAt || gain === null) continue;
+		const input: PrivateResearchInput = {
+			version: 1,
+			runKey,
+			market: 'JP',
+			session,
+			asOf: inputCutoffAt,
+			publishedAt,
+			instrumentId,
+			provider: 'jquants',
+			manifestHash,
+			featureVersion: version,
+			strategyVersion: version,
+			inputRevision,
+			priceBasis: 'split_adjusted',
+			qualityFlags: [],
+			direction: 'bull',
+			score,
+			grade: score >= 90 ? 'S' : 'A',
+			evidence: [
+				{
+					id: `signal:${eventId}`,
+					kind: 'signal',
+					eventId,
+					strategyId: 'breakout_20',
+					direction: 'bull',
+					observedAt: inputCutoffAt
+				}
+			]
+		};
+		const outputs = [mockPrivateResearch(input, 'en'), mockPrivateResearch(input, 'ja')];
+		const outcome = {
+			sessions: 1,
+			status: 'completed',
+			reason: null,
+			entryDate: entry,
+			exitDate: entry,
+			directionalReturnPct: gain,
+			benchmarkExcessPct: null,
+			closeToClosePct: null,
+			mfePct: null,
+			maePct: null
+		};
+		const artifact = await writeArtifact(HISTORY, 'private/watchlist/outcomes', { event, outcome });
+		statements.push(
+			DB.prepare(
+				`INSERT INTO private_research_reviews
+				(run_key, instrument_id, market, session_date, strategy_version, input_hash, research_day,
+				 created_at, model_id, prompt_version, input_json, output_en_json, output_ja_json, availability_version,
+				 available_at, output_hash)
+				VALUES (?1, ?2, 'JP', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?7, ?13)`
+			).bind(
+				runKey,
+				instrumentId,
+				session,
+				version,
+				hash([PRIVATE_RESEARCH_MODEL, PRIVATE_RESEARCH_PROMPT_VERSION, input]),
+				availableAt.slice(0, 10),
+				availableAt,
+				PRIVATE_RESEARCH_MODEL,
+				PRIVATE_RESEARCH_PROMPT_VERSION,
+				JSON.stringify(input),
+				JSON.stringify(outputs[0]),
+				JSON.stringify(outputs[1]),
+				hash(outputs)
+			),
+			DB.prepare(
+				`INSERT INTO private_watchlist_evaluations
+				(event_id, horizon, calendar_coverage, entry_date, exit_date, due_at, status, outcome_json,
+				 artifact_key, evaluated_at)
+				VALUES (?1, 1, 'browser-comparison', ?2, ?2, ?3, 'completed', ?4, ?5, ?3)`
+			).bind(eventId, entry, dueAt, JSON.stringify(outcome), artifact.key)
+		);
+	}
+	await DB.batch(statements);
+}
+
+async function seedHoldout({ DB, HISTORY }: { DB: D1Database; HISTORY: R2Bucket }) {
+	const coverage = exchangeCalendarCoverage('JP');
+	const calendar = exchangeSessions('JP', '2026-05-07', '2026-05-29');
+	if (!calendar) throw new Error('The synthetic holdout calendar is unavailable');
+	const scenarios = [
+		{ date: '2026-05-07', kind: 'train' },
+		{ date: '2026-05-08', kind: 'no-proof' },
+		{ date: '2026-05-12', kind: 'embargo' },
+		{ date: '2026-05-13', kind: 'late-outcome' },
+		{ date: '2026-05-14', kind: 'late-publication' },
+		{ date: '2026-05-22', kind: 'test' }
+	];
+	for (const [index, { date, kind }] of scenarios.entries()) {
+		const position = calendar.findIndex((session) => session.date === date);
+		const decision = calendar[position];
+		const entry = calendar[position + 1];
+		if (!decision || !entry?.opensAt) throw new Error('Missing synthetic holdout session');
+		const observedAt = decision.closesAt;
+		const publishedAt = `${date}T08:20:00.000Z`;
+		const eventId = `browser-holdout:${kind}`;
+		const runKey = createHash('sha256').update(eventId).digest('hex');
+		const manifestHash = createHash('sha256').update(`manifest:${eventId}`).digest('hex');
+		const instrumentId = `jquants:905${index}0`;
+		const event = {
+			event_id: eventId,
+			instrument_id: instrumentId,
+			event_date: date,
+			observed_date: date,
+			observed_at: observedAt,
+			direction: 'bull',
+			score: 85,
+			strategy_id: 'breakout_20',
+			strategy_version: 'browser-holdout',
+			engine_version: 'browser-holdout',
+			data_revision: `synthetic:${date}`,
+			quality_flags: [],
+			evidence_ids: []
+		};
+		const snapshot = await writeArtifact(HISTORY, 'private/browser-holdout-fixture', { event });
+		await DB.batch([
+			DB.prepare(
+				`INSERT INTO analysis_runs (run_key,market,source,scope,session_date,input_manifest_hash,
+				input_cutoff_at,feature_version,strategy_version,eligible_ids_json,eligible_count,completed_count,
+				status,published_at,created_at,snapshot_key,snapshot_sha256)
+				VALUES (?1,'JP','private','watchlist',?2,?3,?4,'browser-holdout','browser-holdout',
+				?5,1,1,'complete',?6,?6,?7,?8)`
+			).bind(
+				runKey,
+				date,
+				manifestHash,
+				observedAt,
+				JSON.stringify([instrumentId]),
+				publishedAt,
+				snapshot.key,
+				snapshot.hash
+			),
+			DB.prepare('INSERT INTO private_watchlist_signals VALUES (?, ?, ?, ?, ?, ?, ?)').bind(
+				eventId,
+				instrumentId,
+				runKey,
+				publishedAt,
+				JSON.stringify(event),
+				manifestHash,
+				date
+			)
+		]);
+		if (kind !== 'no-proof') {
+			const verifiedAt = kind === 'late-publication' ? entry.opensAt : `${date}T08:21:00.000Z`;
+			const marked = await new PrivateWatchlistAvailability(DB, () =>
+				Date.parse(verifiedAt)
+			).publication(runKey);
+			if (!marked) throw new Error('Failed to seed the publication witness');
+		}
+		if (kind !== 'train' && kind !== 'late-outcome' && kind !== 'test') continue;
+		const dueAt = new Date(Date.parse(entry.closesAt) + 48 * 60 * 60_000).toISOString();
+		const evaluatedAt = new Date(Date.parse(dueAt) + 60_000).toISOString();
+		const witnessedAt = kind === 'late-outcome' ? '2026-05-18T00:00:00.000Z' : evaluatedAt;
+		const outcome = {
+			sessions: 1,
+			status: 'completed',
+			reason: null,
+			entryDate: entry.date,
+			exitDate: entry.date,
+			directionalReturnPct: 2,
+			benchmarkExcessPct: 1.5,
+			closeToClosePct: 2,
+			mfePct: 3,
+			maePct: -1
+		};
+		const artifact = await writeArtifact(HISTORY, 'private/watchlist/outcomes', { event, outcome });
+		await DB.prepare(
+			`INSERT INTO private_watchlist_evaluations (event_id,horizon,calendar_coverage,entry_date,exit_date,
+			due_at,evaluated_at,status,outcome_json,artifact_key)
+			VALUES (?1,1,?2,?3,?3,?4,?5,'completed',?6,?7)`
+		)
+			.bind(
+				eventId,
+				`${coverage.from}/${coverage.to}`,
+				entry.date,
+				dueAt,
+				evaluatedAt,
+				JSON.stringify(outcome),
+				artifact.key
+			)
+			.run();
+		const marked = await new PrivateWatchlistAvailability(DB, () =>
+			Date.parse(witnessedAt)
+		).outcome(eventId, 1, artifact.key);
+		if (!marked) throw new Error('Failed to seed the outcome witness');
+	}
 }
 
 async function seedImportedHistory(configPath: string, directory: string) {
@@ -457,7 +916,14 @@ async function seedImportedHistory(configPath: string, directory: string) {
 			observedAt
 		});
 		completedAnalysisRun = await seedCompletedAnalysis(proxy.env, jpStock, topix);
+		await seedComparison(proxy.env);
 		await seedWatchlistRanking(proxy.env, [jpStock, peer], topix);
+		await proxy.env.DB.prepare(
+			`CREATE TRIGGER browser_interrupt_review_proof
+			BEFORE UPDATE OF available_at ON private_research_reviews
+			WHEN OLD.instrument_id = 'jquants:99990' AND OLD.available_at IS NULL
+			BEGIN SELECT RAISE(ABORT, 'browser_interrupt_review_proof'); END;`
+		).run();
 		const { batch } = new PrivateAnalysisWorkspace(proxy.env.DB, proxy.env.HISTORY);
 		const offered = await batch.enqueue({
 			market: 'JP',
@@ -602,6 +1068,31 @@ async function post(page: Page, route: string, data: object) {
 	);
 }
 
+function releaseReviewProof() {
+	if (!state) throw new Error('Browser fixture storage is unavailable');
+	execFileSync(
+		process.execPath,
+		[
+			wrangler,
+			'd1',
+			'execute',
+			'DB',
+			'--local',
+			'--config',
+			join(state, 'wrangler.json'),
+			'--persist-to',
+			state,
+			'--command',
+			'DROP TRIGGER browser_interrupt_review_proof'
+		],
+		{
+			cwd: state,
+			env: { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false' },
+			timeout: 15_000
+		}
+	);
+}
+
 test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page }) => {
 	const denied = await page.request.get(origin + protectedApi);
 	expect(denied.status()).toBe(401);
@@ -636,6 +1127,30 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		expect(response.headers()['location']).toBe('/login');
 		expect(response.headers()['cache-control']).toContain('no-store');
 	}
+	const anonymousJournal = await page.request.get(origin + watchlistRunsPath, { maxRedirects: 0 });
+	expect(anonymousJournal.status()).toBe(303);
+	expect(anonymousJournal.headers()['cache-control']).toContain('no-store');
+	const journalSignIn = new URL(anonymousJournal.headers()['location'], origin);
+	expect(journalSignIn.pathname).toBe('/login');
+	expect(journalSignIn.searchParams.get('returnTo')).toBe(watchlistRunsPath);
+	const anonymousRoster = await page.request.get(origin + historicalRosterPath, {
+		maxRedirects: 0
+	});
+	expect(anonymousRoster.status()).toBe(303);
+	expect(anonymousRoster.headers()['cache-control']).toContain('no-store');
+	expect(new URL(anonymousRoster.headers().location, origin).searchParams.get('returnTo')).toBe(
+		historicalRosterPath
+	);
+	const anonymousInput = await page.request.get(origin + historicalInputApi + 'd'.repeat(64));
+	expect(anonymousInput.status()).toBe(401);
+	expect(anonymousInput.headers()['cache-control']).toContain('no-store');
+	const reportPath = `${comparisonPath}?report=${'2'.repeat(64)}`;
+	const anonymousReport = await page.request.get(origin + reportPath, { maxRedirects: 0 });
+	expect(anonymousReport.status()).toBe(303);
+	expect(anonymousReport.headers()['cache-control']).toContain('no-store');
+	expect(new URL(anonymousReport.headers().location, origin).searchParams.get('returnTo')).toBe(
+		reportPath
+	);
 	await page.goto(origin + '/connections');
 	await expect(page).toHaveURL(origin + '/login');
 	expect((await post(page, 'setup-options', {})).status).toBe(403);
@@ -845,13 +1360,39 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(ranking.getByText('Stale', { exact: true })).toBeVisible();
 		await expect(ranking.getByText('TOPIX', { exact: true })).toBeVisible();
 		await expect(ranking.getByRole('row', { name: /99990/ })).toBeVisible();
+		const date = ranking.getByLabel('Ranking trading date');
+		await date.fill(firstSession);
+		await ranking.getByRole('button', { name: 'Apply filter' }).click();
+		await page.waitForURL((url) => url.searchParams.get('date') === firstSession);
+		const firstPage = new URL(page.url());
+		const pagination = ranking.getByRole('navigation', { name: 'Ranking pages' });
+		await expect(ranking.getByRole('row', { name: /81230/ })).toHaveCount(0);
+		await pagination.getByRole('link', { name: 'Next page' }).click();
+		await expect(
+			ranking.getByRole('row', { name: /81230/ }).getByRole('cell', { name: '26', exact: true })
+		).toBeVisible();
+		const secondPage = new URL(page.url());
+		expect(secondPage.searchParams.get('rankingRun')).toMatch(/^[a-f0-9]{64}$/);
+		expect(secondPage.searchParams.get('rankingAfter')).toBe('25');
+		for (const key of ['date', 'preparation', 'run']) {
+			expect(secondPage.searchParams.get(key)).toBe(firstPage.searchParams.get(key));
+		}
+		await expect(ranking.getByRole('row', { name: /99990/ })).toHaveCount(0);
+		await pagination.getByRole('link', { name: 'Previous page' }).click();
+		await expect(ranking.getByRole('row', { name: /99990/ })).toBeVisible();
+		const previousPage = new URL(page.url());
+		expect(previousPage.searchParams.get('rankingRun')).toBe(
+			secondPage.searchParams.get('rankingRun')
+		);
+		expect(previousPage.searchParams.get('rankingBefore')).toBe('26');
+
 		await ranking.getByLabel('Direction').selectOption('bear');
 		await ranking.getByRole('button', { name: 'Apply filter' }).click();
 		await expect(ranking.getByRole('row', { name: /99990/ })).toHaveCount(0);
 		const bearish = ranking.getByRole('row', { name: /99880/ });
 		await expect(bearish.getByRole('cell', { name: '2', exact: true })).toBeVisible();
 		await expect(bearish).toContainText('Bearish');
-		const date = ranking.getByLabel('Ranking trading date');
+		expect(new URL(page.url()).searchParams.has('rankingRun')).toBe(false);
 		await date.fill(lastSession);
 		await ranking.getByRole('button', { name: 'Apply filter' }).click();
 		await expect(
@@ -906,6 +1447,69 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		}
 	});
 
+	await test.step('inspect and retry an exact private watchlist run in the journal', async () => {
+		await page.getByRole('link', { name: 'Run journal', exact: true }).click();
+		await expect(page.getByRole('heading', { name: 'Run journal' })).toBeVisible();
+		const publication = page.getByRole('region', { name: 'Current publication' });
+		await expect(publication.getByText(firstSession, { exact: true })).toBeVisible();
+		const publishedLink = publication.getByRole('link', { name: 'View published ranking' });
+		expect(
+			new URL((await publishedLink.getAttribute('href')) ?? '', origin).searchParams.get('date')
+		).toBe(firstSession);
+
+		const runs = page.getByRole('region', { name: 'Recent runs' });
+		for (const unrelatedRun of [completedAnalysisRun, failedAnalysisRun]) {
+			await expect(runs.locator(`a[href*="run=${unrelatedRun}"]`)).toHaveCount(0);
+			const deniedRun = await page.request.get(
+				`${origin}${watchlistRunsPath}?run=${unrelatedRun}`,
+				{ maxRedirects: 0 }
+			);
+			expect(deniedRun.status()).toBe(404);
+		}
+		await runs.getByLabel('Run status').selectOption('partial');
+		await page.getByRole('button', { name: 'Apply filter', exact: true }).click();
+		await page.waitForURL((url) => url.searchParams.get('status') === 'partial');
+		const requestedRun = runs.locator(`a[href*="run=${partialWatchlistRun}"]`);
+		await expect(requestedRun).toHaveText('View details');
+		await requestedRun.click();
+		const selectedRunUrl = (url: URL) =>
+			url.pathname === watchlistRunsPath &&
+			url.searchParams.get('run') === partialWatchlistRun &&
+			url.searchParams.get('status') === 'partial';
+		await expect(page).toHaveURL(selectedRunUrl);
+		const details = page.getByRole('region', { name: 'Run details' });
+		await expect(details.getByText(lastSession, { exact: true })).toBeVisible();
+		await expect(details.getByRole('heading', { name: 'Instrument failures' })).toBeVisible();
+		const failure = details.getByRole('row', { name: /99880/ });
+		await expect(failure).toContainText('Invalid feature input');
+		const retry = details.getByRole('button', { name: 'Retry run' });
+		const retryForm = retry.locator('xpath=ancestor::form');
+		await expect(retryForm.locator('input[name="expectedAttempt"]')).toHaveValue('2');
+		const action = await retryForm.getAttribute('action');
+		const actionUrl = new URL(action ?? '', page.url());
+		expect(actionUrl.pathname).toBe(watchlistRunsPath);
+		expect(actionUrl.searchParams.has('/retry')).toBe(true);
+		const foreign = await page.request.post(actionUrl.toString(), {
+			headers: { origin: 'https://untrusted.invalid', accept: 'text/html' },
+			form: { runKey: partialWatchlistRun, expectedAttempt: '2' },
+			maxRedirects: 0
+		});
+		expect(foreign.status()).toBe(403);
+		const stale = await page.request.post(actionUrl.toString(), {
+			headers: { origin, accept: 'text/html' },
+			form: { runKey: partialWatchlistRun, expectedAttempt: '1' },
+			maxRedirects: 0
+		});
+		expect(stale.status()).toBe(409);
+		await page.reload();
+		await expect(details.getByText('Partial', { exact: true })).toBeVisible();
+		await expect(failure).toContainText('Invalid feature input');
+		await retry.click();
+		await expect(details.getByText('Queued', { exact: true })).toBeVisible();
+		await expect(page).toHaveURL(selectedRunUrl);
+		await expect(publication.getByText(firstSession, { exact: true })).toBeVisible();
+	});
+
 	await test.step('enable offline research, review a pinned candidate, and keep its audit after disabling it', async () => {
 		await page.goto(origin + '/market-data/watchlist/analysis?date=' + firstSession);
 		const research = page.getByRole('region', { name: 'Offline mock research' });
@@ -958,11 +1562,24 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			'instrumentId',
 			'runKey'
 		]);
+		await expect(research.getByRole('alert')).toHaveText(
+			'Research storage is unavailable. Try again later.'
+		);
+		const retryAvailability = ranking.getByRole('button', {
+			name: 'Retry recording availability for 99990'
+		});
+		await expect(retryAvailability).toBeVisible();
+		releaseReviewProof();
+		await retryAvailability.click();
+		await expect(page).toHaveURL((url) => url.searchParams.get('research') === 'jquants:99990');
+		await expect(retryAvailability).toHaveCount(0);
 		const pinned = new URL(page.url());
 		expect(pinned.searchParams.get('research')).toBe('jquants:99990');
 		expect(pinned.searchParams.get('researchRun')).toMatch(/^[a-f0-9]{64}$/);
 		expect(pinned.searchParams.get('date')).toBe(firstSession);
 		const report = research.getByRole('article', { name: 'Mock review · 99990' });
+		await report.getByText('Review details', { exact: true }).click();
+		await expect(report.getByText('Available at', { exact: true })).toBeVisible();
 		await expect(report.getByText(/Score components were/)).toBeVisible();
 		await report.getByText('Cited evidence', { exact: true }).click();
 		await expect(report.getByText('feature:atr_pct', { exact: true })).toBeVisible();
@@ -1003,11 +1620,32 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	});
 
 	await test.step('inspect hypothetical horizons and advance saved outcomes with the owner session', async () => {
-		const pinned = new URL(page.url());
-		const runKey = pinned.searchParams.get('researchRun') ?? '';
+		const initial = new URL(page.url());
+		const runKey = initial.searchParams.get('researchRun') ?? '';
 		expect(runKey).toMatch(/^[a-f0-9]{64}$/);
 		const outcomes = page.getByRole('region', { name: 'Hypothetical signal outcomes' });
-		await outcomes.getByText(/99990.*20-session breakout.*Bullish/).click();
+		const lastSignal = outcomes.getByText(/99990.*20-session breakout.*Bullish/);
+		const firstSignal = outcomes.getByText(/81000.*20-session breakout.*Bullish/);
+		const pagination = outcomes.getByRole('navigation', { name: 'Signal outcome pages' });
+		await expect(firstSignal).toBeVisible();
+		await expect(lastSignal).toHaveCount(0);
+		await pagination.getByRole('link', { name: 'Next page' }).click();
+		await expect(lastSignal).toBeVisible();
+		await expect(firstSignal).toHaveCount(0);
+		await pagination.getByRole('link', { name: 'Previous page' }).click();
+		await expect(firstSignal).toBeVisible();
+		await page.waitForURL((url) => url.searchParams.has('outcomesBefore'));
+		await pagination.getByRole('link', { name: 'Next page' }).click();
+		await page.waitForURL((url) => url.searchParams.has('outcomesAfter'));
+		await lastSignal.click();
+		const pinned = new URL(page.url());
+		expect(pinned.searchParams.get('rankingRun')).toBe(runKey);
+		for (const key of ['date', 'direction', 'preparation', 'run', 'research', 'researchRun']) {
+			expect(pinned.searchParams.get(key)).toBe(initial.searchParams.get(key));
+		}
+		const unpinned = new URL(pinned);
+		unpinned.searchParams.delete('rankingRun');
+		expect((await page.request.get(unpinned.toString())).status()).toBe(400);
 		const table = outcomes.getByRole('table');
 		await expect(table.getByRole('columnheader', { name: 'Entry session' })).toBeVisible();
 		await expect(outcomes.getByText('Signal date', { exact: true })).toBeVisible();
@@ -1031,22 +1669,148 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		});
 		expect(wrongScope.status()).toBe(404);
 
-		await outcomes.getByRole('button', { name: 'Check one pending outcome' }).click();
-		const updated = new URL(page.url());
-		expect(updated.hash).toBe('#watchlist-outcomes');
-		for (const key of ['date', 'research', 'researchRun']) {
-			expect(updated.searchParams.get(key)).toBe(pinned.searchParams.get(key));
-		}
+		await Promise.all([
+			page.waitForEvent('domcontentloaded'),
+			outcomes.getByRole('button', { name: 'Check one pending outcome' }).click()
+		]);
 		await expect(outcomes.getByRole('alert')).toHaveCount(0);
-		await outcomes.getByText(/99990.*20-session breakout.*Bullish/).click();
+		await lastSignal.click();
 		await expect(
 			table
 				.getByText(/Waiting for (the price verification window|scheduled trading sessions)\./)
 				.first()
 		).toBeVisible();
+		const updated = new URL(page.url());
+		expect(updated.hash).toBe('#watchlist-outcomes');
+		for (const key of ['date', 'research', 'researchRun', 'rankingRun', 'outcomesAfter']) {
+			expect(updated.searchParams.get(key)).toBe(pinned.searchParams.get(key));
+		}
 		await page.getByRole('button', { name: '日本語' }).click();
-		await expect(page.getByRole('region', { name: 'シグナルの仮想成績' })).toBeVisible();
+		const localizedOutcomes = page.getByRole('region', { name: 'シグナルの仮想成績' });
+		await expect(
+			localizedOutcomes
+				.getByRole('navigation', { name: 'シグナルの仮想成績のページ' })
+				.getByRole('link', { name: '前のページ' })
+		).toBeVisible();
 		await page.getByRole('button', { name: 'English' }).click();
+	});
+
+	await test.step('compare first-published signals and reopen the saved report', async () => {
+		await page.getByRole('link', { name: 'Signal comparison' }).click();
+		await expect(page.getByRole('heading', { name: 'Signal comparison' })).toBeVisible();
+		const date = comparisonPublicationDate;
+		const asOf = comparisonCutoffJst;
+		const crossOrigin = await page.request.post(origin + comparisonPath + '?/run', {
+			headers: { origin: 'https://untrusted.invalid', accept: 'text/html' },
+			form: {
+				from: date,
+				to: date,
+				asOf,
+				direction: 'all',
+				scoreThreshold: '80',
+				costBps: '10',
+				slippageBps: '5'
+			},
+			maxRedirects: 0
+		});
+		expect(crossOrigin.status()).toBe(403);
+		expect((await page.request.get(origin + reportPath)).status()).toBe(404);
+
+		await page.getByLabel('First publication from', { exact: true }).fill(date);
+		await page.getByLabel('First publication to', { exact: true }).fill(date);
+		await page.getByLabel('Results as of (JST)', { exact: true }).fill(asOf);
+		await page.getByLabel('Score threshold', { exact: true }).fill('80');
+		await page.getByRole('button', { name: 'Run comparison', exact: true }).click();
+		await expect(page).toHaveURL(
+			(url) =>
+				url.pathname === comparisonPath &&
+				/^[a-f0-9]{64}$/.test(url.searchParams.get('report') ?? '')
+		);
+		const saved = page.url();
+		const report = page.getByRole('table', { name: 'Comparison results' });
+		await expect(
+			report.getByRole('columnheader', { name: /All triggers.*3 events/ })
+		).toBeVisible();
+		await expect(
+			report.getByRole('columnheader', { name: /Trigger \+ score.*2 events/ })
+		).toBeVisible();
+		const mockColumn = report.getByRole('columnheader', {
+			name: /Trigger \+ score \+ AI \(offline mock\).*1 event/
+		});
+		await expect(mockColumn).toBeVisible();
+		const firstHorizon = report.getByRole('row', { name: /^1 trading session/ });
+		await expect(firstHorizon.getByRole('cell').nth(2)).toContainText('+0.85%');
+		const coverage = page.getByRole('region', { name: 'Offline mock review coverage' });
+		await expect(coverage.getByText('Late', { exact: true }).locator('..')).toHaveText(/Late\s*1/);
+		for (const label of [
+			'1 trading session',
+			'5 trading sessions',
+			'20 trading sessions',
+			'60 trading sessions'
+		]) {
+			await expect(report.getByRole('rowheader', { name: label, exact: true })).toBeVisible();
+		}
+		const savedResponse = await page.reload();
+		expect(savedResponse?.headers()['cache-control']).toContain('no-store');
+		await expect(page).toHaveURL(saved);
+		await expect(mockColumn).toBeVisible();
+		await expect(firstHorizon.getByRole('cell').nth(2)).toContainText('+0.85%');
+		await page.getByRole('button', { name: '日本語' }).click();
+		await expect(page.getByRole('heading', { name: 'シグナル比較' })).toBeVisible();
+		await expect(
+			page.getByRole('table', { name: '比較結果' }).getByRole('columnheader', {
+				name: /AI（オフライン模擬）/
+			})
+		).toBeVisible();
+		await expect(page).toHaveURL(saved);
+		await page.getByRole('button', { name: 'English' }).click();
+		await expect(page.getByRole('heading', { name: 'Signal comparison' })).toBeVisible();
+		await page.getByRole('button', { name: 'Light theme' }).click();
+		await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+		await expect(report).toBeVisible();
+		await page.getByRole('button', { name: 'Dark theme' }).click();
+		await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+		const desktop = page.viewportSize();
+		expect(desktop).not.toBeNull();
+		if (desktop) {
+			await page.setViewportSize({ width: 390, height: 844 });
+			await expect(report).toBeVisible();
+			const overflow = await report.evaluate((table) => ({
+				page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+				table: (table.parentElement?.scrollWidth ?? 0) - (table.parentElement?.clientWidth ?? 0)
+			}));
+			expect(overflow.page).toBe(0);
+			expect(overflow.table).toBeGreaterThan(0);
+			await page.setViewportSize(desktop);
+		}
+		await page.goto(origin + '/market-data/watchlist/analysis?date=' + firstSession);
+	});
+
+	await test.step('inspect the captured historical roster at a known cutoff', async () => {
+		await page.getByRole('link', { name: 'Historical roster', exact: true }).click();
+		await expect(page.getByRole('heading', { name: 'Historical roster' })).toBeVisible();
+		const tradingDate = page.getByLabel('Trading date', { exact: true });
+		const cutoff = page.getByLabel('Recorded by (JST)', { exact: true });
+		const load = page.getByRole('button', { name: 'Show roster' });
+		await tradingDate.fill(lastSession);
+		await cutoff.fill(lastSession + 'T17:00');
+		await load.click();
+		await expect(page.getByText('No complete, indexed master', { exact: false })).toBeVisible();
+		await cutoff.fill(lastSession + 'T18:00');
+		await load.click();
+		await expect(page).toHaveURL(
+			(url) =>
+				url.pathname === historicalRosterPath && url.searchParams.get('session') === lastSession
+		);
+		const roster = page.getByRole('table', { name: 'Recorded J-Quants master' });
+		await expect(roster.getByRole('row', { name: /706A0.*Recorded/ })).toBeVisible();
+		await expect(roster.getByRole('row', { name: /707A0.*Unavailable/ })).toBeVisible();
+		await page.getByRole('button', { name: '日本語' }).click();
+		await expect(page.getByRole('heading', { name: '過去の銘柄マスター' })).toBeVisible();
+		await expect(page.getByRole('row', { name: /707A0.*取得記録なし/ })).toBeVisible();
+		await page.getByRole('button', { name: 'English' }).click();
+		await expect(roster).toBeVisible();
+		await page.goto(origin + '/market-data/watchlist/analysis?date=' + firstSession);
 	});
 
 	await test.step('manage private mock delivery and review its alert journal', async () => {
@@ -1153,6 +1917,164 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		expect(otherSymbol.status()).toBe(404);
 	});
 
+	await test.step('configures Discord without exposing the webhook or sending on localhost', async () => {
+		const url = origin + '/market-data/watchlist/analysis/alerts';
+		await page.goto(url);
+		const settings = page.getByRole('region', { name: 'Discord delivery settings', exact: true });
+		const journal = page.getByRole('region', { name: 'Discord delivery history', exact: true });
+		const secret = 'synthetic-trendivis-browser-webhook-token';
+		const webhook = `https://discord.com/api/webhooks/123456789012345678/${secret}`;
+		const denied = await page.request.post(`${url}?/discordSave`, {
+			headers: { origin: 'https://untrusted.invalid' },
+			form: { webhookUrl: webhook },
+			maxRedirects: 0
+		});
+		expect(denied.status()).toBe(403);
+		await expect(settings.getByText('No webhook saved', { exact: true })).toBeVisible();
+		const credential = settings.getByLabel('Discord webhook URL', { exact: true });
+		await credential.fill(webhook);
+		await settings.getByRole('button', { name: 'Save webhook', exact: true }).click();
+		await expect(settings.getByRole('status')).toHaveText('Discord webhook saved.');
+		await expect(credential).toHaveValue('');
+		const initial = await page.reload();
+		expect(initial?.headers()['cache-control']).toContain('no-store');
+		expect(await page.content()).not.toContain(secret);
+		const enable = settings.getByRole('checkbox', { name: 'Enable Discord delivery', exact: true });
+		const consent = settings.getByRole('checkbox', {
+			name: 'Allow sending selected signal details to Discord',
+			exact: true
+		});
+		await expect(enable).not.toBeChecked();
+		await consent.check();
+		await enable.check();
+		await settings
+			.getByRole('spinbutton', { name: 'Daily Discord delivery limit', exact: true })
+			.fill('7');
+		await settings
+			.getByRole('button', { name: 'Save Discord delivery settings', exact: true })
+			.click();
+		await expect(settings.getByRole('status')).toHaveText('Discord delivery settings saved.');
+		await expect(settings.getByText('Discord delivery enabled', { exact: true })).toBeVisible();
+		await expect(
+			journal.getByText('No Discord delivery attempts have been recorded yet.', { exact: true })
+		).toBeVisible();
+		await expect(
+			journal.getByRole('button', { name: 'Advance Discord delivery', exact: true })
+		).toHaveCount(0);
+		const manual = await page.request.post(`${url}?/discordAdvance`, {
+			headers: { origin },
+			maxRedirects: 0
+		});
+		expect(manual.status()).toBeGreaterThanOrEqual(400);
+		await credential.fill(webhook + '-replacement');
+		await settings.getByRole('button', { name: 'Replace webhook', exact: true }).click();
+		await expect(settings.getByRole('status')).toHaveText('Discord webhook saved.');
+		await expect(settings.getByText('Discord delivery paused', { exact: true })).toBeVisible();
+		await expect(consent).not.toBeChecked();
+		expect(await page.content()).not.toContain(secret);
+		await settings.getByRole('button', { name: 'Remove webhook', exact: true }).click();
+		await expect(settings.getByRole('status')).toHaveText('Discord webhook removed.');
+		await page.getByRole('button', { name: '日本語' }).click();
+		await expect(page.getByRole('heading', { name: 'Discord 配信設定' })).toBeVisible();
+		await page.getByRole('button', { name: 'English' }).click();
+		await page.goto(origin + '/market-data/watchlist/analysis?date=' + firstSession);
+	});
+	await test.step('keeps Telegram credentials write-only and pauses delivery when the destination changes', async () => {
+		const url = origin + '/market-data/watchlist/analysis/alerts';
+		await page.goto(url);
+		const settings = page.getByRole('region', { name: 'Telegram delivery settings', exact: true });
+		const journal = page.getByRole('region', { name: 'Telegram delivery history', exact: true });
+		const token = '1234567890:synthetic_trendivis_telegram_token_value';
+		const chatId = '-1008493617931';
+		const tokenInput = settings.getByLabel('Telegram bot token', { exact: true });
+		const chatInput = settings.getByLabel('Telegram chat ID', { exact: true });
+		const denied = await page.request.post(`${url}?/telegramSave`, {
+			headers: { origin: 'https://untrusted.invalid' },
+			form: { botToken: token, chatId },
+			maxRedirects: 0
+		});
+		expect(denied.status()).toBe(403);
+		await expect(tokenInput).toHaveValue('');
+		await expect(chatInput).toHaveValue('');
+		await tokenInput.fill(token);
+		await chatInput.fill(chatId);
+		await settings.getByRole('button', { name: 'Save Telegram destination', exact: true }).click();
+		await expect(settings.getByRole('status')).toHaveText('Telegram destination saved.');
+		await expect(tokenInput).toHaveValue('');
+		await expect(chatInput).toHaveValue('');
+		const response = await page.reload();
+		expect(response?.headers()['cache-control']).toContain('no-store');
+		const content = await page.content();
+		expect(content).not.toContain(token);
+		expect(content).not.toContain(chatId);
+		const enable = settings.getByRole('checkbox', {
+			name: 'Enable Telegram delivery',
+			exact: true
+		});
+		const consent = settings.getByRole('checkbox', {
+			name: 'Allow sending selected signal details to Telegram',
+			exact: true
+		});
+		await expect(enable).not.toBeChecked();
+		await expect(consent).not.toBeChecked();
+		await consent.check();
+		await enable.check();
+		await settings
+			.getByRole('spinbutton', { name: 'Daily Telegram delivery limit', exact: true })
+			.fill('3');
+		await settings
+			.getByRole('button', { name: 'Save Telegram delivery settings', exact: true })
+			.click();
+		await expect(settings.getByRole('status')).toHaveText('Telegram delivery settings saved.');
+		await expect(
+			journal.getByText('No Telegram delivery attempts have been recorded yet.', { exact: true })
+		).toBeVisible();
+		await expect(
+			journal.getByRole('button', { name: 'Advance Telegram delivery', exact: true })
+		).toHaveCount(0);
+		const manual = await page.request.post(`${url}?/telegramAdvance`, {
+			headers: { origin, accept: 'text/html' },
+			form: { advance: 'true' },
+			maxRedirects: 0
+		});
+		expect(manual.status()).toBe(409);
+		const oldGeneration = await settings.locator('input[name=credentialVersion]').inputValue();
+		await tokenInput.fill(token);
+		await chatInput.fill('1008639175');
+		await settings
+			.getByRole('button', { name: 'Replace Telegram destination', exact: true })
+			.click();
+		await expect(settings.getByRole('status')).toHaveText('Telegram destination saved.');
+		await expect(enable).not.toBeChecked();
+		await expect(consent).not.toBeChecked();
+		const staleSettings = await page.request.post(`${url}?/telegramPolicy`, {
+			headers: { origin, accept: 'text/html' },
+			form: {
+				enabled: 'true',
+				sharingAllowed: 'true',
+				dailyLimit: '3',
+				credentialVersion: oldGeneration
+			},
+			maxRedirects: 0
+		});
+		expect(staleSettings.status()).toBe(409);
+		expect(await staleSettings.text()).toContain('The destination changed.');
+		await page.reload();
+		await expect(enable).not.toBeChecked();
+		await expect(consent).not.toBeChecked();
+		await settings
+			.getByRole('button', { name: 'Remove Telegram destination', exact: true })
+			.click();
+		await expect(settings.getByRole('status')).toHaveText('Telegram destination removed.');
+		await page.getByRole('button', { name: '日本語' }).click();
+		await expect(
+			page.getByRole('region', { name: 'Telegram 配信設定', exact: true })
+		).toBeVisible();
+		await expect(
+			page.getByRole('region', { name: 'Telegram 配信履歴', exact: true })
+		).toBeVisible();
+		await page.getByRole('button', { name: 'English' }).click();
+	});
 	await test.step('queue a separate run with the stored TOPIX benchmark', async () => {
 		const path = origin + '/market-data/jquants:99990/analysis';
 		await page.goto(path + '?session=' + lastSession);
@@ -1329,6 +2251,190 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(page.getByText(/本日12件 · 今月90件/)).toBeVisible();
 	});
 
+	await test.step('freeze a verified historical replay input and download it', async () => {
+		if (!state) throw new Error('Browser fixture storage is unavailable');
+		const proxy = await getPlatformProxy<{ DB: D1Database; HISTORY: R2Bucket }>({
+			configPath: join(state, 'wrangler.json'),
+			envFiles: [],
+			persist: { path: join(state, 'v3') },
+			remoteBindings: false
+		});
+		try {
+			await seedVerifiedReplay(proxy.env);
+		} finally {
+			await proxy.dispose();
+		}
+		await page.getByRole('button', { name: 'English' }).click();
+		const query = new URLSearchParams({
+			session: historicalInputSession,
+			asOf: historicalInputSession + 'T17:18'
+		});
+		await page.goto(origin + historicalRosterPath + '?' + query);
+		await page.getByRole('link', { name: 'Prepare historical input', exact: true }).click();
+		await expect(page.getByRole('heading', { name: 'Historical replay inputs' })).toBeVisible();
+		await expect(page.getByLabel('Trading date', { exact: true })).toHaveValue(
+			historicalInputSession
+		);
+		await page.getByLabel('J-Quants codes').fill(`${historicalInputSymbol}, 86020`);
+		const freeze = page.getByRole('button', { name: 'Freeze selection', exact: true });
+		await freeze.click();
+		await expect(page.getByRole('alert')).toHaveText(
+			'No complete capture was verified for this date by the requested cutoff.'
+		);
+		await page
+			.getByLabel('Decision cutoff (JST)', { exact: true })
+			.fill(historicalInputSession + 'T18:00');
+		await freeze.click();
+		await expect(page).toHaveURL(
+			(url) =>
+				url.pathname === historicalInputPath &&
+				/^[a-f0-9]{64}$/.test(url.searchParams.get('frame') ?? '')
+		);
+		const saved = page.url();
+		const id = new URL(saved).searchParams.get('frame');
+		const frame = page.getByRole('region', { name: 'Saved decision frame' });
+		await expect(frame.getByRole('row', { name: /86020/ })).toContainText('No indexed price');
+		const download = frame.getByRole('link', { name: 'Download worker input' });
+		await expect(download).toHaveCount(0);
+		const blocked = await page.request.post(
+			origin + historicalInputPath + `?/advance&frame=${id}`,
+			{
+				headers: { origin: 'https://untrusted.invalid' },
+				form: { frame: id ?? '' },
+				maxRedirects: 0
+			}
+		);
+		expect(blocked.status()).toBe(403);
+		const advance = frame.getByRole('button', { name: 'Continue preparation', exact: true });
+		await advance.click();
+		await expect(frame.getByText('2/3', { exact: true })).toBeVisible();
+		await advance.click();
+		await expect(download).toBeVisible();
+		const downloadUrl = new URL((await download.getAttribute('href')) ?? '', origin).href;
+		const inputResponse = await page.request.get(downloadUrl);
+		expect(inputResponse.status()).toBe(200);
+		expect(inputResponse.headers()['cache-control']).toContain('no-store');
+		expect(inputResponse.headers()['content-disposition']).toContain('attachment');
+		const input = await inputResponse.json();
+		expect(input.as_of).toBe(historicalInputSession + 'T09:00:00.000Z');
+		expect(input.calendar).toHaveLength(301);
+		expect(input.benchmark_bars).toHaveLength(301);
+		expect(input.instruments).toHaveLength(1);
+		expect(input.instruments[0].id).toBe('jquants:' + historicalInputSymbol);
+		expect(input.instruments[0].bars).toHaveLength(301);
+		await page.goto(saved);
+		await expect(download).toBeVisible();
+		expect(await (await page.request.get(downloadUrl)).json()).toEqual(input);
+		await page.getByRole('button', { name: '日本語' }).click();
+		await expect(page.getByRole('heading', { name: '履歴再生の入力' })).toBeVisible();
+		await expect(page.getByRole('row', { name: /86020/ })).toContainText(
+			'指定日の索引済み価格なし'
+		);
+		await expect(page.getByRole('link', { name: 'ワーカー入力をダウンロード' })).toBeVisible();
+	});
+
+	await test.step('verify a witnessed holdout from the saved owner comparison', async () => {
+		if (!state) throw new Error('Browser fixture storage is unavailable');
+		const proxy = await getPlatformProxy<{ DB: D1Database; HISTORY: R2Bucket }>({
+			configPath: join(state, 'wrangler.json'),
+			envFiles: [],
+			persist: { path: join(state, 'v3') },
+			remoteBindings: false
+		});
+		try {
+			await seedHoldout(proxy.env);
+		} finally {
+			await proxy.dispose();
+		}
+		await page.getByRole('button', { name: 'English' }).click();
+		await page.goto(origin + comparisonPath);
+		await page.getByLabel('First publication from', { exact: true }).fill('2026-05-07');
+		await page.getByLabel('First publication to', { exact: true }).fill('2026-05-22');
+		await page.getByLabel('Results as of (JST)', { exact: true }).fill('2026-05-28T19:00');
+		await page.getByRole('button', { name: 'Run comparison', exact: true }).click();
+		await expect(page).toHaveURL((url) =>
+			/^[a-f0-9]{64}$/.test(url.searchParams.get('report') ?? '')
+		);
+		const parent = new URL(page.url()).searchParams.get('report');
+		const parentUrl = page.url();
+		const holdoutAction = `${origin}${comparisonPath}?/holdout&report=${parent}`;
+		const foreign = await page.request.post(holdoutAction, {
+			headers: { origin: 'https://untrusted.invalid' },
+			form: { validationFrom: '2026-05-13', testFrom: '2026-05-19', embargoSessions: '1' },
+			maxRedirects: 0
+		});
+		expect(foreign.status()).toBe(403);
+		const controls = page.getByRole('region', { name: 'Chronological holdout', exact: true });
+		const validation = controls.getByLabel('Validation start', { exact: true });
+		const testing = controls.getByLabel('Test start', { exact: true });
+		const save = controls.getByRole('button', { name: 'Run holdout', exact: true });
+		await validation.fill('2026-05-13');
+		await testing.fill('2026-05-16');
+		await controls.getByLabel('Gap (trading sessions)', { exact: true }).fill('1');
+		await save.click();
+		await expect(controls.getByRole('alert')).toBeVisible();
+		await expect(testing).toHaveValue('2026-05-16');
+		await testing.fill('2026-05-19');
+		await save.click();
+		await expect(page).toHaveURL(
+			(url) =>
+				url.searchParams.get('report') === parent &&
+				/^[a-f0-9]{64}$/.test(url.searchParams.get('holdout') ?? '')
+		);
+		const pinned = page.url();
+		const region = page.getByRole('region', { name: 'Chronological holdout results', exact: true });
+		await expect(region.getByText('Source events', { exact: true }).locator('..')).toHaveText(
+			/Source events\s*6/
+		);
+		await expect(region.getByText('Verified decisions', { exact: true }).locator('..')).toHaveText(
+			/Verified decisions\s*4/
+		);
+		await expect(
+			region.getByText('Unverified publication', { exact: true }).locator('..')
+		).toHaveText(/Unverified publication\s*1/);
+		await expect(region.getByText('Unverified entry', { exact: true }).locator('..')).toHaveText(
+			/Unverified entry\s*1/
+		);
+		const raw = (fold: string, sessions: number) =>
+			region
+				.getByRole('table', { name: fold, exact: true })
+				.getByRole('row', { name: new RegExp(`^${sessions} trading sessions? All triggers`) });
+		await expect(
+			raw('Training', 1).getByRole('cell', { name: '+1.9%', exact: true })
+		).toBeVisible();
+		expect((await raw('Training', 5).getByRole('cell').allTextContents()).slice(0, 4)).toEqual([
+			'1',
+			'1',
+			'0',
+			'0'
+		]);
+		expect((await raw('Validation', 1).getByRole('cell').allTextContents()).slice(0, 5)).toEqual([
+			'1',
+			'0',
+			'1',
+			'0',
+			'1'
+		]);
+		await expect(raw('Test', 1).getByRole('cell', { name: '+1.9%', exact: true })).toBeVisible();
+		const reload = await page.reload();
+		expect(reload?.headers()['cache-control']).toContain('no-store');
+		await expect(page).toHaveURL(pinned);
+		await page.goto(parentUrl);
+		await page
+			.getByRole('region', { name: 'Saved holdout runs', exact: true })
+			.getByRole('link', { name: 'Open report', exact: true })
+			.first()
+			.click();
+		await expect(page).toHaveURL(pinned);
+		await page.getByRole('button', { name: '日本語' }).click();
+		await expect(page.getByRole('heading', { name: '時系列ホールドアウトの結果' })).toBeVisible();
+		const viewport = page.viewportSize();
+		if (viewport) {
+			await page.setViewportSize({ width: 390, height: 844 });
+			expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+			await page.setViewportSize(viewport);
+		}
+	});
 	const removed = await page.request.post(origin + connectionApi, {
 		headers: { origin },
 		data: { action: 'remove', provider: 'eodhd' }

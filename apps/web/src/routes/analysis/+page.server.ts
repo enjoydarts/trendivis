@@ -1,6 +1,6 @@
-import { fail } from '@sveltejs/kit';
+import { fail, redirect } from '@sveltejs/kit';
 import { parseV03ScreenQuery, V03ScreenValidationError } from '@trendivis/core';
-import { FixtureBacktestStore } from '$lib/server/v03/backtest.ts';
+import { FixtureBacktestStore, parseFixtureHoldout } from '$lib/server/v03/backtest.ts';
 import { FixtureInputError } from '$lib/server/v03/fixture.ts';
 import { workspaceFor } from '$lib/server/v03/http.ts';
 import { FixtureScreenStore, selectV03ScreenInstruments } from '$lib/server/v03/screening.ts';
@@ -14,14 +14,31 @@ function context(form: FormData) {
 	return { market: marketOf(form.get('market')), session: raw ? dateField(raw) : undefined };
 }
 
-function actionError(error: unknown) {
+function actionError(error: unknown, holdoutForm: ReturnType<typeof holdoutFields> | null = null) {
 	if (error instanceof AnalysisRequestError)
-		return fail(error.status, { notice: '', error: error.code });
+		return fail(error.status, { notice: '', error: error.code, holdoutForm });
 	if (error instanceof V03ScreenValidationError || error instanceof SyntaxError)
-		return fail(422, { notice: '', error: 'invalid_screen' });
+		return fail(422, { notice: '', error: 'invalid_screen', holdoutForm });
 	if (error instanceof FixtureInputError)
-		return fail(422, { notice: '', error: 'invalid_fixture_session' });
+		return fail(422, { notice: '', error: 'invalid_fixture_session', holdoutForm });
 	throw error;
+}
+
+function holdoutFields(form: FormData) {
+	const field = (name: string) => {
+		const value = form.get(name);
+		return typeof value === 'string' ? value.slice(0, 32) : '';
+	};
+	return {
+		validationFrom: field('validationFrom'),
+		testFrom: field('testFrom'),
+		embargoSessions: field('embargoSessions'),
+		scoreThreshold: field('scoreThreshold')
+	};
+}
+
+function decimalField(value: string) {
+	return value === '' ? undefined : /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : value;
 }
 
 export const load: PageServerLoad = async ({ platform, url }) => {
@@ -31,12 +48,17 @@ export const load: PageServerLoad = async ({ platform, url }) => {
 	const session = /^\d{4}-\d{2}-\d{2}$/.test(rawSession) ? rawSession : '';
 	const direction = url.searchParams.get('direction') ?? 'all';
 	const screenName = url.searchParams.get('screenName') ?? '';
-	const [published, runs, usage, savedScreens] = await Promise.all([
-		service.batch.getPublished(market, session || undefined),
+	const backtestStore = new FixtureBacktestStore(service);
+	const reportId = url.searchParams.get('backtestId');
+	const requestedReport = reportId && /^[a-f0-9]{64}$/.test(reportId) ? reportId : null;
+	const [pinned, runs, usage, savedScreens] = await Promise.all([
+		requestedReport ? backtestStore.pinned(requestedReport, market, session || undefined) : null,
 		service.batch.listRuns(market, 12),
 		service.research.usage(),
 		new FixtureScreenStore(service.db).list(market)
 	]);
+	const published =
+		pinned?.publication ?? (await service.batch.getPublished(market, session || undefined));
 	const screenQuery =
 		url.searchParams.get('screenQuery') ||
 		savedScreens.find(({ name }) => name === screenName)?.query ||
@@ -79,8 +101,21 @@ export const load: PageServerLoad = async ({ platform, url }) => {
 		: 1;
 	if (model) model.rankings = candidates.slice((page - 1) * pageSize, page * pageSize);
 
-	const backtest = published
-		? await new FixtureBacktestStore(service).latest(published.run.runKey)
+	const backtest = requestedReport
+		? (pinned?.backtest ?? null)
+		: published
+			? await backtestStore.latest(published.run.runKey)
+			: null;
+	let holdoutBefore = url.searchParams.get('holdoutBefore') ?? undefined;
+	const savedHoldouts = published
+		? await backtestStore
+				.listHoldouts(published.run.runKey, holdoutBefore)
+				.catch((error: unknown) => {
+					if (!(error instanceof AnalysisRequestError) || error.code !== 'invalid_holdout_cursor')
+						throw error;
+					holdoutBefore = undefined;
+					return backtestStore.listHoldouts(published.run.runKey);
+				})
 		: null;
 	const previews = published?.result.notificationPreviews;
 	const ready = previews?.filter(({ status }) => status === 'ready').length ?? 0;
@@ -92,6 +127,8 @@ export const load: PageServerLoad = async ({ platform, url }) => {
 		runs,
 		usage,
 		backtest: backtest?.report ?? null,
+		savedHoldouts,
+		holdoutBefore,
 		screenQuery,
 		screenName,
 		savedScreens,
@@ -129,9 +166,11 @@ export const actions = {
 			return actionError(error);
 		}
 	},
-	backtest: async ({ platform, request }) => {
+	backtest: async ({ platform, request, url }) => {
+		const query = new URLSearchParams(url.searchParams);
+		const form = await request.formData();
+		const holdoutForm = form.get('holdout') === 'true' ? holdoutFields(form) : null;
 		try {
-			const form = await request.formData();
 			const { market, session } = context(form);
 			const service = workspaceFor(platform);
 			const run = await service.requireRun(textField(form.get('runKey'), 'run key', 64));
@@ -141,12 +180,27 @@ export const actions = {
 				run.market !== market ||
 				(session && run.sessionDate !== session)
 			) {
-				return fail(409, { notice: '', error: 'backtest_unavailable' });
+				return fail(409, { notice: '', error: 'backtest_unavailable', holdoutForm });
 			}
-			await new FixtureBacktestStore(service).run(run.runKey);
-			return { notice: 'backtest_complete', error: null };
+			const holdout = holdoutForm
+				? parseFixtureHoldout({
+						validationFrom: holdoutForm.validationFrom || undefined,
+						testFrom: holdoutForm.testFrom || undefined,
+						embargoSessions: decimalField(holdoutForm.embargoSessions),
+						scoreThreshold: decimalField(holdoutForm.scoreThreshold)
+					})
+				: undefined;
+			const backtest = await new FixtureBacktestStore(service).run(run.runKey, {
+				historicalUniverse: Boolean(holdoutForm) || form.get('historicalUniverse') === 'true',
+				...(holdoutForm ? { holdout } : {})
+			});
+			query.delete('/backtest');
+			query.set('market', market);
+			query.set('session', run.sessionDate);
+			query.set('backtestId', backtest.id);
 		} catch (error) {
-			return actionError(error);
+			return actionError(error, holdoutForm);
 		}
+		redirect(303, `${url.pathname}?${query}#backtest`);
 	}
 } satisfies Actions;

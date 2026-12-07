@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Bar, Session, SignalEvent } from '../../contracts/src/index.ts';
-import { evaluateV03Backtest, type V03BacktestObservation } from './v03-outcomes.ts';
+import {
+	evaluateV03Backtest,
+	summarizeV03ProspectiveCohorts,
+	type V03BacktestObservation,
+	type V03ProspectiveEvent,
+	type V03ProspectiveOutcome
+} from './v03-outcomes.ts';
 
 const days = ['2024-07-03', '2024-07-05', '2024-07-08', '2024-07-09', '2024-07-10', '2024-07-11'];
 const calendar: Session[] = days.map((date) => ({
@@ -307,4 +313,232 @@ test('rejects an invalid explicit publication timestamp', () => {
 		() => prospective([{ event: japanEvent, bars: japanHistory, publishedAt: '2024-09-17' }]),
 		/invalid backtest publication timestamp/i
 	);
+});
+
+const cohortSettings = { scoreThreshold: 60, costBps: 20, slippageBps: 30 };
+const settledOutcome = (overrides: Partial<V03ProspectiveOutcome> = {}): V03ProspectiveOutcome => ({
+	sessions: 1,
+	status: 'completed',
+	directionalReturnPct: 0,
+	benchmarkExcessPct: null,
+	closeToClosePct: null,
+	mfePct: null,
+	maePct: null,
+	...overrides
+});
+
+test('aggregates frozen outcomes with separate coverage and metric denominators', () => {
+	const events: V03ProspectiveEvent[] = [
+		{
+			eventId: 'first',
+			score: 80,
+			outcomes: [
+				settledOutcome({
+					directionalReturnPct: 4,
+					benchmarkExcessPct: 3,
+					closeToClosePct: 8,
+					mfePct: 5,
+					maePct: -1
+				}),
+				settledOutcome({
+					sessions: 5,
+					status: 'unfilled',
+					directionalReturnPct: null,
+					closeToClosePct: 7
+				})
+			]
+		},
+		{
+			eventId: 'at-threshold',
+			score: 60,
+			outcomes: [settledOutcome({ directionalReturnPct: 0.25, closeToClosePct: 1, maePct: -2 })]
+		},
+		{
+			eventId: 'null-score',
+			score: null,
+			outcomes: [settledOutcome({ benchmarkExcessPct: 0, mfePct: 0, maePct: 0 })]
+		},
+		{
+			eventId: 'below-threshold',
+			score: 59,
+			outcomes: [settledOutcome({ directionalReturnPct: -1, benchmarkExcessPct: -2, mfePct: 2 })]
+		},
+		{
+			eventId: 'unfilled',
+			score: 61,
+			outcomes: [
+				settledOutcome({ status: 'unfilled', directionalReturnPct: null, closeToClosePct: 2 })
+			]
+		},
+		{
+			eventId: 'missing',
+			score: 49,
+			outcomes: [
+				settledOutcome({ status: 'missing', directionalReturnPct: null, closeToClosePct: -1 })
+			]
+		},
+		{
+			eventId: 'censored',
+			score: null,
+			outcomes: [
+				settledOutcome({ status: 'censored', directionalReturnPct: null, closeToClosePct: 0 })
+			]
+		},
+		{ eventId: 'pending', score: 100, outcomes: [] }
+	];
+	const [baseline, scored, reviewed] = summarizeV03ProspectiveCohorts(events, cohortSettings);
+	assert.equal(baseline.kind, 'trigger');
+	assert.equal(baseline.eventCount, 8);
+	assert.deepEqual(baseline.horizons[0], {
+		sessions: 1,
+		completed: 4,
+		pending: 1,
+		unfilled: 1,
+		missing: 1,
+		censored: 1,
+		benchmarkCount: 3,
+		closeToCloseCount: 5,
+		coverage: 0.5,
+		meanNetPct: 0.3125,
+		medianNetPct: -0.375,
+		p25NetPct: -0.75,
+		p75NetPct: 0.6875,
+		positiveRate: 0.5,
+		meanNetBenchmarkExcessPct: -0.5 / 3,
+		meanMfePct: 7 / 3,
+		meanMaePct: -1,
+		meanCloseToClosePct: 2
+	});
+	assert.equal(scored.kind, 'trigger_score');
+	assert.equal(scored.eventCount, 4);
+	assert.equal(scored.horizons[0].completed, 2);
+	assert.equal(scored.horizons[0].pending, 1);
+	assert.equal(scored.horizons[0].positiveRate, 1);
+	assert.equal(scored.horizons[0].meanNetPct, 1.625);
+	assert.equal(baseline.horizons[1].meanNetPct, null);
+	assert.equal(baseline.horizons[1].meanCloseToClosePct, 7);
+	assert.equal(baseline.horizons[1].coverage, 0);
+	assert.deepEqual(
+		baseline.horizons.map(({ sessions }) => sessions),
+		[1, 5, 20, 60]
+	);
+	assert.equal(baseline.horizons[2].pending, 8);
+	assert.equal(scored.horizons[3].pending, 4);
+	assert.deepEqual(summarizeV03ProspectiveCohorts([...events].reverse(), cohortSettings), [
+		baseline,
+		scored,
+		reviewed
+	]);
+});
+
+test('adds a nested cohort of score-qualified events with supportive offline reviews', () => {
+	const events: V03ProspectiveEvent[] = [
+		{
+			eventId: 'reviewed',
+			score: 60,
+			offlineMockReviewSupport: true,
+			outcomes: [settledOutcome({ directionalReturnPct: 4, benchmarkExcessPct: 2 })]
+		},
+		{ eventId: 'reviewed-pending', score: 88, offlineMockReviewSupport: true, outcomes: [] },
+		{ eventId: 'below-threshold', score: 59, offlineMockReviewSupport: true, outcomes: [] },
+		{ eventId: 'without-score', score: null, offlineMockReviewSupport: true, outcomes: [] },
+		{
+			eventId: 'no-supportive-review',
+			score: 90,
+			offlineMockReviewSupport: false,
+			outcomes: [settledOutcome({ directionalReturnPct: 25 })]
+		}
+	];
+	const [baseline, scored, reviewed] = summarizeV03ProspectiveCohorts(events, cohortSettings);
+	assert.equal(baseline.eventCount, 5);
+	assert.equal(scored.eventCount, 3);
+	assert.equal(reviewed.kind, 'trigger_score_ai');
+	assert.equal(reviewed.eventCount, 2);
+	assert.equal(reviewed.horizons[0].pending, 1);
+	assert.equal(reviewed.horizons[0].meanNetPct, 3.5);
+	assert.equal(reviewed.horizons[0].meanNetBenchmarkExcessPct, 1.5);
+	assert.equal(reviewed.horizons[3].pending, 2);
+});
+
+test('keeps empty cohorts and metric values distinct from observed zeros', () => {
+	const empty = summarizeV03ProspectiveCohorts([], cohortSettings);
+	assert.equal(empty.length, 3);
+	for (const cohort of empty) {
+		assert.equal(cohort.eventCount, 0);
+		assert.deepEqual(
+			cohort.horizons,
+			[1, 5, 20, 60].map((sessions) => ({
+				sessions,
+				completed: 0,
+				pending: 0,
+				unfilled: 0,
+				missing: 0,
+				censored: 0,
+				benchmarkCount: 0,
+				closeToCloseCount: 0,
+				coverage: null,
+				meanNetPct: null,
+				medianNetPct: null,
+				p25NetPct: null,
+				p75NetPct: null,
+				positiveRate: null,
+				meanNetBenchmarkExcessPct: null,
+				meanMfePct: null,
+				meanMaePct: null,
+				meanCloseToClosePct: null
+			}))
+		);
+	}
+	const [baseline, scored] = summarizeV03ProspectiveCohorts(
+		[{ eventId: 'zero', score: null, outcomes: [settledOutcome({ closeToClosePct: 0 })] }],
+		{ ...cohortSettings, costBps: 0, slippageBps: 0 }
+	);
+	assert.deepEqual(scored, empty[1]);
+	assert.equal(baseline.horizons[0].positiveRate, 0);
+	assert.equal(baseline.horizons[0].meanCloseToClosePct, 0);
+	assert.equal(baseline.horizons[0].closeToCloseCount, 1);
+	assert.equal(baseline.horizons[0].meanNetBenchmarkExcessPct, null);
+});
+
+test('rejects inconsistent prospective settings, event identities and settled outcomes', () => {
+	const event = { eventId: 'settled', score: 60, outcomes: [settledOutcome()] };
+	for (const settings of [
+		{ ...cohortSettings, costBps: -1 },
+		{ ...cohortSettings, slippageBps: 10_000 },
+		{ ...cohortSettings, scoreThreshold: NaN },
+		{ ...cohortSettings, scoreThreshold: 101 }
+	]) {
+		assert.throws(() => summarizeV03ProspectiveCohorts([event], settings), /invalid prospective/i);
+	}
+	assert.throws(
+		() => summarizeV03ProspectiveCohorts([event, event], cohortSettings),
+		/duplicate.*event/i
+	);
+	assert.throws(
+		() =>
+			summarizeV03ProspectiveCohorts(
+				[{ ...event, outcomes: [...event.outcomes, ...event.outcomes] }],
+				cohortSettings
+			),
+		/duplicate.*horizon/i
+	);
+	assert.throws(
+		() => summarizeV03ProspectiveCohorts([{ ...event, score: Infinity }], cohortSettings),
+		/invalid prospective/i
+	);
+	for (const invalid of [
+		settledOutcome({ sessions: 4 as 1 }),
+		settledOutcome({ status: 'pending' as 'completed' }),
+		settledOutcome({ directionalReturnPct: null }),
+		settledOutcome({ benchmarkExcessPct: Infinity }),
+		settledOutcome({ closeToClosePct: NaN }),
+		settledOutcome({ status: 'unfilled', directionalReturnPct: 1 }),
+		settledOutcome({ status: 'missing', directionalReturnPct: null, benchmarkExcessPct: 2 }),
+		settledOutcome({ status: 'censored', directionalReturnPct: null, mfePct: 3 })
+	]) {
+		assert.throws(
+			() => summarizeV03ProspectiveCohorts([{ ...event, outcomes: [invalid] }], cohortSettings),
+			/invalid prospective/i
+		);
+	}
 });

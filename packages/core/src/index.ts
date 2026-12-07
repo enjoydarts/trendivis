@@ -40,8 +40,26 @@ export function chartSeries(
 }
 
 export * from './analysis-v03.ts';
-export { evaluateV03Backtest } from './v03-outcomes.ts';
-export type { V03BacktestReport } from './v03-outcomes.ts';
+export {
+	evaluateV03Backtest,
+	evaluateV03Holdout,
+	evaluateV03ProspectiveHoldout,
+	summarizeV03ProspectiveCohorts,
+	V03_HOLDOUT_VERSION,
+	V03_PROSPECTIVE_HOLDOUT_VERSION
+} from './v03-outcomes.ts';
+export type {
+	V03BacktestInput,
+	V03BacktestReport,
+	V03HoldoutReport,
+	V03HoldoutSettings,
+	V03ProspectiveCohort,
+	V03ProspectiveEvent,
+	V03ProspectiveHorizon,
+	V03ProspectiveHoldoutEvent,
+	V03ProspectiveHoldoutReport,
+	V03ProspectiveOutcome
+} from './v03-outcomes.ts';
 export {
 	previewV03Notifications,
 	V03_NOTIFICATION_COOLDOWN_SESSIONS

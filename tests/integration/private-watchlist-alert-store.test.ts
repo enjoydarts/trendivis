@@ -9,7 +9,7 @@ import { PrivateWatchlistAlertStore } from '../../apps/web/src/lib/server/v03/pr
 import { PrivateWatchlistAlerts } from '../../apps/web/src/lib/server/v03/private-watchlist-alerts.ts';
 import type { WatchlistAnalysisPublication } from '../../apps/web/src/lib/server/v03/watchlist-workspace.ts';
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, { discord = false } = {}) {
 	const runtime = new Miniflare({
 		modules: true,
 		script: 'export default {};',
@@ -25,9 +25,16 @@ async function fixture(t: TestContext) {
 		'002_analysis_batch',
 		'020_analysis_source',
 		'021_analysis_scope',
+		'025_watchlist_chunk_results',
 		'027_private_watchlist_outcomes',
 		'029_private_watchlist_alerts',
-		'030_private_watchlist_mock_receipts'
+		'030_private_watchlist_mock_receipts',
+		'032_watchlist_rank_values',
+		'033_watchlist_ranked_parts',
+		'035_watchlist_ranking_index',
+		'036_watchlist_publication_reads',
+		'037_watchlist_staged_publication_events',
+		...(discord ? ['044_private_watchlist_discord'] : [])
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${file}.sql`, import.meta.url), 'utf8');
 		await db.batch(
@@ -70,6 +77,7 @@ async function fixture(t: TestContext) {
 			time = '08:30',
 			score = 85,
 			conflict = false,
+			ranked = true,
 			id = `${date}:${symbol}:${time}`
 		}: {
 			session?: string;
@@ -77,6 +85,7 @@ async function fixture(t: TestContext) {
 			time?: string;
 			score?: number;
 			conflict?: boolean;
+			ranked?: boolean;
 			id?: string;
 		} = {}
 	) {
@@ -135,7 +144,7 @@ async function fixture(t: TestContext) {
 			(
 				await batch.finish(run.runKey, lease.leaseToken, {
 					completedInstrumentIds: [instrument.id],
-					candidateCount: 1,
+					candidateCount: ranked ? 1 : 0,
 					result: {
 						instruments: [instrument],
 						benchmark: { ...instrument, id: 'jquants:TOPIX', symbol: 'TOPIX', asset: 'index' },
@@ -147,14 +156,14 @@ async function fixture(t: TestContext) {
 							market: 'JP',
 							session,
 							strategy_version: event.strategy_version,
-							rankings: [ranking],
+							rankings: ranked ? [ranking] : [],
 							events: [event],
 							instruments: [
 								{
 									instrument_id: instrument.id,
 									eligibility: { status: 'eligible', reason: null, median_turnover: 80000000 },
 									snapshot: null,
-									candidate: ranking,
+									candidate: ranked || conflict ? ranking : null,
 									scores: {
 										bull: {
 											status: 'scored',
@@ -186,6 +195,8 @@ async function fixture(t: TestContext) {
 	}
 	return {
 		db,
+		bucket,
+		now,
 		store,
 		alerts: new PrivateWatchlistAlerts(db, bucket, { now }),
 		setClock,
@@ -343,6 +354,57 @@ test('retries a transport error and records irrecoverable snapshot damage withou
 	assert.equal((await store.list()).items[0].status, 'pending');
 });
 
+test('distinguishes an unranked signal, a conflict, and changed first-publication evidence', async (t) => {
+	const { db, store, publish } = await fixture(t);
+	await store.setEnabled(true);
+	const date = '2026-09-18';
+	await publish(date, { ranked: false, id: 'without-ranking' });
+	assert.equal(await store.admitNext(), true);
+	await publish(date, { ranked: false, conflict: true, time: '08:45', id: 'unranked-conflict' });
+	assert.equal(await store.admitNext(), true);
+	await publish(date, { time: '09:00', id: 'changed-evidence' });
+	await db
+		.prepare(
+			"UPDATE private_watchlist_signals SET event_json = json_set(event_json, '$.score', 90) WHERE event_id = ?"
+		)
+		.bind('changed-evidence')
+		.run();
+	assert.equal(await store.admitNext(), true);
+	assert.deepEqual(
+		(await store.list()).items.map(({ eventId, reason, payload }) => ({
+			eventId,
+			reason,
+			payload
+		})),
+		[
+			{ eventId: 'changed-evidence', reason: 'publication_unavailable', payload: null },
+			{ eventId: 'unranked-conflict', reason: 'conflict', payload: null },
+			{ eventId: 'without-ranking', reason: 'not_ranked', payload: null }
+		]
+	);
+});
+
+test('suppresses a legacy reference missing snapshot metadata without blocking the journal', async (t) => {
+	const { db, store, publish, onRead } = await fixture(t);
+	await store.setEnabled(true);
+	const run = await publish('2026-09-18');
+	await db
+		.prepare(
+			'UPDATE analysis_runs SET snapshot_key = NULL, snapshot_sha256 = NULL WHERE run_key = ?'
+		)
+		.bind(run.runKey)
+		.run();
+	onRead(async () => {
+		throw new Error('Missing snapshot metadata must be handled before reading R2');
+	});
+	assert.equal(await store.admitNext(), true);
+	assert.equal((await store.list()).items[0].reason, 'publication_unavailable');
+	onRead();
+	await publish('2026-09-18', { time: '09:00' });
+	assert.equal(await store.admitNext(), true);
+	assert.equal((await store.list()).items[0].status, 'pending');
+});
+
 test('binds the daily cap and journal timestamps to the admission tick across JST midnight', async (t) => {
 	const { db, store, publish, onRead, setClock } = await fixture(t);
 	await store.setEnabled(true, 1);
@@ -379,4 +441,60 @@ test('records stale when the freshness window closes during a publication read',
 	assert.equal(alert.reason, 'stale');
 	assert.equal(alert.admitted, false);
 	assert.equal(alert.createdAt, '2026-09-19T08:30:00.000Z');
+});
+
+test('Discord settings cannot enable the separate mock policy', async (t) => {
+	const { db, bucket, now, store } = await fixture(t);
+	const live = new PrivateWatchlistAlertStore(db, bucket, { now, destination: 'discord' });
+	await assert.rejects(live.setEnabled(true), { code: 'alert_settings' });
+	assert.equal((await store.policy()).enabled, false);
+});
+
+test('keeps Discord admission activation, daily limit, deduplication and journal separate from mock alerts', async (t) => {
+	const { db, bucket, now, store, setClock, publish } = await fixture(t, { discord: true });
+	const live = new PrivateWatchlistAlertStore(db, bucket, { now, destination: 'discord' });
+	assert.equal((await live.policy()).enabled, false);
+	await store.setEnabled(true, 2);
+	await publish('2026-09-18', { id: 'mock-before-live-activation' });
+	assert.equal(await live.admitNext(), false);
+	assert.equal(await store.admitNext(), true);
+
+	setClock('2026-09-18', '08:45');
+	await db
+		.prepare(
+			`UPDATE private_watchlist_discord_policy SET enabled = 1, sharing_allowed = 1,
+			activated_at = ?1, daily_limit = 1, revision = revision + 1,
+			format_version = 1, nonce = zeroblob(12), ciphertext = zeroblob(32) WHERE id = 1`
+		)
+		.bind(new Date(now()).toISOString())
+		.run();
+	assert.equal((await live.policy()).enabled, true);
+	assert.equal(await live.admitNext(), false);
+	await publish('2026-09-18', { id: 'live-and-mock', symbol: '83060', time: '09:00' });
+	assert.deepEqual((await Promise.all([live.admitNext(), live.admitNext()])).sort(), [false, true]);
+	assert.equal(await store.admitNext(), true);
+	const liveAlert = (await live.list()).items[0];
+	assert.equal(liveAlert.eventId, 'live-and-mock');
+	assert.equal(liveAlert.status, 'pending');
+	assert.equal(liveAlert.destination, 'discord');
+	assert.equal(liveAlert.remoteMessageId, null);
+	assert.equal(Object.hasOwn((await store.list()).items[0], 'remoteMessageId'), false);
+
+	await publish('2026-09-18', { id: 'live-over-cap', symbol: '65010', time: '09:15' });
+	assert.equal(await live.admitNext(), true);
+	assert.equal((await live.list()).items[0].reason, 'daily_limit');
+	assert.equal(await store.admitNext(), true);
+	assert.equal((await store.list()).items[0].reason, 'daily_limit');
+	await store.setEnabled(false);
+	assert.equal((await live.list()).items[1].status, 'pending');
+	assert.equal((await store.list()).items[1].reason, 'disabled');
+	const messageId = '123456789012345678';
+	await db
+		.prepare(
+			`UPDATE private_watchlist_discord_alerts SET status = 'delivered', delivered_at = ?1,
+			remote_message_id = ?2 WHERE id = ?3`
+		)
+		.bind(new Date(now()).toISOString(), messageId, liveAlert.id)
+		.run();
+	assert.equal((await live.list()).items[1].remoteMessageId, messageId);
 });
