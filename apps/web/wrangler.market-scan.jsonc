@@ -8,12 +8,14 @@
 	"preview_urls": false,
 	"vars": {
 		"MARKET_SCAN_MODE": "disabled",
+		"MARKET_SCAN_QUEUE_NAME": "trendivis-daily-scans-local",
+		"MARKET_SCAN_DLQ_NAME": "trendivis-daily-scans-dlq-local",
 		"MARKET_BACKFILL_MODE": "disabled",
 		"MARKET_BACKFILL_QUEUE_NAME": "trendivis-jquants-backfill-local",
 		"MARKET_TOPIX_MODE": "disabled",
 		"MARKET_TOPIX_QUEUE_NAME": "trendivis-topix-backfill-local"
 	},
-	"triggers": { "crons": ["0 16 * * *", "*/5 * * * *", "*/6 * * * *"] },
+	"triggers": { "crons": ["0 16 * * *", "*/5 * * * *", "*/6 * * * *", "*/10 * * * *"] },
 	"observability": { "enabled": true, "traces": { "enabled": true } },
 	"d1_databases": [
 		{
@@ -32,7 +34,19 @@
 			{ "binding": "TOPIX_BACKFILL", "queue": "trendivis-topix-backfill-local" }
 		],
 		"consumers": [
-			{ "queue": "trendivis-daily-scans-local", "max_batch_size": 1, "max_batch_timeout": 1 },
+			{
+				"queue": "trendivis-daily-scans-local",
+				"max_batch_size": 1,
+				"max_batch_timeout": 1,
+				"max_retries": 3,
+				"dead_letter_queue": "trendivis-daily-scans-dlq-local"
+			},
+			{
+				"queue": "trendivis-daily-scans-dlq-local",
+				"max_batch_size": 1,
+				"max_batch_timeout": 1,
+				"max_retries": 12
+			},
 			{
 				"queue": "trendivis-jquants-backfill-local",
 				"max_batch_size": 1,

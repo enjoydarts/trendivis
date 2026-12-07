@@ -142,7 +142,7 @@ test('acquires one US symbol for one session and reuses the durable result on de
 	assert.doesNotMatch(JSON.stringify(imports), /fake-credential/);
 });
 
-test('records an empty result and avoids another paid request when that step is replayed', async () => {
+test('records an empty result and avoids another request on a duplicate delivery', async () => {
 	const provider = mockProvider(() => Response.json([]));
 	const noData = { status: 'failure', errorCode: 'no_data', retryable: false };
 	assert.deepEqual(await runEodhdScanStep(job, step, provider.options), noData);
@@ -150,6 +150,28 @@ test('records an empty result and avoids another paid request when that step is 
 	assert.equal(provider.calls.length, 2);
 	assert.equal((await store.listImports())[0].received, 0);
 	assert.equal(await store.history('eodhd:US:AAPL'), null);
+});
+
+test('an operator replay can replace an earlier empty result and reuse the recovered price', async () => {
+	const empty = mockProvider(() => Response.json([]));
+	const populated = mockProvider();
+	const expandedBudget = new MarketBudget(
+		db,
+		marketBudgetLimits({ MARKET_EODHD_DAILY_CALL_LIMIT: 4 })
+	);
+	const result = await runEodhdScanStep(job, step, { ...empty.options, budget: expandedBudget });
+	assert.deepEqual(result, { status: 'failure', errorCode: 'no_data', retryable: false });
+	const success = { status: 'success', cursor: null };
+	const options = { ...populated.options, budget: expandedBudget };
+	assert.deepEqual(await runEodhdScanStep(job, step, { ...options, generation: 1 }), success);
+	assert.deepEqual(await runEodhdScanStep(job, step, { ...options, generation: 2 }), success);
+	assert.equal(empty.calls.length, 2);
+	assert.equal(populated.calls.length, 2);
+	assert.deepEqual(
+		(await store.listImports()).map(({ received }) => received),
+		[1, 0]
+	);
+	assert.equal((await store.history('eodhd:US:AAPL'))?.bars.length, 1);
 });
 
 for (const [status, errorCode, retryable] of [

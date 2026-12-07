@@ -31,6 +31,7 @@ Copy [the local Wrangler configuration](../apps/web/wrangler.jsonc) to `apps/web
 - Set `vars.AUTH_ORIGIN` to the exact HTTPS origin, such as `https://trendivis.example.com`. Omit the trailing slash and any path. Keep `vars.FIXTURE_MODE` set to `enabled`, which makes the synthetic workbench available behind sign-in.
 - Under `d1_databases`, keep binding `DB` and `migrations_dir` set to `../../migrations`. Replace `database_name` and `database_id` with the values from your account.
 - Under `r2_buckets`, keep binding `HISTORY` and set `bucket_name` to the private bucket. Remove the local-only `remote: false` entries from the D1 and R2 bindings in this copy.
+- Remove the `queues` section for a deployment without daily collection replay. To enable replay, configure the producer for your installation’s daily scan queue.
 
 [Wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/)
 
@@ -74,6 +75,12 @@ Use `jquants` for whole-market Japanese collection or `live` for both providers.
 After upgrading an installation with previously completed scans, open **Market data** and run the index repair if prompted. Each click verifies a bounded set of original R2 pages and rebuilds their index without any provider requests. Repeat until the repair prompt clears. Older completed scans remain available by their existing symbol URLs even when a symbol has no price in the latest scan.
 
 When stored history is spread over too many R2 objects for an analysis input, open the symbol detail and consolidate its saved bars by month. This rewrites the read index and preserves the original objects and their observation records. It uses no provider requests.
+
+## Recover a failed daily collection
+
+Open **Market data → Daily collection recovery** as the owner. The list shows market collection failures and messages that reached the Queue retry limit. Choose **Replay** on a ready record to continue from the saved position. Existing completed symbols and price pages are retained. A replay saved while the queue is unavailable is picked up by the next eligible ten-minute recovery tick. Provider quota waits keep their scheduled time.
+
+Set the same `MARKET_SCAN_MODE` in the web app and the market scan Worker to allow replay. Use `fixture` to exercise recovery with synthetic work. The checked-in configuration uses `disabled`. Before enabling replay in a hosted installation, apply D1 migrations and configure matching `DAILY_SCANS` producers on both Workers. Use the same daily queue name for the market scan Worker consumer and `MARKET_SCAN_QUEUE_NAME`. Configure its `dead_letter_queue`, a separate consumer for that queue, and a matching `MARKET_SCAN_DLQ_NAME`. Keep the Queue resources in the same Cloudflare jurisdiction. Include `*/10 * * * *` in the market scan Worker's `triggers.crons` when deploying it. Local scheduled tests can use `*/10 * * * *` as the `cron` query parameter for recovery. [Cloudflare Dead Letter Queues](https://developers.cloudflare.com/queues/configuration/dead-letter-queues/) · [Local Cron testing](https://developers.cloudflare.com/workers/configuration/cron-triggers/#test-cron-triggers-locally)
 
 ## Backfill Japanese daily prices
 

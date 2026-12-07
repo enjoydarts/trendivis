@@ -14,6 +14,7 @@
 	} from './messages';
 	import { backfillMessages } from './backfill/messages';
 	import { topixMessages } from './topix/messages';
+	import { dailyRecoveryMessages } from './recovery/messages';
 	import { csvMessages } from './csv/messages';
 	import type { PageProps } from './$types';
 
@@ -122,6 +123,9 @@
 		<a class="button" href={resolve('/market-data/csv')}>{csv.importTitle}</a>
 		<a class="button" href={resolve('/market-data/backfill')}>{backfillMessages[locale].title}</a>
 		<a class="button" href={resolve('/market-data/topix')}>{topixMessages[locale].title}</a>
+		<a class="button" href={resolve('/market-data/recovery')}
+			>{dailyRecoveryMessages[locale].title}</a
+		>
 		{#if native}
 			<a class="button" href={resolve('/market-data/watchlist')}>
 				<Icon name="filter" size={16} />

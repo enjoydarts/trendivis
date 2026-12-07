@@ -7,7 +7,7 @@ import { MarketWatchlistStore } from '../../apps/web/src/lib/server/market-watch
 import worker from '../../apps/web/src/market-scan-worker.ts';
 
 type ScanEnv = Parameters<typeof worker.scheduled>[1];
-type ScanMessage = { jobId: string };
+type ScanMessage = { jobId: string; generation?: number };
 
 const runtime = new Miniflare({
 	modules: true,
@@ -31,7 +31,8 @@ before(async () => {
 		'018_market_jquants_symbol_index.sql',
 		'019_market_combined_history.sql',
 		'041_market_capture_witnesses.sql',
-		'059_market_jquants_backfill.sql'
+		'059_market_jquants_backfill.sql',
+		'061_market_daily_recovery.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8');
 		const statements =
@@ -170,8 +171,8 @@ test('fixture delivery advances two JP pages and duplicate job IDs leave complet
 	const jp = jobs.find(({ exchange }) => exchange === 'JP');
 	const us = jobs.find(({ exchange }) => exchange === 'US');
 	assert.ok(jp && us);
-	const jpMessage = { jobId: jp.id };
-	const usMessage = { jobId: us.id };
+	const jpMessage = { jobId: jp.id, generation: 0 };
+	const usMessage = { jobId: us.id, generation: 0 };
 	assert.deepEqual(queue.messages.toSorted(byJobId), [jpMessage, usMessage].toSorted(byJobId));
 
 	const original = queue.messages.splice(0);
@@ -232,7 +233,7 @@ test('the explicit EODHD mode schedules US work and requires the shared vault', 
 		mode: 'live',
 		sessionDate: '2026-12-07'
 	});
-	const message = { jobId: jobs[0].id };
+	const message = { jobId: jobs[0].id, generation: 0 };
 	assert.deepEqual(queue.messages, [message]);
 	assert.deepEqual(await queue.deliver(message), { acknowledgements: [message], retries: [] });
 	assert.equal((await store.get(jobs[0].id))?.status, 'failed');
@@ -257,7 +258,7 @@ test('explicit J-Quants mode plans the whole market and stops both stages withou
 		mode: 'live',
 		sessionDate: '2026-12-08'
 	});
-	const message = { jobId: jobs[0].id };
+	const message = { jobId: jobs[0].id, generation: 0 };
 	assert.deepEqual(await queue.deliver(message), { acknowledgements: [message], retries: [] });
 	assert.deepEqual(
 		(await store.listSymbols(jobs[0].id)).map(({ symbol, status }) => [symbol, status]),

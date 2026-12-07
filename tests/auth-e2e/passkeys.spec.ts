@@ -52,6 +52,9 @@ const csvApi = '/api/v1/market-csv';
 const csvPath = '/market-data/csv';
 const backfillPath = '/market-data/backfill';
 const topixPath = '/market-data/topix';
+const recoveryPath = '/market-data/recovery';
+const recoveryJob = '00000000-0000-4000-8000-000000000096';
+const recoverySession = '2026-08-18';
 const splitApi = '/api/v1/market-splits';
 const importedSymbol = 'eodhd:US:AAPL';
 const scheduledSymbol = '706A0';
@@ -843,6 +846,17 @@ async function seedImportedHistory(configPath: string, directory: string) {
 	});
 	try {
 		await seedScheduledHistory(proxy.env);
+		await proxy.env.DB.batch([
+			proxy.env.DB.prepare(
+				`INSERT INTO market_daily_scans
+					(id, mode, provider, exchange, session_date, status, available_at)
+					VALUES (?, 'fixture', 'jquants', 'JP', ?, 'failed', ?)`
+			).bind(recoveryJob, recoverySession, Date.parse('2026-08-18T10:00:00Z')),
+			proxy.env.DB.prepare(
+				`INSERT INTO market_daily_scan_symbols (job_id, symbol, attempts, status, error_code)
+					VALUES (?, '7203', 3, 'failed', 'transport_error')`
+			).bind(recoveryJob)
+		]);
 		const digestAcceptedAt = `${lastSession}T12:05:00.000Z`;
 		await proxy.env.DB.prepare(
 			`INSERT INTO private_watchlist_digest_batches
@@ -1048,6 +1062,8 @@ test.beforeAll(async () => {
 			'--var',
 			'MARKET_TOPIX_MODE:fixture',
 			'--var',
+			'MARKET_SCAN_MODE:fixture',
+			'--var',
 			'AUTH_ORIGIN:' + origin,
 			'--var',
 			'AUTH_SETUP_KEY:' + setupKey,
@@ -1179,6 +1195,10 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	expect(topixSignIn.origin).toBe(origin);
 	expect(topixSignIn.pathname).toBe('/login');
 	expect(topixSignIn.searchParams.get('returnTo')).toBe(topixPath);
+	const anonymousRecovery = await page.request.get(origin + recoveryPath, { maxRedirects: 0 });
+	expect(anonymousRecovery.status()).toBe(303);
+	expect(anonymousRecovery.headers()['cache-control']).toContain('no-store');
+	expect(anonymousRecovery.headers().location).toBe('/login?returnTo=%2Fmarket-data%2Frecovery');
 	const anonymousSplit = await page.request.post(origin + splitApi, {
 		headers: { origin },
 		data: {}
@@ -1497,6 +1517,31 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		const reloaded = await page.reload();
 		expect(reloaded?.headers()['cache-control']).toContain('no-store');
 		await expect(plan.getByText('Paused · Fixture', { exact: true })).toBeVisible();
+	});
+
+	await test.step('replay a fixture collection from the signed-in recovery page', async () => {
+		await page.goto(origin + '/market-data');
+		await page.getByRole('link', { name: 'Daily collection recovery', exact: true }).click();
+		await expect(page).toHaveURL(origin + recoveryPath);
+		await expect(page.getByRole('heading', { name: 'Daily collection recovery' })).toBeVisible();
+		const failure = page.getByRole('listitem').filter({ hasText: recoverySession });
+		await expect(failure.getByText('Data collection failed', { exact: true })).toBeVisible();
+		const replay = failure.getByRole('button', { name: /^Replay/ });
+		await expect(replay).toBeVisible();
+		const wrongOrigin = await page.request.post(origin + recoveryPath + '?/replay', {
+			headers: { origin: 'https://trendivis.invalid' },
+			form: { jobId: recoveryJob, generation: '0' }
+		});
+		expect(wrongOrigin.status()).toBe(403);
+		await replay.click();
+		await expect(
+			page.getByText('The replay was saved. The next scheduled run will submit it.')
+		).toBeVisible();
+		await expect(failure.getByText('Replay requested', { exact: true })).toBeVisible();
+		await expect(replay).toHaveCount(0);
+		const reloaded = await page.reload();
+		expect(reloaded?.headers()['cache-control']).toContain('no-store');
+		await expect(failure.getByText('Replay requested', { exact: true })).toBeVisible();
 	});
 
 	await test.step('manage US stocks and indices in the owner watchlist', async () => {

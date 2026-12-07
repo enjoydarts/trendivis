@@ -10,6 +10,7 @@
 	"assets": { "binding": "ASSETS", "directory": ".svelte-kit/cloudflare" },
 	"vars": {
 		"FIXTURE_MODE": "enabled",
+		"MARKET_SCAN_MODE": "disabled",
 		"MARKET_BACKFILL_MODE": "disabled",
 		"MARKET_TOPIX_MODE": "disabled"
 	},
@@ -22,5 +23,8 @@
 			"remote": false
 		}
 	],
-	"r2_buckets": [{ "binding": "HISTORY", "bucket_name": "trendivis-fixtures", "remote": false }]
+	"r2_buckets": [{ "binding": "HISTORY", "bucket_name": "trendivis-fixtures", "remote": false }],
+	"queues": {
+		"producers": [{ "binding": "DAILY_SCANS", "queue": "trendivis-daily-scans-local" }]
+	}
 }

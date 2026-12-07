@@ -48,7 +48,7 @@ export interface MarketDailyScanSymbol extends MarketDailyScanStep {
 	errorCode: MarketDailyScanErrorCode | null;
 }
 
-interface MarketDailyScanOptions {
+export interface MarketDailyScanOptions {
 	now?: () => number;
 	leaseMs?: number;
 	maxPageAttempts?: number;
@@ -65,6 +65,18 @@ interface MarketDailyScanListOptions {
 const jobFields =
 	'id, mode, provider, exchange, session_date AS sessionDate, status, available_at AS availableAt';
 const claimable = "mode = ? AND status IN ('queued', 'retry', 'active') AND available_at <= ?";
+export const dailyRecoveryGeneration = `COALESCE((
+	SELECT MAX(generation) + 1 FROM market_daily_scan_failures
+	WHERE job_id = market_daily_scans.id AND replay_token IS NOT NULL
+), 0)`;
+export const dailyRecoveryUnowned = `NOT EXISTS (
+	SELECT 1 FROM market_jquants_backfill_jobs WHERE job_id = market_daily_scans.id
+)`;
+export const dailyRecoveryQuarantined = `EXISTS (
+	SELECT 1 FROM market_daily_scan_failures
+	WHERE job_id = market_daily_scans.id AND generation = ${dailyRecoveryGeneration}
+)`;
+
 const ownsLease = "id = ?1 AND status = 'active' AND lease_token = ?2 AND available_at > ?3";
 const currentStep = `job_id = ?1 AND symbol = ?4 AND status = 'pending'
 	AND pages = ?5 AND attempts = ?6 AND cursor IS ?7
@@ -203,17 +215,25 @@ export class MarketDailyScanStore {
 
 	async claim(
 		jobId: string,
-		mode: MarketDailyScanMode = 'live'
+		mode: MarketDailyScanMode = 'live',
+		generation?: number
 	): Promise<MarketDailyScanLease | null> {
 		const now = this.now();
 		const token = crypto.randomUUID();
 		const expires = now + this.leaseMs;
+		const fence =
+			generation === undefined
+				? ''
+				: `AND ${dailyRecoveryUnowned}
+				   AND ${dailyRecoveryGeneration} = ? AND NOT ${dailyRecoveryQuarantined}`;
+		const args = [token, expires, jobId, mode, now];
+		if (generation !== undefined) args.push(generation);
 		const job = await this.db
 			.prepare(
 				`UPDATE market_daily_scans SET status = 'active', lease_token = ?, available_at = ?
-				 WHERE id = ? AND ${claimable} RETURNING ${jobFields}`
+				 WHERE id = ? AND ${claimable} ${fence} RETURNING ${jobFields}`
 			)
-			.bind(token, expires, jobId, mode, now)
+			.bind(...args)
 			.first<MarketDailyScanJob>();
 		return job ? { job, leaseToken: token, leaseExpiresAt: expires } : null;
 	}

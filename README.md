@@ -53,6 +53,8 @@ For EODHD, enter a US-listed stock or ETF such as `AAPL.US`, or an index such as
 
 Open **Market data → Historical backfill** to preview and queue an initial range of Japan-wide J-Quants daily history. The plan records progress by trading date and can be paused and continued. [Historical backfill setup](docs/self-hosting.md#backfill-japanese-daily-prices)
 
+Open **Market data → Daily collection recovery** to inspect a collection failure and replay the affected daily job from its saved position. [Daily collection recovery setup](docs/self-hosting.md#recover-a-failed-daily-collection)
+
 Open **Market data → TOPIX readiness** to check the 301 index sessions required for the latest Japanese watchlist analysis. An owner-enabled Worker can fill the missing history and keep it current. [TOPIX history setup](docs/self-hosting.md#prepare-topix-history-for-japan-analysis)
 
 Open **Market data → Import CSV** to import prices from your own file. Select the market, exchange, asset and OHLC adjustment basis, then preview the rows before confirming storage. Browse the saved charts by choosing **Owner CSV** as the source in Market data. [CSV format and limits](docs/self-hosting.md#import-prices-from-csv)

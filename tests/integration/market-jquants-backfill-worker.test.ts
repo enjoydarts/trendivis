@@ -40,7 +40,8 @@ before(async () => {
 		'018_market_jquants_symbol_index',
 		'019_market_combined_history',
 		'041_market_capture_witnesses',
-		'059_market_jquants_backfill'
+		'059_market_jquants_backfill',
+		'061_market_daily_recovery'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${name}.sql`, import.meta.url), 'utf8');
 		const statements = name.startsWith('041') ? sql.trim().split(/\n\s*\n/) : sql.split(';');

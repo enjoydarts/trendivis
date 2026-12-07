@@ -28,7 +28,8 @@ before(async () => {
 		'018_market_jquants_symbol_index.sql',
 		'019_market_combined_history.sql',
 		'041_market_capture_witnesses.sql',
-		'059_market_jquants_backfill.sql'
+		'059_market_jquants_backfill.sql',
+		'061_market_daily_recovery.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${file}`, import.meta.url), 'utf8');
 		await db.batch(
@@ -196,6 +197,7 @@ test('a complete JP queue redelivery records the witness without credentials or 
 	let acked = 0;
 	let retried = 0;
 	const batch = {
+		queue: 'trendivis-daily-scans-local',
 		messages: [{ body: { jobId }, ack: () => acked++, retry: () => retried++ }]
 	} as unknown as Parameters<typeof worker.queue>[0];
 	const env = { DB: db, MARKET_SCAN_MODE: 'jquants' } as Parameters<typeof worker.queue>[1];

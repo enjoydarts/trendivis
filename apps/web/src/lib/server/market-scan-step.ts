@@ -24,7 +24,8 @@ export async function advanceMarketScanStep(
 	store: MarketDailyScanStore,
 	lease: MarketDailyScanLease,
 	env: MarketScanStepEnv,
-	jquantsHeadroom?: MarketBudgetPolicy
+	jquantsHeadroom?: MarketBudgetPolicy,
+	generation = 0
 ) {
 	const { job, leaseToken } = lease;
 	const step = await store.next(job.id, leaseToken);
@@ -55,6 +56,7 @@ export async function advanceMarketScanStep(
 				})
 			: await runEodhdScanStep(job, step, {
 					store: new MarketImportStore(env.DB, env.HISTORY),
+					generation,
 					vault,
 					budget
 				});

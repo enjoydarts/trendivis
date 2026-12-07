@@ -18,6 +18,7 @@ interface EodhdScanOptions {
 	store: Pick<MarketImportStore, 'getImport' | 'save'>;
 	vault: Pick<MarketVault, 'read'>;
 	budget: MarketRequestBudget & Pick<MarketBudget, 'status'>;
+	generation?: number;
 	fetch?: typeof fetch;
 	now?: () => Date;
 }
@@ -65,6 +66,7 @@ export async function runEodhdScanStep(
 		store,
 		vault,
 		budget,
+		generation = 0,
 		fetch: fetchImpl = globalThis.fetch,
 		now = () => new Date()
 	}: EodhdScanOptions
@@ -76,6 +78,8 @@ export async function runEodhdScanStep(
 		job.provider !== 'eodhd' ||
 		job.exchange !== 'US' ||
 		!job.id ||
+		!Number.isSafeInteger(generation) ||
+		generation < 0 ||
 		!isProviderSession(sessionDate) ||
 		step.cursor !== null ||
 		step.pages !== 0
@@ -87,9 +91,16 @@ export async function runEodhdScanStep(
 		return failure('invalid_request');
 	}
 
-	const id = `eodhd-daily:${job.id}:${symbol}`;
+	const originalId = `eodhd-daily:${job.id}:${symbol}`;
+	const replayedPriceId = `${originalId}:recovered`;
+	const emptyId = generation ? `${originalId}:empty:${generation}` : originalId;
 	try {
-		const previous = await store.getImport(id);
+		const original = await store.getImport(originalId);
+		// Empty observations are stable for one generation. A saved price survives future replay.
+		const previous =
+			!generation || original?.received
+				? original
+				: ((await store.getImport(replayedPriceId)) ?? (await store.getImport(emptyId)));
 		if (previous) {
 			if (
 				previous.instrument.provider !== 'eodhd' ||
@@ -148,6 +159,7 @@ export async function runEodhdScanStep(
 	}
 
 	try {
+		const id = generation && history.bars.length ? replayedPriceId : emptyId;
 		const { received } = await store.save(
 			{ ...history, from: request.from, to: request.to, observedAt: now().toISOString() },
 			{ id }

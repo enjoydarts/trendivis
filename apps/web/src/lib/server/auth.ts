@@ -130,25 +130,32 @@ export function privateCsvPageTarget(value: string | null): PrivateCsvPageTarget
 	return null;
 }
 
-const historyOwnerPages = ['/market-data/backfill', '/market-data/topix'] as const;
-type HistoryOwnerPage = (typeof historyOwnerPages)[number];
+const marketOperationsOwnerPages = [
+	'/market-data/backfill',
+	'/market-data/topix',
+	'/market-data/recovery'
+] as const;
+type MarketOperationsOwnerPage = (typeof marketOperationsOwnerPages)[number];
 
-export function isPrivateHistoryOwnerPath(method: string, url: URL) {
+export function isPrivateMarketOperationsOwnerPath(method: string, url: URL) {
 	return (
-		historyOwnerPages.some((path) => path === url.pathname) &&
+		marketOperationsOwnerPages.some((path) => path === url.pathname) &&
 		['GET', 'HEAD', 'POST'].includes(method)
 	);
 }
 
-function privateHistoryPageTarget(
+function privateMarketOperationsPageTarget(
 	value: string | null
-): `${HistoryOwnerPage}${'' | `?${string}`}` | null {
+): `${MarketOperationsOwnerPage}${'' | `?${string}`}` | null {
 	if (!value?.startsWith('/') || value.startsWith('//') || value.includes('\\')) return null;
 	const base = 'https://trendivis.invalid';
 	try {
 		const target = new URL(value, base);
-		if (target.origin === base && historyOwnerPages.some((path) => path === target.pathname)) {
-			return `${target.pathname}${target.search}` as `${HistoryOwnerPage}${'' | `?${string}`}`;
+		if (
+			target.origin === base &&
+			marketOperationsOwnerPages.some((path) => path === target.pathname)
+		) {
+			return `${target.pathname}${target.search}` as `${MarketOperationsOwnerPage}${'' | `?${string}`}`;
 		}
 	} catch {
 		return null;
@@ -160,7 +167,7 @@ export function privateOwnerPageTarget(value: string | null) {
 	return (
 		privateAnalysisPageTarget(value) ??
 		privateCsvPageTarget(value) ??
-		privateHistoryPageTarget(value)
+		privateMarketOperationsPageTarget(value)
 	);
 }
 
