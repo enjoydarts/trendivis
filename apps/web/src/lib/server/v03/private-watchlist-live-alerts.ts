@@ -47,15 +47,18 @@ type Send<Credentials> = (
 	credentials: Credentials,
 	payload: PrivateWatchlistAlertPayload,
 	origin: string,
-	fetchImpl?: typeof fetch
+	fetchImpl: typeof fetch | undefined,
+	attempt: { eventId: string; now: number }
 ) => Promise<LiveAlertDeliveryResult>;
 interface Claim {
 	id: number;
+	event_id: string;
 	payload_json: string;
 }
 interface Attempt {
 	id: number;
 	attempts: number;
+	sending_at: string;
 }
 
 export class PrivateWatchlistLiveAlerts<
@@ -138,7 +141,8 @@ export class PrivateWatchlistLiveAlerts<
 			this.options.transportReady !== false &&
 			policy.enabled &&
 			policy.sharingAllowed &&
-			policy.configured;
+			policy.configured &&
+			policy.targetMatches !== false;
 		return {
 			policy,
 			items,
@@ -206,7 +210,7 @@ export class PrivateWatchlistLiveAlerts<
 			lease_token = ?1, lease_expires_at = ${privateAlertShifted(clock, leaseTime)} WHERE id = (
 				SELECT alert.id FROM ${table} AS alert WHERE alert.status = 'pending' AND alert.available_at <= ${clock}
 				${ready} ORDER BY alert.available_at, alert.id LIMIT 1
-			) RETURNING id, payload_json`
+			) RETURNING id, event_id, payload_json`
 			)
 			.bind(token, this.timestamp(), active.revision)
 			.first<Claim>();
@@ -220,7 +224,7 @@ export class PrivateWatchlistLiveAlerts<
 			SET sending_at = ${clock}, attempts = attempts + 1,
 				lease_expires_at = ${privateAlertShifted(clock, leaseTime)}
 			WHERE id = ?4 AND status = 'leased' AND lease_token = ?1 AND lease_expires_at > ${clock}
-			AND sending_at IS NULL ${ready} RETURNING id, attempts`
+			AND sending_at IS NULL ${ready} RETURNING id, attempts, sending_at`
 			)
 			.bind(token, this.timestamp(), active.revision, claim.id)
 			.first<Attempt>();
@@ -234,7 +238,10 @@ export class PrivateWatchlistLiveAlerts<
 				.run();
 			return false;
 		}
-		const result = await this.send(active.credentials, payload, origin, this.options.fetchImpl);
+		const result = await this.send(active.credentials, payload, origin, this.options.fetchImpl, {
+			eventId: claim.event_id,
+			now: Date.parse(attempt.sending_at)
+		});
 		// After an acknowledged request, retry only the local commit if storage is interrupted.
 		try {
 			await this.settle(attempt, token, active, result);

@@ -1,0 +1,19 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "trendivis-watchlist-webhook-receiver",
+	"main": "src/watchlist-webhook-receiver.ts",
+	"compatibility_date": "2026-11-01",
+	"send_metrics": false,
+	"workers_dev": false,
+	"preview_urls": false,
+	"observability": { "enabled": true, "traces": { "enabled": false } },
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "trendivis-watchlist-webhook-receipts",
+			"database_id": "00000000-0000-4000-8000-000000000004",
+			"migrations_dir": "webhook-receiver-migrations",
+			"remote": false
+		}
+	]
+}

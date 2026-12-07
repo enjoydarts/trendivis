@@ -11,7 +11,9 @@
 		emailAlertMessages,
 		telegramAlertMessages,
 		telegramChatIdLabel,
-		watchlistAlertMessages
+		watchlistAlertMessages,
+		webhookAlertDetails,
+		webhookAlertMessages
 	} from './messages';
 	import type { PageProps } from './$types';
 
@@ -20,18 +22,20 @@
 		form,
 		provider
 	}: Pick<PageProps, 'data' | 'form'> & {
-		provider: 'discord' | 'telegram' | 'email';
+		provider: 'discord' | 'telegram' | 'email' | 'webhook';
 	} = $props();
 	let locale = $derived(data.locale);
 	const channelMessages = {
 		discord: discordAlertMessages,
 		telegram: telegramAlertMessages,
-		email: emailAlertMessages
+		email: emailAlertMessages,
+		webhook: webhookAlertMessages
 	};
 	const credentialFields = {
 		discord: { name: 'webhookUrl', limit: 512 },
 		telegram: { name: 'botToken', limit: 145 },
-		email: { name: 'from', limit: 254 }
+		email: { name: 'from', limit: 254 },
+		webhook: { name: 'target', limit: 64 }
 	} as const;
 	let t = $derived(channelMessages[provider][locale]);
 	let mock = $derived(watchlistAlertMessages[locale]);
@@ -52,7 +56,7 @@
 	function historyQuery(cursor: string | null) {
 		const query = new URLSearchParams();
 		if (data.cursor !== null) query.set('cursor', data.cursor);
-		for (const name of ['discord', 'telegram', 'email'] as const) {
+		for (const name of ['discord', 'telegram', 'email', 'webhook'] as const) {
 			const value = name === provider ? cursor : data[`${name}Cursor`];
 			if (value !== null) query.set(`${name}Cursor`, value);
 		}
@@ -113,6 +117,20 @@
 			{#if provider === 'email' && !data.emailBindingReady}
 				<p class="small muted">{emailAlertDetails[locale].bindingRequired}</p>
 			{/if}
+			{#if provider === 'webhook'}
+				{#if !data.webhookReceiverReady}
+					<p class="small muted">{webhookAlertDetails[locale].bindingRequired}</p>
+				{/if}
+				{#if data.webhookOperatorTarget}
+					<p class="small muted">
+						{webhookAlertDetails[locale].operatorTarget}
+						<code class="message-id">{data.webhookOperatorTarget}</code>
+					</p>
+				{/if}
+				{#if data.webhook?.policy.configured && data.webhook.policy.targetMatches === false}
+					<p class="small muted">{webhookAlertDetails[locale].targetChanged}</p>
+				{/if}
+			{/if}
 			{#if settingsError}
 				<p class="negative" role="alert">{t.errors[settingsError]}</p>
 			{:else if settingsNotice}
@@ -146,7 +164,9 @@
 									name={credentialFields[provider].name}
 									maxlength={credentialFields[provider].limit}
 									inputmode={provider === 'email' ? 'email' : undefined}
-									autocapitalize={provider === 'email' ? 'none' : undefined}
+									autocapitalize={provider === 'email' || provider === 'webhook'
+										? 'none'
+										: undefined}
 									autocomplete="off"
 									spellcheck="false"
 									aria-describedby={`${provider}-credential-help`}
@@ -174,6 +194,21 @@
 										name="to"
 										maxlength="254"
 										inputmode="email"
+										autocapitalize="none"
+										autocomplete="off"
+										spellcheck="false"
+										aria-describedby={`${provider}-credential-help`}
+										required
+									/>
+								</label>
+							{:else if provider === 'webhook'}
+								<label class="field">
+									{webhookAlertDetails[locale].secret}
+									<input
+										type="password"
+										name="secret"
+										minlength="43"
+										maxlength="43"
 										autocapitalize="none"
 										autocomplete="off"
 										spellcheck="false"
@@ -266,6 +301,8 @@
 		</div>
 		{#if provider === 'email'}
 			<p class="panel-body small muted">{emailAlertDetails[locale].acceptanceHelp}</p>
+		{:else if provider === 'webhook'}
+			<p class="panel-body small muted">{webhookAlertDetails[locale].acceptanceHelp}</p>
 		{/if}
 		{#if journalError}
 			<p class="panel-body negative" role="alert">{t.errors[journalError]}</p>

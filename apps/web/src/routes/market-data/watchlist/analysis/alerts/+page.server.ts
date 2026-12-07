@@ -21,6 +21,13 @@ import {
 } from '$lib/server/v03/private-watchlist-telegram-configuration.ts';
 import { PrivateWatchlistTelegramAlerts } from '$lib/server/v03/private-watchlist-telegram-alerts.ts';
 import { isLiveAlertOrigin } from '$lib/server/v03/private-watchlist-live-transport.ts';
+import {
+	WebhookAlertConfiguration,
+	WebhookAlertConfigurationError
+} from '$lib/server/v03/private-watchlist-webhook-configuration.ts';
+import { PrivateWatchlistWebhookAlerts } from '$lib/server/v03/private-watchlist-webhook-alerts.ts';
+import { isWatchlistWebhookBinding } from '$lib/server/v03/private-watchlist-webhook-transport.ts';
+import { isWatchlistWebhookTarget } from '$lib/server/v03/private-watchlist-webhook-wire.ts';
 import { AnalysisRequestError } from '$lib/server/v03/workspace.ts';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -52,7 +59,8 @@ function settingsFailure(cause: unknown) {
 	if (
 		cause instanceof DiscordAlertConfigurationError ||
 		cause instanceof TelegramAlertConfigurationError ||
-		cause instanceof EmailAlertConfigurationError
+		cause instanceof EmailAlertConfigurationError ||
+		cause instanceof WebhookAlertConfigurationError
 	) {
 		switch (cause.code) {
 			case 'fresh_passkey_required':
@@ -62,10 +70,12 @@ function settingsFailure(cause: unknown) {
 			case 'discord_webhook_invalid':
 			case 'telegram_destination_invalid':
 			case 'email_destination_invalid':
+			case 'webhook_destination_invalid':
 				return { status: 400, code: 'destination_invalid' } as const;
 			case 'discord_policy_invalid':
 			case 'telegram_policy_invalid':
 			case 'email_policy_invalid':
+			case 'webhook_policy_invalid':
 				return { status: 400, code: 'policy_invalid' } as const;
 		}
 	}
@@ -85,6 +95,24 @@ function telegramSettingsFailure(cause: unknown) {
 function emailSettingsFailure(cause: unknown) {
 	const { status, code } = settingsFailure(cause);
 	return fail(status, { emailSettingsError: code });
+}
+
+function webhookSettingsFailure(cause: unknown) {
+	const { status, code } = settingsFailure(cause);
+	return fail(status, { webhookSettingsError: code });
+}
+
+type WebhookEnv = Cloudflare.Env & {
+	WATCHLIST_WEBHOOK_RECEIVER?: Fetcher;
+	WATCHLIST_WEBHOOK_TARGET?: string;
+};
+
+function webhookReceiver(env: WebhookEnv) {
+	const { WATCHLIST_WEBHOOK_RECEIVER: binding, WATCHLIST_WEBHOOK_TARGET: target } = env;
+	return {
+		binding: isWatchlistWebhookBinding(binding) ? binding : undefined,
+		target: isWatchlistWebhookTarget(target) ? target : undefined
+	};
 }
 
 function emailBinding(env: Cloudflare.Env) {
@@ -160,10 +188,12 @@ export const load: PageServerLoad = async (event) => {
 	const discordCursors = event.url.searchParams.getAll('discordCursor');
 	const telegramCursors = event.url.searchParams.getAll('telegramCursor');
 	const emailCursors = event.url.searchParams.getAll('emailCursor');
+	const webhookCursors = event.url.searchParams.getAll('webhookCursor');
 	const binding = emailBinding(env);
+	const receiver = webhookReceiver(env);
 	const origin = deliveryOrigin(event.locals.authOrigin);
 	const key = await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY);
-	const [mock, discord, telegram, email] = await Promise.all([
+	const [mock, discord, telegram, email, webhook] = await Promise.all([
 		mockOverview(new PrivateWatchlistAlerts(env.DB, env.HISTORY), cursor),
 		deliveryOverview(
 			new PrivateWatchlistDiscordAlerts(env.DB, env.HISTORY, { key, origin }),
@@ -176,6 +206,10 @@ export const load: PageServerLoad = async (event) => {
 		deliveryOverview(
 			new PrivateWatchlistEmailAlerts(env.DB, env.HISTORY, { key, origin, binding }),
 			emailCursors
+		),
+		deliveryOverview(
+			new PrivateWatchlistWebhookAlerts(env.DB, env.HISTORY, { key, origin, ...receiver }),
+			webhookCursors
 		)
 	]);
 	return {
@@ -191,6 +225,11 @@ export const load: PageServerLoad = async (event) => {
 		emailLoadError: email.error,
 		emailCursor: emailCursors[0] ?? null,
 		emailBindingReady: binding !== undefined,
+		webhook: webhook.journal,
+		webhookLoadError: webhook.error,
+		webhookCursor: webhookCursors[0] ?? null,
+		webhookReceiverReady: receiver.binding !== undefined && receiver.target !== undefined,
+		webhookOperatorTarget: receiver.target ?? null,
 		deliveryVaultReady: key !== null,
 		deliveryHttpsReady: origin !== null,
 		deliveryFresh: freshPasskey(event),
@@ -437,6 +476,82 @@ export const actions = {
 			return { emailJournalNotice: (await alerts.advance()) ? 'advanced' : 'idle' } as const;
 		} catch {
 			return fail(503, { emailJournalError: 'unavailable' } as const);
+		}
+	},
+	webhookSave: async (event) => {
+		const { env, session } = ownerMutation(event);
+		if (!freshPasskey(event))
+			return fail(401, { webhookSettingsError: 'fresh_passkey_required' } as const);
+		const form = await event.request.formData().catch(() => null);
+		const targets = form?.getAll('target') ?? [];
+		const secrets = form?.getAll('secret') ?? [];
+		const [target] = targets;
+		const [secret] = secrets;
+		const operatorTarget = (env as WebhookEnv).WATCHLIST_WEBHOOK_TARGET;
+		if (
+			targets.length !== 1 ||
+			secrets.length !== 1 ||
+			!isWatchlistWebhookTarget(target) ||
+			typeof secret !== 'string' ||
+			(operatorTarget !== undefined && target !== operatorTarget)
+		)
+			return fail(400, { webhookSettingsError: 'destination_invalid' } as const);
+		try {
+			const key = await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY);
+			await new WebhookAlertConfiguration(env.DB, key).saveDestination({ target, secret }, session);
+			return { webhookSettingsNotice: 'destination_saved' } as const;
+		} catch (cause) {
+			return webhookSettingsFailure(cause);
+		}
+	},
+	webhookRemove: async (event) => {
+		const { env, session } = ownerMutation(event);
+		if (!freshPasskey(event))
+			return fail(401, { webhookSettingsError: 'fresh_passkey_required' } as const);
+		try {
+			const key = await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY);
+			await new WebhookAlertConfiguration(env.DB, key).removeDestination(session);
+			return { webhookSettingsNotice: 'destination_removed' } as const;
+		} catch (cause) {
+			return webhookSettingsFailure(cause);
+		}
+	},
+	webhookPolicy: async (event) => {
+		const { env, session } = ownerMutation(event);
+		if (!freshPasskey(event))
+			return fail(401, { webhookSettingsError: 'fresh_passkey_required' } as const);
+		const settings = await deliveryPolicy(event.request);
+		if (!settings) return fail(400, { webhookSettingsError: 'policy_invalid' } as const);
+		try {
+			const key = await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY);
+			await new WebhookAlertConfiguration(env.DB, key).configure(
+				settings.policy,
+				session,
+				settings.credentialVersion
+			);
+			return { webhookSettingsNotice: 'policy_saved' } as const;
+		} catch (cause) {
+			return webhookSettingsFailure(cause);
+		}
+	},
+	webhookAdvance: async (event) => {
+		const { env } = ownerMutation(event);
+		const origin = deliveryOrigin(event.locals.authOrigin);
+		const receiver = webhookReceiver(env);
+		if (!origin || !receiver.binding || !receiver.target)
+			return fail(409, { webhookJournalError: 'delivery_unavailable' } as const);
+		try {
+			const key = await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY);
+			const alerts = new PrivateWatchlistWebhookAlerts(env.DB, env.HISTORY, {
+				key,
+				origin,
+				...receiver
+			});
+			if (!(await alerts.overview()).canAdvance)
+				return fail(409, { webhookJournalError: 'delivery_unavailable' } as const);
+			return { webhookJournalNotice: (await alerts.advance()) ? 'advanced' : 'idle' } as const;
+		} catch {
+			return fail(503, { webhookJournalError: 'unavailable' } as const);
 		}
 	}
 } satisfies Actions;

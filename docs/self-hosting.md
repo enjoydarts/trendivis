@@ -138,6 +138,31 @@ In **Private watchlist analysis → Watchlist alert journal → Email delivery s
 
 Localhost HTTP supports saving and reviewing settings. Trendivis requires a configured HTTPS installation and a send binding to advance email delivery. Use synthetic addresses and Wrangler's local simulation when testing an email binding. [Cloudflare local email simulation](https://developers.cloudflare.com/email-service/observability/local-development/sending/)
 
+### Deliver private watchlist alerts by signed Webhook
+
+Use the private receiver Worker in `apps/web/wrangler.watchlist-webhook-receiver.jsonc`. It has its own D1 receipts database and its public endpoints are disabled in the example configuration. Add the Service binding to the web Worker for manual delivery and to the watchlist analysis Worker for scheduled delivery. Use a stable receiver ID of 1–64 characters made of lowercase letters and digits, with single hyphens allowed between groups. Give a different receiver a new ID. [Cloudflare Service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)
+
+```jsonc
+"vars": {
+  "WATCHLIST_WEBHOOK_TARGET": "private-signal-archive"
+},
+"services": [
+  {
+    "binding": "WATCHLIST_WEBHOOK_RECEIVER",
+    "service": "trendivis-watchlist-webhook-receiver",
+    "remote": false
+  }
+]
+```
+
+In the receiver configuration, set `WATCHLIST_WEBHOOK_TARGET` to the same ID and `WATCHLIST_WEBHOOK_ISSUER` to the app's exact HTTPS authentication origin. In the receiver's Worker secrets, set `WATCHLIST_WEBHOOK_SECRET` to 32 random bytes encoded as 43 unpadded Base64URL characters. Apply the receiver migration to its separate D1 database. For a local test installation, use synthetic keys and run the receiver migration with `pnpm --filter @trendivis/web exec wrangler d1 migrations apply DB --config wrangler.watchlist-webhook-receiver.jsonc --local`. [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/)
+
+Apply the app D1 migrations, sign in with a passkey, and open **Private watchlist analysis → Watchlist alert journal → Webhook delivery settings**. Enter the receiver ID and the same key. Trendivis encrypts them together and requires separate sharing permission. For scheduled delivery, the analysis Worker needs the app's `DB`, `HISTORY`, `MARKET_DATA_VAULT_KEY`, and HTTPS `AUTH_ORIGIN`, with `WATCHLIST_ALERTS_MODE` enabled. Localhost HTTP can save and review settings. Replacing the ID or key pauses sending and clears permission. If the installed receiver ID differs from the saved ID, delivery pauses until the owner saves the matching configuration and grants permission.
+
+The sender POSTs selected signal fields and a protected ranking link through the configured Service binding using `/internal/signal`. It signs the exact JSON bytes with HMAC-SHA-256. At signature verification, the receiver accepts a five-minute clock window on either side of its current time. It atomically records the event and its body hash in private D1. A valid retry for the same event with the same body returns the existing receipt. A conflicting body for that event is rejected. The delivery journal records receiver acceptance and the private receipt. Preserve existing receiver receipts during key rotation. **Cloudflare Email** and the other alert channels have independent settings and history.
+
+An alternative receiver can implement this wire format. The `Trendivis-Webhook-Key-Id` header is the lowercase SHA-256 of the decoded 32-byte key, `Trendivis-Webhook-Timestamp` is the canonical Unix time in seconds, and `Trendivis-Webhook-Event` is the scoped lowercase SHA-256 event ID. The signature header `Trendivis-Webhook-Signature` has the form `v1=<lowercase-hex>`. Compute HMAC over the UTF-8 string `trendivis.watchlist.webhook.v1\n<keyId>\n<timestamp>\n<eventId>\n` followed by the exact request body bytes. The reference receiver's successful response is HTTP 200 with JSON `{ "receipt": "<lowercase SHA-256 of the exact request body>" }`. Validate the expected issuer, target, event ID, and signed body before recording acceptance. The reference receiver expects the exact compact version-1 JSON emitted by `buildWatchlistWebhook`, including its property order, and a publication time before the end of the signed second. [Workers Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/)
+
 ## Maintain the installation
 
 - Open **Data connections** after signing in to add a J-Quants or EODHD key. The vault key encrypts these saved provider keys. Keep a secure backup of the vault key separate from D1. If that vault key is lost or replaced, re-enter the provider keys after configuring a new vault key.

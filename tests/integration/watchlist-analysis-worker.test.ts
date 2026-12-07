@@ -126,7 +126,8 @@ async function createFixture(
 			? [
 					'044_private_watchlist_discord',
 					'045_private_watchlist_telegram',
-					'047_private_watchlist_email_alerts'
+					'047_private_watchlist_email_alerts',
+					'048_private_watchlist_webhook_alerts'
 				]
 			: [])
 	]) {
@@ -218,7 +219,12 @@ async function createFixture(
 			overrides: Partial<
 				Pick<
 					WorkerEnv,
-					'AUTH_ORIGIN' | 'MARKET_DATA_VAULT_KEY' | 'WATCHLIST_ALERTS_MODE' | 'WATCHLIST_EMAIL'
+					| 'AUTH_ORIGIN'
+					| 'MARKET_DATA_VAULT_KEY'
+					| 'WATCHLIST_ALERTS_MODE'
+					| 'WATCHLIST_EMAIL'
+					| 'WATCHLIST_WEBHOOK_RECEIVER'
+					| 'WATCHLIST_WEBHOOK_TARGET'
 				>
 			> = {}
 		) {
@@ -436,7 +442,7 @@ test('an alert storage failure is logged while Cron continues preparation and ou
 	);
 });
 
-test('Cron recovers started sends even when the email binding was removed or Discord storage fails', async (t) => {
+test('Cron recovers started sends even when delivery bindings were removed or Discord storage fails', async (t) => {
 	const fixture = await createFixture(t, 'disabled', { alertTables: true, liveAlertTables: true });
 	const { db } = fixture;
 	const options = {
@@ -445,7 +451,7 @@ test('Cron recovers started sends even when the email binding was removed or Dis
 	};
 	await saveCapturedSignals(db, ['recovery']);
 	// An expired send with a durable start marker can only be reconciled as uncertain.
-	for (const destination of ['discord', 'telegram', 'email'] as const) {
+	for (const destination of ['discord', 'telegram', 'email', 'webhook'] as const) {
 		await db
 			.prepare(
 				`INSERT INTO private_watchlist_${destination}_alerts
@@ -462,6 +468,8 @@ test('Cron recovers started sends even when the email binding was removed or Dis
 		db.prepare('SELECT status FROM private_watchlist_telegram_alerts').first('status');
 	const emailStatus = () =>
 		db.prepare('SELECT status FROM private_watchlist_email_alerts').first('status');
+	const webhookStatus = () =>
+		db.prepare('SELECT status FROM private_watchlist_webhook_alerts').first('status');
 	let sends = 0;
 	const binding = {
 		async send() {
@@ -469,32 +477,47 @@ test('Cron recovers started sends even when the email binding was removed or Dis
 			return { messageId: '<unexpected@alerts.invalid>' };
 		}
 	};
-	await fixture.schedule(firstCron, { ...options, WATCHLIST_EMAIL: binding });
+	const receiver = {
+		async fetch() {
+			sends++;
+			return new Response(null, { status: 500 });
+		}
+	};
+	const transports = {
+		WATCHLIST_EMAIL: binding,
+		WATCHLIST_WEBHOOK_RECEIVER: receiver,
+		WATCHLIST_WEBHOOK_TARGET: 'local-receiver'
+	};
+	await fixture.schedule(firstCron, { ...options, ...transports });
 	assert.equal(await telegramStatus(), 'leased');
 	assert.equal(await emailStatus(), 'leased');
+	assert.equal(await webhookStatus(), 'leased');
 	await fixture.schedule(firstCron, {
 		...options,
 		AUTH_ORIGIN: 'http://localhost:5173',
-		WATCHLIST_EMAIL: binding,
+		...transports,
 		WATCHLIST_ALERTS_MODE: 'enabled'
 	});
 	assert.equal(await telegramStatus(), 'leased');
 	assert.equal(await emailStatus(), 'leased');
+	assert.equal(await webhookStatus(), 'leased');
 	await fixture.schedule(firstCron, {
 		...options,
 		MARKET_DATA_VAULT_KEY: 'invalid',
-		WATCHLIST_EMAIL: binding,
+		...transports,
 		WATCHLIST_ALERTS_MODE: 'enabled'
 	});
 	assert.equal(await telegramStatus(), 'leased');
 	assert.equal(await emailStatus(), 'leased');
+	assert.equal(await webhookStatus(), 'leased');
 
-	// A Discord storage failure must not block Telegram or email maintenance.
+	// A Discord storage failure must not block the other channels from recovering.
 	await db.prepare('DROP TABLE private_watchlist_discord_alerts').run();
 	const warning = t.mock.method(console, 'warn', () => {});
 	await fixture.schedule(firstCron, { ...options, WATCHLIST_ALERTS_MODE: 'enabled' });
 	assert.equal(await telegramStatus(), 'uncertain');
 	assert.equal(await emailStatus(), 'uncertain');
+	assert.equal(await webhookStatus(), 'uncertain');
 	assert.deepEqual(
 		warning.mock.calls.map(({ arguments: args }) => args),
 		[[{ event: 'watchlist_discord_schedule_failed' }]]
@@ -502,9 +525,10 @@ test('Cron recovers started sends even when the email binding was removed or Dis
 	await fixture.schedule(firstCron, {
 		...options,
 		WATCHLIST_ALERTS_MODE: 'enabled',
-		WATCHLIST_EMAIL: binding
+		...transports
 	});
 	assert.equal(await emailStatus(), 'uncertain');
+	assert.equal(await webhookStatus(), 'uncertain');
 	assert.equal(sends, 0);
 });
 

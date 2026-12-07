@@ -519,3 +519,152 @@ export const emailAlertDetails = {
 		acceptanceHelp: '履歴には Cloudflare の受け付けを記録します。受信箱への到着は未確認です。'
 	}
 };
+
+const webhookEn: typeof discordEn = {
+	settings: 'Webhook delivery settings',
+	history: 'Webhook delivery history',
+	credential: 'Webhook target',
+	credentialHelp:
+		'Enter the target name configured by your operator and its 32-byte signing key in unpadded base64url. Trendivis encrypts both values before saving.',
+	configured: 'Webhook destination saved',
+	unconfigured: 'No webhook destination saved',
+	saveDestination: 'Save webhook destination',
+	replaceDestination: 'Replace webhook destination',
+	removeDestination: 'Remove webhook destination',
+	pausedOnChange: 'Replacing or removing the destination pauses webhook delivery.',
+	enable: 'Enable webhook delivery',
+	sharing: 'Allow sending selected signal details to the webhook receiver',
+	sharingDetails:
+		'The configured receiver gets the symbol, market, strategy, signal direction and timestamps, score, grade, rank, watchlist coverage totals, up to three score components, and a link to the saved ranking.',
+	dailyLimit: 'Daily webhook delivery limit',
+	savePolicy: 'Save webhook delivery settings',
+	enabled: 'Webhook delivery enabled',
+	paused: 'Webhook delivery paused',
+	verify: 'Verify with a passkey to change webhook settings.',
+	httpsRequired: 'Live webhook delivery requires an HTTPS installation outside localhost.',
+	advance: 'Advance webhook delivery',
+	refresh: 'Refresh webhook history',
+	newest: 'Newest webhook alerts',
+	older: 'Older webhook alerts',
+	pages: 'Webhook history pages',
+	empty: 'No webhook delivery attempts have been recorded yet.',
+	emptyPage: 'No older webhook alerts.',
+	uncertain: 'Acceptance uncertain',
+	uncertainHelp:
+		'The receiver may have accepted this alert. Automatic retries stop when acceptance cannot be confirmed.',
+	delivered: 'Accepted by receiver',
+	deliveredAt: 'Webhook acceptance (JST)',
+	rateLimitedUntil: 'Webhook rate limit until (JST)',
+	activatedAt: 'Webhook delivery enabled at (JST)',
+	messageId: 'Private receipt',
+	reasons: {
+		daily_limit: 'The daily webhook delivery limit was reached.',
+		disabled: 'Webhook delivery was paused.',
+		delivery_retry: 'Webhook delivery encountered a temporary failure.',
+		delivery_failed: 'Webhook delivery failed.'
+	},
+	errors: {
+		fresh_passkey_required: 'Verify with your passkey and try again.',
+		stale_destination: 'The destination changed. Reload this page and review the sharing settings.',
+		destination_invalid: 'Enter the configured webhook target and a valid 32-byte signing key.',
+		policy_invalid:
+			'Use a whole-number daily limit from 1 to 50. Enabling delivery requires a saved destination and sharing permission.',
+		vault_unavailable: 'The webhook credential vault is temporarily unavailable.',
+		delivery_unavailable: 'Webhook delivery is paused or unavailable on this installation.',
+		invalid_cursor: 'This webhook history page is unavailable. Open the newest webhook alerts.',
+		unavailable: 'Webhook delivery settings or history are temporarily unavailable.'
+	},
+	notices: {
+		destination_saved: 'Webhook destination saved.',
+		destination_removed: 'Webhook destination removed.',
+		policy_saved: 'Webhook delivery settings saved.',
+		advanced: 'Webhook delivery history updated.',
+		idle: 'No webhook alert was processed.'
+	}
+};
+
+const webhookJa: typeof discordEn = {
+	settings: 'Webhook 配信設定',
+	history: 'Webhook 配信履歴',
+	credential: 'Webhook の対象名',
+	credentialHelp:
+		'運用者が指定した対象名と、パディングなしの base64url 形式で32バイトの署名鍵を入力してください。両方の値は暗号化して保存します。',
+	configured: 'Webhook の配信先を保存済み',
+	unconfigured: 'Webhook の配信先は未保存',
+	saveDestination: 'Webhook の配信先を保存',
+	replaceDestination: 'Webhook の配信先を置き換える',
+	removeDestination: 'Webhook の配信先を削除',
+	pausedOnChange: '配信先を置き換えたり削除したりすると、Webhook 配信が一時停止します。',
+	enable: 'Webhook 配信を有効にする',
+	sharing: '選択されたシグナルの情報を Webhook の受信側に送信することを許可する',
+	sharingDetails:
+		'設定済みの受信側に、銘柄コード、市場、戦略、シグナルの方向と日時、スコア、評価、順位、対象銘柄の集計、最大3項目のスコア内訳、保存済みランキングへのリンクを送信します。',
+	dailyLimit: 'Webhook の1日あたりの配信上限',
+	savePolicy: 'Webhook 配信設定を保存',
+	enabled: 'Webhook 配信は有効です',
+	paused: 'Webhook 配信は停止中です',
+	verify: 'Webhook 設定を変更するには、パスキーで本人確認を行ってください。',
+	httpsRequired: 'Webhook への実配信には、localhost 以外の HTTPS 環境が必要です。',
+	advance: 'Webhook 配信を進める',
+	refresh: 'Webhook 配信履歴を更新',
+	newest: '最新の Webhook 通知',
+	older: '過去の Webhook 通知',
+	pages: 'Webhook 配信履歴のページ',
+	empty: 'Webhook への配信試行はまだ記録されていません。',
+	emptyPage: 'これより前の Webhook 通知はありません。',
+	uncertain: '受け付けを確認できない',
+	uncertainHelp:
+		'受信側が通知を受け付けている可能性があります。確認できない場合、自動再試行は停止します。',
+	delivered: '受信側が受け付け済み',
+	deliveredAt: 'Webhook 受付日時（日本時間）',
+	rateLimitedUntil: 'Webhook の送信制限解除時刻（日本時間）',
+	activatedAt: 'Webhook 配信を有効にした日時（日本時間）',
+	messageId: '非公開の受領記録',
+	reasons: {
+		daily_limit: 'Webhook の1日あたりの配信上限に達しました。',
+		disabled: 'Webhook 配信が停止されました。',
+		delivery_retry: 'Webhook 配信で一時的なエラーが発生しました。',
+		delivery_failed: 'Webhook 配信に失敗しました。'
+	},
+	errors: {
+		fresh_passkey_required: 'パスキーで本人確認してから、もう一度お試しください。',
+		stale_destination:
+			'配信先が変更されました。このページを再読み込みして共有設定を見直してください。',
+		destination_invalid: '設定済みの Webhook の対象名と有効な32バイトの署名鍵を入力してください。',
+		policy_invalid:
+			'1日あたりの上限は1〜50の整数で入力してください。配信を有効にするには、配信先の保存と共有の許可が必要です。',
+		vault_unavailable: 'Webhook の認証情報を一時的に利用できません。',
+		delivery_unavailable: 'Webhook 配信は停止中か、この環境では利用できません。',
+		invalid_cursor: 'この Webhook 配信履歴は表示できません。最新の Webhook 通知を開いてください。',
+		unavailable: 'Webhook の配信設定または履歴を一時的に利用できません。'
+	},
+	notices: {
+		destination_saved: 'Webhook の配信先を保存しました。',
+		destination_removed: 'Webhook の配信先を削除しました。',
+		policy_saved: 'Webhook 配信設定を保存しました。',
+		advanced: 'Webhook 配信履歴を更新しました。',
+		idle: '処理された Webhook 通知はありません。'
+	}
+};
+
+export const webhookAlertMessages = { en: webhookEn, ja: webhookJa };
+export const webhookAlertDetails = {
+	en: {
+		secret: 'Webhook signing key',
+		bindingRequired:
+			'Webhook delivery requires the Cloudflare WATCHLIST_WEBHOOK_RECEIVER binding and a configured target.',
+		operatorTarget: 'Operator-configured target',
+		targetChanged:
+			'The saved destination differs from the operator target. Replace it to deliver alerts.',
+		acceptanceHelp: 'A private receipt records that the configured receiver accepted the alert.'
+	},
+	ja: {
+		secret: 'Webhook の署名鍵',
+		bindingRequired:
+			'Webhook 配信には Cloudflare の WATCHLIST_WEBHOOK_RECEIVER バインディングと対象名の設定が必要です。',
+		operatorTarget: '運用者が指定した対象名',
+		targetChanged:
+			'保存済みの配信先が運用者の指定と異なります。通知を配信するには、配信先を置き換えてください。',
+		acceptanceHelp: '非公開の受領記録は、設定済みの受信側が通知を受け付けたことを示します。'
+	}
+};

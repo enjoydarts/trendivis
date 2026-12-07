@@ -24,15 +24,17 @@ export interface LiveAlertPolicyStatus {
 	activatedAt: string | null;
 	rateLimitedUntil: string | null;
 	credentialVersion: number;
+	targetMatches?: boolean;
 }
 
 interface LivePolicyStatusRow extends Omit<
 	LiveAlertPolicyStatus,
-	'configured' | 'enabled' | 'sharingAllowed'
+	'configured' | 'enabled' | 'sharingAllowed' | 'targetMatches'
 > {
 	configured: number | null;
 	enabled: number;
 	sharingAllowed: number;
+	targetMatches?: number | null;
 }
 
 interface ConfigurationCheck {
@@ -73,15 +75,19 @@ export class LiveAlertConfiguration {
 		this.error = options.error;
 	}
 
-	async status(): Promise<LiveAlertPolicyStatus> {
+	async status(expectedTarget?: string): Promise<LiveAlertPolicyStatus> {
+		const targetColumn = this.targetColumn;
+		const checkTarget = targetColumn !== null && expectedTarget !== undefined;
 		try {
 			const row = await this.db
 				.prepare(
 					`SELECT (${credentialPresent}) AS configured, enabled, sharing_allowed AS sharingAllowed,
 					daily_limit AS dailyLimit, activated_at AS activatedAt, rate_limited_until AS rateLimitedUntil,
 					${this.location.credentialVersion} AS credentialVersion
+					${checkTarget ? `, ${targetColumn} = ? AS targetMatches` : ''}
 				FROM ${this.location.policy} WHERE id = 1`
 				)
+				.bind(...(checkTarget ? [expectedTarget] : []))
 				.first<LivePolicyStatusRow>();
 			if (!row) throw new Error('Live alert policy missing');
 			return {
@@ -91,25 +97,30 @@ export class LiveAlertConfiguration {
 				dailyLimit: row.dailyLimit,
 				activatedAt: row.activatedAt,
 				rateLimitedUntil: row.rateLimitedUntil,
-				credentialVersion: row.credentialVersion
+				credentialVersion: row.credentialVersion,
+				...(checkTarget ? { targetMatches: Boolean(row.targetMatches) } : {})
 			};
 		} catch {
 			throw this.error('vault_unavailable');
 		}
 	}
 
-	async active(): Promise<{
+	async active(expectedTarget?: string): Promise<{
 		plaintext: string;
 		revision: number;
 		credentialVersion: number;
 	} | null> {
+		const targetColumn = this.targetColumn;
+		const checkTarget = targetColumn !== null && expectedTarget !== undefined;
 		try {
 			const row = await this.db
 				.prepare(
 					`SELECT nonce,ciphertext,revision,${this.location.credentialVersion} AS credentialVersion
 				FROM ${this.location.policy}
-				WHERE id = 1 AND enabled = 1 AND sharing_allowed = 1 AND ${credentialPresent}`
+				WHERE id = 1 AND enabled = 1 AND sharing_allowed = 1 AND ${credentialPresent}
+				${checkTarget ? `AND ${targetColumn} = ?` : ''}`
 				)
+				.bind(...(checkTarget ? [expectedTarget] : []))
 				.first<ActiveLivePolicy>();
 			if (!row) return null;
 			if (!this.key) throw new Error('Live alert vault key missing');
@@ -128,7 +139,13 @@ export class LiveAlertConfiguration {
 		}
 	}
 
-	async save(value: string, session: PasskeySession): Promise<void> {
+	private get targetColumn() {
+		return 'targetColumn' in this.location ? this.location.targetColumn : null;
+	}
+
+	async save(value: string, session: PasskeySession, targetId?: string): Promise<void> {
+		const targetColumn = this.targetColumn;
+		if (targetColumn && !targetId) throw this.error('policy_invalid');
 		if (!this.key) throw this.error('vault_unavailable');
 		const nonce = crypto.getRandomValues(new Uint8Array(12));
 		let ciphertext: ArrayBuffer;
@@ -143,17 +160,20 @@ export class LiveAlertConfiguration {
 		}
 		await this.mutate(
 			`format_version = ?, nonce = ?, ciphertext = ?, enabled = 0, sharing_allowed = 0,
-				activated_at = NULL, rate_limited_until = NULL, ${this.location.credentialVersion} = ${this.location.credentialVersion} + 1`,
-			[formatVersion, nonce.buffer, ciphertext],
+				activated_at = NULL, rate_limited_until = NULL, ${this.location.credentialVersion} = ${this.location.credentialVersion} + 1
+				${targetColumn ? `, ${targetColumn} = ?` : ''}`,
+			[formatVersion, nonce.buffer, ciphertext, ...(targetColumn ? [targetId] : [])],
 			session,
 			true
 		);
 	}
 
 	async remove(session: PasskeySession): Promise<void> {
+		const targetColumn = this.targetColumn;
 		await this.mutate(
 			`format_version = NULL, nonce = NULL, ciphertext = NULL, enabled = 0, sharing_allowed = 0,
-				activated_at = NULL, rate_limited_until = NULL, ${this.location.credentialVersion} = ${this.location.credentialVersion} + 1`,
+				activated_at = NULL, rate_limited_until = NULL, ${this.location.credentialVersion} = ${this.location.credentialVersion} + 1
+				${targetColumn ? `, ${targetColumn} = NULL` : ''}`,
 			[],
 			session,
 			true

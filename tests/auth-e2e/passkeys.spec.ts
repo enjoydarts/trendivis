@@ -43,6 +43,7 @@ import {
 
 const setupKey = 'local-playwright-test-fixture-token-00001';
 const analysisWorkerKey = randomBytes(32).toString('base64url');
+const webhookTarget = 'browser-receiver';
 const api = '/api/v1/auth/';
 const protectedApi = '/api/v1/analysis/runs';
 const connectionApi = '/api/v1/market-connection';
@@ -1011,7 +1012,9 @@ test.beforeAll(async () => {
 			'--var',
 			'ANALYSIS_WORKER_KEY:' + analysisWorkerKey,
 			'--var',
-			'MARKET_DATA_VAULT_KEY:' + randomBytes(32).toString('base64')
+			'MARKET_DATA_VAULT_KEY:' + randomBytes(32).toString('base64'),
+			'--var',
+			'WATCHLIST_WEBHOOK_TARGET:' + webhookTarget
 		],
 		{ ...options, stdio: ['ignore', 'pipe', 'pipe'] }
 	);
@@ -2155,6 +2158,103 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await page.getByRole('button', { name: '日本語' }).click();
 		await expect(page.getByRole('region', { name: 'メール配信設定', exact: true })).toBeVisible();
 		await expect(page.getByRole('region', { name: 'メール配信履歴', exact: true })).toBeVisible();
+		await page.getByRole('button', { name: 'English' }).click();
+	});
+	await test.step('keeps the webhook signing key write-only and limits delivery to the installation receiver', async () => {
+		const url = origin + '/market-data/watchlist/analysis/alerts';
+		await page.goto(url);
+		const settings = page.getByRole('region', { name: 'Webhook delivery settings', exact: true });
+		const history = page.getByRole('region', { name: 'Webhook delivery history', exact: true });
+		const target = settings.getByLabel('Webhook target', { exact: true });
+		const signingKey = settings.getByLabel('Webhook signing key', { exact: true });
+		const secret = randomBytes(32).toString('base64url');
+		await expect(signingKey).toHaveAttribute('type', 'password');
+		const denied = await page.request.post(`${url}?/webhookSave`, {
+			headers: { origin: 'https://untrusted.invalid', accept: 'text/html' },
+			form: { target: webhookTarget, secret },
+			maxRedirects: 0
+		});
+		expect(denied.status()).toBe(403);
+		for (const invalidTarget of ['https://other-receiver.invalid/signals', 'another-receiver']) {
+			const invalid = await page.request.post(`${url}?/webhookSave`, {
+				headers: { origin, accept: 'text/html' },
+				form: { target: invalidTarget, secret },
+				maxRedirects: 0
+			});
+			expect(invalid.status()).toBe(400);
+			expect(await invalid.text()).not.toContain(secret);
+		}
+		await target.fill(webhookTarget);
+		await signingKey.fill(secret);
+		await settings.getByRole('button', { name: 'Save webhook destination', exact: true }).click();
+		await expect(settings.getByRole('status')).toHaveText('Webhook destination saved.');
+		await expect(target).toHaveValue('');
+		await expect(signingKey).toHaveValue('');
+		const response = await page.reload();
+		expect(response?.headers()['cache-control']).toContain('no-store');
+		expect(await page.content()).not.toContain(secret);
+		const enabled = settings.getByRole('checkbox', {
+			name: 'Enable webhook delivery',
+			exact: true
+		});
+		const consent = settings.getByRole('checkbox', {
+			name: 'Allow sending selected signal details to the webhook receiver',
+			exact: true
+		});
+		await expect(enabled).not.toBeChecked();
+		await expect(consent).not.toBeChecked();
+		await consent.check();
+		await enabled.check();
+		await settings
+			.getByRole('spinbutton', { name: 'Daily webhook delivery limit', exact: true })
+			.fill('4');
+		await settings
+			.getByRole('button', { name: 'Save webhook delivery settings', exact: true })
+			.click();
+		await expect(settings.getByRole('status')).toHaveText('Webhook delivery settings saved.');
+		await expect(
+			settings.getByText(
+				'Webhook delivery requires the Cloudflare WATCHLIST_WEBHOOK_RECEIVER binding and a configured target.',
+				{ exact: true }
+			)
+		).toBeVisible();
+		await expect(
+			history.getByText('No webhook delivery attempts have been recorded yet.', { exact: true })
+		).toBeVisible();
+		await expect(
+			history.getByRole('button', { name: 'Advance webhook delivery', exact: true })
+		).toHaveCount(0);
+		const advance = await page.request.post(`${url}?/webhookAdvance`, {
+			headers: { origin, accept: 'text/html' },
+			form: { advance: 'true' },
+			maxRedirects: 0
+		});
+		expect(advance.status()).toBe(409);
+		const oldGeneration = await settings.locator('input[name=credentialVersion]').inputValue();
+		await target.fill(webhookTarget);
+		await signingKey.fill(randomBytes(32).toString('base64url'));
+		await settings
+			.getByRole('button', { name: 'Replace webhook destination', exact: true })
+			.click();
+		await expect(settings.getByRole('status')).toHaveText('Webhook destination saved.');
+		await expect(enabled).not.toBeChecked();
+		await expect(consent).not.toBeChecked();
+		const stale = await page.request.post(`${url}?/webhookPolicy`, {
+			headers: { origin, accept: 'text/html' },
+			form: {
+				enabled: 'true',
+				sharingAllowed: 'true',
+				dailyLimit: '4',
+				credentialVersion: oldGeneration
+			},
+			maxRedirects: 0
+		});
+		expect(stale.status()).toBe(409);
+		await settings.getByRole('button', { name: 'Remove webhook destination', exact: true }).click();
+		await expect(settings.getByRole('status')).toHaveText('Webhook destination removed.');
+		await page.getByRole('button', { name: '日本語' }).click();
+		await expect(page.getByRole('region', { name: 'Webhook 配信設定', exact: true })).toBeVisible();
+		await expect(page.getByRole('region', { name: 'Webhook 配信履歴', exact: true })).toBeVisible();
 		await page.getByRole('button', { name: 'English' }).click();
 	});
 	await test.step('confirms full split coverage and queues a stored US stock with SOX', async () => {

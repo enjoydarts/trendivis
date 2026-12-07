@@ -8,6 +8,8 @@ import { PrivateWatchlistEmailAlerts } from './lib/server/v03/private-watchlist-
 import { isLiveAlertOrigin } from './lib/server/v03/private-watchlist-live-transport.ts';
 import { PrivateWatchlistOutcomes } from './lib/server/v03/private-watchlist-outcomes.ts';
 import { PrivateWatchlistTelegramAlerts } from './lib/server/v03/private-watchlist-telegram-alerts.ts';
+import { PrivateWatchlistWebhookAlerts } from './lib/server/v03/private-watchlist-webhook-alerts.ts';
+import type { WatchlistWebhookBinding } from './lib/server/v03/private-watchlist-webhook-transport.ts';
 import { PrivateWatchlistSchedule } from './lib/server/v03/watchlist-schedule.ts';
 
 interface WatchlistAnalysisMessage {
@@ -19,6 +21,8 @@ type WatchlistAnalysisEnv = Pick<Cloudflare.Env, 'DB' | 'HISTORY'> & {
 	WATCHLIST_OUTCOMES_MODE?: string;
 	WATCHLIST_ALERTS_MODE?: string;
 	WATCHLIST_EMAIL?: SendEmail;
+	WATCHLIST_WEBHOOK_RECEIVER?: WatchlistWebhookBinding;
+	WATCHLIST_WEBHOOK_TARGET?: string;
 	AUTH_ORIGIN?: string;
 	MARKET_DATA_VAULT_KEY?: string;
 	WATCHLIST_ANALYSIS_JOBS: Queue<WatchlistAnalysisMessage>;
@@ -68,12 +72,17 @@ export function createWatchlistAnalysisWorker(options: { now?: () => number } = 
 					? loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY).then(async (key) => {
 							if (!key) return;
 							const settings = { key, origin, now };
-							const [discord, telegram, email] = await Promise.allSettled([
+							const [discord, telegram, email, webhook] = await Promise.allSettled([
 								new PrivateWatchlistDiscordAlerts(env.DB, env.HISTORY, settings).advance(),
 								new PrivateWatchlistTelegramAlerts(env.DB, env.HISTORY, settings).advance(),
 								new PrivateWatchlistEmailAlerts(env.DB, env.HISTORY, {
 									...settings,
 									binding: env.WATCHLIST_EMAIL
+								}).advance(),
+								new PrivateWatchlistWebhookAlerts(env.DB, env.HISTORY, {
+									...settings,
+									binding: env.WATCHLIST_WEBHOOK_RECEIVER,
+									target: env.WATCHLIST_WEBHOOK_TARGET
 								}).advance()
 							]);
 							if (discord.status === 'rejected')
@@ -82,6 +91,8 @@ export function createWatchlistAnalysisWorker(options: { now?: () => number } = 
 								console.warn({ event: 'watchlist_telegram_schedule_failed' });
 							if (email.status === 'rejected')
 								console.warn({ event: 'watchlist_email_schedule_failed' });
+							if (webhook.status === 'rejected')
+								console.warn({ event: 'watchlist_webhook_schedule_failed' });
 						})
 					: undefined;
 			try {
