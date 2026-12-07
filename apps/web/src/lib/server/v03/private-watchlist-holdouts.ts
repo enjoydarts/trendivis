@@ -90,7 +90,6 @@ function invalidCursor(): never {
 
 function frozenCalendar(source: PrivateCohortSource, options: PrivateWatchlistHoldoutOptions) {
 	const { from, to, asOf } = source.parent.settings;
-	const { from: earliest, to: latest } = exchangeCalendarCoverage('JP');
 	const decisions = exchangeSessions('JP', from, to);
 	const last = decisions?.at(-1);
 	const first = decisions?.[0];
@@ -125,24 +124,11 @@ function frozenCalendar(source: PrivateCohortSource, options: PrivateWatchlistHo
 		);
 	}
 
-	const start = source.events.reduce(
-		(start, { eventDate }) =>
-			isProviderSession(eventDate) && eventDate < start && eventDate >= earliest
-				? eventDate
-				: start,
-		from
-	);
-	const extended = exchangeSessions('JP', start, latest);
-	if (!extended) return invalidSettings('The JP exchange calendar is unavailable');
-	const lastIndex = extended.findIndex(({ date }) => date === last.date);
-	const nextOpen = extended[lastIndex + 1]?.opensAt;
-	const endOfRange = new Date(Date.parse(to) + day - jstOffset).toISOString();
-	const decisionBefore = nextOpen && nextOpen < endOfRange ? nextOpen : endOfRange;
-	const calendar = extended.slice(0, lastIndex + 61);
+	const resolved = freezeProspectiveWatchlistCalendar(source, last.date);
+	if (!resolved) return invalidSettings('The JP exchange calendar is unavailable');
 	const evidence: CalendarEvidence = {
 		version: V03_PROSPECTIVE_HOLDOUT_VERSION,
-		decisionBefore,
-		calendar
+		...resolved
 	};
 	const settings: V03HoldoutSettings = {
 		firstSession: first.date,
@@ -154,7 +140,33 @@ function frozenCalendar(source: PrivateCohortSource, options: PrivateWatchlistHo
 	return { evidence, settings };
 }
 
-function holdoutEvents(source: PrivateCohortSource): V03ProspectiveHoldoutEvent[] {
+export function freezeProspectiveWatchlistCalendar(
+	source: PrivateCohortSource,
+	lastSession: string
+) {
+	const { from, to } = source.parent.settings;
+	const { from: earliest, to: latest } = exchangeCalendarCoverage('JP');
+	const start = source.events.reduce(
+		(start, { eventDate }) =>
+			isProviderSession(eventDate) && eventDate < start && eventDate >= earliest
+				? eventDate
+				: start,
+		from
+	);
+	const extended = exchangeSessions('JP', start, latest);
+	if (!extended) return null;
+	const lastIndex = extended.findIndex(({ date }) => date === lastSession);
+	if (lastIndex < 0) return null;
+	const nextOpen = extended[lastIndex + 1]?.opensAt;
+	const endOfRange = new Date(Date.parse(to) + day - jstOffset).toISOString();
+	const decisionBefore = nextOpen && nextOpen < endOfRange ? nextOpen : endOfRange;
+	const calendar = extended.slice(0, lastIndex + 61);
+	return { decisionBefore, calendar };
+}
+
+export function prospectiveWatchlistEvents(
+	source: PrivateCohortSource
+): V03ProspectiveHoldoutEvent[] {
 	return source.events.map((event) => ({
 		eventId: event.eventId,
 		score: event.score,
@@ -244,7 +256,7 @@ export class PrivateWatchlistHoldouts {
 				scoreThreshold,
 				costBps,
 				slippageBps,
-				events: holdoutEvents(source)
+				events: prospectiveWatchlistEvents(source)
 			},
 			settings
 		);

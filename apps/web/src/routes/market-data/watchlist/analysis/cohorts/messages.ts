@@ -265,3 +265,93 @@ const holdoutJa: typeof holdoutEn = {
 };
 
 export const holdoutMessages = { en: holdoutEn, ja: holdoutJa };
+
+const walkForwardEn = {
+	title: 'Walk-forward evaluation',
+	description:
+		'Save fixed rules for a historical replay of this comparison, then evaluate the saved plan.',
+	cadence:
+		'Each window uses 120 training sessions, a two-session gap, and 20 forward sessions. The last forward window is the terminal test.',
+	create: 'Save walk-forward plan',
+	evaluate: 'Evaluate saved plan',
+	open: 'Open saved plan',
+	planSaved: 'Walk-forward plan saved.',
+	evaluationSaved: 'Walk-forward evaluation saved.',
+	invalidLink: 'Select a valid walk-forward plan and its saved comparison.',
+	notFound: 'Walk-forward plan not found for this comparison.',
+	unavailable: 'The walk-forward plan could not be loaded or saved. Try again.',
+	legacySource:
+		'Run the comparison again with the same dates and settings to save it in the current format.',
+	shortRange:
+		'Choose a comparison with at least 182 consecutive JP trading sessions and a cutoff at or after the last decision session closes.',
+	windows: 'Planned windows',
+	window: 'Window',
+	leading: 'Unused leading sessions',
+	training: 'Training',
+	gapStart: 'Training gap starts',
+	earlyCutoff: 'Training outcomes available before (JST)',
+	forward: 'Forward decisions',
+	forwardCutoff: 'Forward outcomes as of (JST)',
+	trainingDecisions: 'Training decisions',
+	forwardDecisions: 'Forward decision count',
+	validationWindow: (index: string) => `Validation window ${index}`,
+	terminal: 'Terminal test',
+	validationAggregate: 'Validation aggregate',
+	validationHint:
+		'Each event and horizon counts once across the validation windows. The terminal test is reported separately.',
+	cutoffHint:
+		'Training uses outcomes witnessed before its gap opens. Every forward window uses the saved comparison cutoff. Holding periods can overlap, so returns across windows can be dependent.',
+	rulesHint: 'All windows use the same three criteria and inherited settings.',
+	createdAt: 'Plan saved at (JST)',
+	planId: 'Plan ID',
+	inherited: 'Inherited comparison settings',
+	details: 'Window details',
+	trainingResults: 'Training outcomes',
+	forwardResults: 'Forward outcomes'
+};
+
+const walkForwardJa: typeof walkForwardEn = {
+	title: 'ウォークフォワード評価',
+	description:
+		'保存済みの比較を過去データで再現します。まず固定した計画を保存し、続いてその計画を評価します。',
+	cadence:
+		'各期間は学習120取引日、間隔2取引日、先行評価20取引日で構成します。最後の先行評価期間が最終テストです。',
+	create: 'ウォークフォワード計画を保存',
+	evaluate: '保存済み計画を評価',
+	open: '保存済み計画を開く',
+	planSaved: 'ウォークフォワード計画を保存しました。',
+	evaluationSaved: 'ウォークフォワード評価を保存しました。',
+	invalidLink: '有効なウォークフォワード計画と元の保存済み比較を指定してください。',
+	notFound: 'この比較に対応するウォークフォワード計画が見つかりません。',
+	unavailable:
+		'ウォークフォワード計画を読み込み、または保存できませんでした。もう一度お試しください。',
+	legacySource: '同じ日付と設定で比較をもう一度実行し、現在の形式で保存してください。',
+	shortRange:
+		'連続する日本市場の取引日が182日以上あり、結果の基準日時が最後の判定日の引け以降となる比較を選んでください。',
+	windows: '計画した期間',
+	window: '期間',
+	leading: '対象に含めない先頭の取引日数',
+	training: '学習期間',
+	gapStart: '学習後の間隔の開始日',
+	earlyCutoff: '学習結果を使用できる締切（日本時間）',
+	forward: '先行評価の判定期間',
+	forwardCutoff: '先行評価の結果の基準日時（日本時間）',
+	trainingDecisions: '学習期間の判定数',
+	forwardDecisions: '先行評価の判定数',
+	validationWindow: (index: string) => `検証期間 ${index}`,
+	terminal: '最終テスト',
+	validationAggregate: '検証期間の集計',
+	validationHint:
+		'検証期間の集計では、同じイベントと保有期間の組み合わせを1回だけ数えます。最終テストの結果は別に表示します。',
+	cutoffHint:
+		'学習には、間隔の初日の寄り付きより前に確認済みの結果を使います。すべての先行評価に元の比較の基準日時を適用します。保有期間が重なると、期間ごとのリターンには同じ値動きが含まれます。',
+	rulesHint: 'すべての期間に、元の比較の設定と同じ3つの採用条件を適用します。',
+	createdAt: '計画の保存日時（日本時間）',
+	planId: '計画 ID',
+	inherited: '元の比較の設定',
+	details: '期間ごとの詳細',
+	trainingResults: '学習期間の結果',
+	forwardResults: '先行評価の結果'
+};
+
+export const walkForwardMessages = { en: walkForwardEn, ja: walkForwardJa };

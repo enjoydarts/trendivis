@@ -2763,6 +2763,67 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			await page.setViewportSize(viewport);
 		}
 	});
+
+	await test.step('save and evaluate a fixed walk-forward plan with separate terminal results', async () => {
+		await page.getByRole('button', { name: 'English' }).click();
+		await page.goto(origin + comparisonPath);
+		await page.getByLabel('First publication from', { exact: true }).fill('2025-07-01');
+		await page.getByLabel('First publication to', { exact: true }).fill('2026-05-22');
+		await page.getByLabel('Results as of (JST)', { exact: true }).fill('2026-05-28T19:00');
+		await page.getByRole('button', { name: 'Run comparison', exact: true }).click();
+		await expect(page).toHaveURL((url) =>
+			/^[a-f0-9]{64}$/.test(url.searchParams.get('report') ?? '')
+		);
+		const parent = new URL(page.url()).searchParams.get('report');
+		const region = page.getByRole('region', { name: 'Walk-forward evaluation', exact: true });
+		const save = region.getByRole('button', { name: 'Save walk-forward plan', exact: true });
+		const evaluate = region.getByRole('button', { name: 'Evaluate saved plan', exact: true });
+		await expect(evaluate).toHaveCount(0);
+		const foreign = await page.request.post(
+			`${origin}${comparisonPath}?/createWalkForward&report=${parent}`,
+			{ headers: { origin: 'https://untrusted.invalid' }, form: {}, maxRedirects: 0 }
+		);
+		expect(foreign.status()).toBe(403);
+		await save.click();
+		await expect(page).toHaveURL(
+			(url) =>
+				url.searchParams.get('report') === parent &&
+				/^[a-f0-9]{64}$/.test(url.searchParams.get('walkForward') ?? '')
+		);
+		const savedPlan = page.url();
+		await expect(evaluate).toBeVisible();
+		await expect(region.getByRole('heading', { name: 'Validation aggregate' })).toHaveCount(0);
+		await evaluate.click();
+		await expect(
+			region.getByRole('heading', { name: 'Validation aggregate', exact: true })
+		).toBeVisible();
+		await expect(region.getByRole('heading', { name: 'Terminal test', exact: true })).toBeVisible();
+		await expect(evaluate).toHaveCount(0);
+		await expect(page).toHaveURL(savedPlan);
+		const reloaded = await page.reload();
+		expect(reloaded?.headers()['cache-control']).toContain('no-store');
+		await expect(region.getByRole('heading', { name: 'Terminal test', exact: true })).toBeVisible();
+		if ((await page.locator('html').getAttribute('data-theme')) === 'dark') {
+			await page.getByRole('button', { name: 'Light theme' }).click();
+		}
+		await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+		await expect(region.getByRole('heading', { name: 'Validation aggregate' })).toBeVisible();
+		await page.getByRole('button', { name: 'Dark theme' }).click();
+		await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+		await page.getByRole('button', { name: '日本語' }).click();
+		await expect(
+			page
+				.getByRole('region', { name: 'ウォークフォワード評価', exact: true })
+				.getByRole('heading', { name: '検証期間の集計', exact: true })
+		).toBeVisible();
+		const viewport = page.viewportSize();
+		if (viewport) {
+			await page.setViewportSize({ width: 390, height: 844 });
+			expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+			await page.setViewportSize(viewport);
+		}
+	});
+
 	const removed = await page.request.post(origin + connectionApi, {
 		headers: { origin },
 		data: { action: 'remove', provider: 'eodhd' }

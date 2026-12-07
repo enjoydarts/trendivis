@@ -3,18 +3,31 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import { number, percent } from '$lib/ui';
 	import HoldoutResults from './HoldoutResults.svelte';
-	import { cohortMessages, holdoutMessages } from './messages';
+	import WalkForwardResults from './WalkForwardResults.svelte';
+	import { cohortMessages, holdoutMessages, walkForwardMessages } from './messages';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
 	let locale = $derived(data.locale);
 	let t = $derived(cohortMessages[locale]);
 	let h = $derived(holdoutMessages[locale]);
+	let wf = $derived(walkForwardMessages[locale]);
 	let compareForm = $derived(form && 'values' in form ? form : null);
 	let holdoutForm = $derived(form && 'holdoutValues' in form ? form : null);
 	let holdoutValues = $derived(holdoutForm?.holdoutValues);
 	let values = $derived(compareForm?.values ?? data.values);
 	let report = $derived(data.report);
+	let walkForward = $derived(data.walkForward);
+	let walkForwardCode = $derived(form?.walkForwardCode);
+	let walkForwardError = $derived(
+		walkForwardCode === 'private_walk_forward_range'
+			? wf.shortRange
+			: walkForwardCode === 'private_walk_forward_legacy_source'
+				? wf.legacySource
+				: walkForwardCode === 'unavailable' || data.walkForwardUnavailable
+					? wf.unavailable
+					: null
+	);
 	let holdout = $derived(data.holdout);
 	let validationFrom = $derived(
 		holdoutValues?.validationFrom ?? holdout?.evaluation.settings.validationFrom ?? ''
@@ -82,7 +95,16 @@
 		const params = new URLSearchParams({ report: parentId });
 		if (childId) params.set('holdout', childId);
 		if (before) params.set('holdoutBefore', before);
+		if (data.walkForwardId) params.set('walkForward', data.walkForwardId);
 		return `${route}?${params}#${anchor}` as const;
+	}
+
+	function walkForwardContext(parentId: string, planId?: string) {
+		const params = new URLSearchParams({ report: parentId });
+		if (data.holdout) params.set('holdout', data.holdout.id);
+		if (data.holdoutBefore) params.set('holdoutBefore', data.holdoutBefore);
+		if (planId) params.set('walkForward', planId);
+		return params;
 	}
 </script>
 
@@ -424,6 +446,50 @@
 		{/if}
 	{/if}
 
+	{#if report}
+		<section class="panel" id="walk-forward" aria-labelledby="walk-forward-title">
+			<div class="panel-head"><h2 id="walk-forward-title">{wf.title}</h2></div>
+			<div class="panel-body walk-forward-controls">
+				<p>{wf.description}</p>
+				<p class="muted">{wf.cadence}</p>
+				{#if walkForwardError}
+					<p role="alert" class="negative">{walkForwardError}</p>
+				{/if}
+				{#if walkForward}
+					<p role="status">{walkForward.report ? wf.evaluationSaved : wf.planSaved}</p>
+					<div class="walk-forward-actions">
+						{#if !walkForward.report}
+							<form
+								method="post"
+								action={`?/evaluateWalkForward&${walkForwardContext(report.id, walkForward.id)}#walk-forward`}
+							>
+								<button class="button" type="submit">{wf.evaluate}</button>
+							</form>
+						{/if}
+						{#if !data.walkForwardId}
+							<a
+								class="text-link"
+								href={resolve(
+									`${route}?${walkForwardContext(report.id, walkForward.id)}#walk-forward`
+								)}>{wf.open}</a
+							>
+						{/if}
+					</div>
+				{:else if !data.walkForwardUnavailable}
+					<form
+						method="post"
+						action={`?/createWalkForward&${walkForwardContext(report.id)}#walk-forward`}
+					>
+						<button class="button" type="submit">{wf.create}</button>
+					</form>
+				{/if}
+			</div>
+			{#if walkForward}
+				<WalkForwardResults review={walkForward} {locale} {stamp} settings={report.settings} />
+			{/if}
+		</section>
+	{/if}
+
 	<section class="panel" aria-labelledby="comparison-saved">
 		<div class="panel-head"><h2 id="comparison-saved">{t.saved}</h2></div>
 		{#if data.saved.length}
@@ -711,5 +777,19 @@
 		.filters label:has(input[type='datetime-local']) {
 			grid-column: 1 / -1;
 		}
+	}
+	.walk-forward-controls {
+		display: grid;
+		justify-items: start;
+		gap: 10px;
+	}
+	.walk-forward-controls p {
+		margin: 0;
+	}
+	.walk-forward-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 12px;
 	}
 </style>

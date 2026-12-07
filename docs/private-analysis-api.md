@@ -113,6 +113,14 @@ Open a saved Signal comparison and use **Chronological holdout**. Select the fir
 
 The training and validation periods purge any horizon whose planned exit reaches the next gap. The report compares all verified triggers, the scored subset, and scored signals with a qualifying pre-entry offline mock review. The results show the evidence coverage, purged and pending counts, net returns, and benchmark excess for 1, 5, 20, and 60 trading sessions. Saved holdout runs pin the comparison source, calendar, and settings. Reopen a saved variant from the same comparison to see its original results.
 
+### Walk-forward evaluation for saved comparisons
+
+Open an owner **Signal comparison** that covers at least 182 Japanese trading sessions. Use **Save walk-forward plan** to pin the comparison source, exchange calendar, fixed rules, and evaluation windows. Use **Evaluate saved plan** to produce and save the report. If the comparison uses a previous evidence format, run it again from the same settings to create a current-format comparison.
+
+Each fold has 120 training sessions, a two-session gap, and 20 forward decision sessions. The report pools decisions across the validation folds once each and shows the final 20-session test separately. All folds inherit the comparison's scoring, cost, and slippage settings. This is a historical evaluation of fixed rules. Its saved plan records when those rules were frozen for evaluation.
+
+Training statistics use labels witnessed before that fold's gap opens. Forward statistics use labels witnessed by the parent comparison's selected cutoff. Later 20- or 60-session labels can contribute to performance after the forward decision window has closed. Holding periods can overlap. The report shows signal counts, coverage, modeled returns and benchmark excess alongside unavailable evidence.
+
 ## Worker requests
 
 Configure `ANALYSIS_WORKER_KEY` as a distinct installation secret and send it in the request’s `Authorization: Bearer …` header. Use the installation origin and send JSON to the worker endpoints. The worker key authorizes discovery and the per-run commands. Owner sessions authorize the separate owner endpoints.

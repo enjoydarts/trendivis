@@ -2,8 +2,9 @@ import { error, fail, redirect } from '@sveltejs/kit';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
 import { PrivateWatchlistCohorts } from '$lib/server/v03/private-watchlist-cohorts.ts';
 import { PrivateWatchlistHoldouts } from '$lib/server/v03/private-watchlist-holdouts.ts';
+import { PrivateWatchlistWalkForward } from '$lib/server/v03/private-watchlist-walk-forward.ts';
 import { AnalysisRequestError } from '$lib/server/v03/workspace.ts';
-import { holdoutMessages } from './messages.ts';
+import { holdoutMessages, walkForwardMessages } from './messages.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -113,9 +114,46 @@ function settingsFrom(values: FormValues): ReportSettings | null {
 	return { from, to, asOf, direction, scoreThreshold, costBps, slippageBps };
 }
 
+function isReportId(value: string | undefined): value is string {
+	return value !== undefined && reportId.exec(value)?.[0] === value;
+}
+
+function walkForwardSelection(url: URL, invalid: string) {
+	const reports = url.searchParams.getAll('report');
+	const plans = url.searchParams.getAll('walkForward');
+	const [parentId] = reports;
+	const [planId] = plans;
+	if (
+		reports.length !== 1 ||
+		!isReportId(parentId) ||
+		plans.length > 1 ||
+		(planId !== undefined && !isReportId(planId))
+	)
+		error(400, invalid);
+	const context = new URLSearchParams({ report: parentId });
+	for (const key of ['holdout', 'holdoutBefore']) {
+		const values = url.searchParams.getAll(key);
+		if (values.length > 1 || (values.length === 1 && !isReportId(values[0]))) error(400, invalid);
+		if (values.length) context.set(key, values[0]);
+	}
+	return { parentId, planId, context };
+}
+
+function walkForwardFailure(cause: unknown, messages: (typeof walkForwardMessages)['en']) {
+	if (cause instanceof AnalysisRequestError) {
+		if (cause.code === 'private_walk_forward_range')
+			return fail(cause.status, { walkForwardCode: 'private_walk_forward_range' } as const);
+		if (cause.code === 'private_walk_forward_legacy_source')
+			return fail(cause.status, { walkForwardCode: 'private_walk_forward_legacy_source' } as const);
+		if (cause.status === 404) error(404, messages.notFound);
+	}
+	return fail(503, { walkForwardCode: 'unavailable' } as const);
+}
+
 export const load: PageServerLoad = async (event) => {
 	const { env } = requireMarketData(event);
 	const messages = holdoutMessages[event.locals.locale];
+	const walkMessages = walkForwardMessages[event.locals.locale];
 	const ids = event.url.searchParams.getAll('report');
 	const [id] = ids;
 	if (ids.length > 1 || (id !== undefined && !reportId.test(id)))
@@ -128,6 +166,10 @@ export const load: PageServerLoad = async (event) => {
 	const [holdoutBefore] = cursors;
 	if (cursors.length > 1 || (holdoutBefore !== undefined && (!id || !reportId.test(holdoutBefore))))
 		error(400, messages.invalidCursor);
+	const plans = event.url.searchParams.getAll('walkForward');
+	const [walkForwardId] = plans;
+	if (plans.length > 1 || (walkForwardId !== undefined && (!id || !isReportId(walkForwardId))))
+		error(400, walkMessages.invalidLink);
 	const store = new PrivateWatchlistCohorts(env.DB, env.HISTORY);
 	const [report, saved] = await Promise.all([id ? store.get(id) : null, store.list()]).catch(() =>
 		error(503, 'Comparison reports are unavailable')
@@ -151,6 +193,30 @@ export const load: PageServerLoad = async (event) => {
 		(!holdout || holdout.parentId !== id || holdout.sourceHash !== report?.sourceHash)
 	)
 		error(404, messages.notFound);
+	let walkForward = null;
+	let walkForwardUnavailable = false;
+	if (report) {
+		try {
+			walkForward = await new PrivateWatchlistWalkForward(env.DB, env.HISTORY).getPlan(
+				report.id,
+				walkForwardId
+			);
+		} catch (cause) {
+			if (walkForwardId) {
+				if (cause instanceof AnalysisRequestError && cause.status === 404)
+					error(404, walkMessages.notFound);
+				error(503, walkMessages.unavailable);
+			}
+			walkForwardUnavailable = true;
+		}
+		if (walkForwardId && (!walkForward || walkForward.id !== walkForwardId))
+			error(404, walkMessages.notFound);
+		if (
+			walkForward &&
+			(walkForward.parentId !== report.id || walkForward.sourceHash !== report.sourceHash)
+		)
+			error(404, walkMessages.notFound);
+	}
 	const values = report
 		? {
 				from: report.settings.from,
@@ -169,7 +235,10 @@ export const load: PageServerLoad = async (event) => {
 		saved: saved.slice(0, 20),
 		holdout,
 		savedHoldouts,
-		holdoutBefore
+		holdoutBefore,
+		walkForward,
+		walkForwardId,
+		walkForwardUnavailable
 	};
 };
 
@@ -243,5 +312,36 @@ export const actions = {
 			303,
 			`${event.url.pathname}?${new URLSearchParams({ report: parentId, holdout: id })}#holdout`
 		);
+	},
+	createWalkForward: async (event) => {
+		const { env } = requireMarketData(event);
+		if (event.request.headers.get('origin') !== event.locals.authOrigin?.origin)
+			error(403, 'Request origin does not match');
+		const messages = walkForwardMessages[event.locals.locale];
+		const { parentId, planId, context } = walkForwardSelection(event.url, messages.invalidLink);
+		if (planId !== undefined) error(400, messages.invalidLink);
+		let id: string;
+		try {
+			({ id } = await new PrivateWatchlistWalkForward(env.DB, env.HISTORY).createPlan(parentId));
+		} catch (cause) {
+			return walkForwardFailure(cause, messages);
+		}
+		context.set('walkForward', id);
+		redirect(303, `${event.url.pathname}?${context}#walk-forward`);
+	},
+	evaluateWalkForward: async (event) => {
+		const { env } = requireMarketData(event);
+		if (event.request.headers.get('origin') !== event.locals.authOrigin?.origin)
+			error(403, 'Request origin does not match');
+		const messages = walkForwardMessages[event.locals.locale];
+		const { parentId, planId, context } = walkForwardSelection(event.url, messages.invalidLink);
+		if (!planId) error(400, messages.invalidLink);
+		try {
+			await new PrivateWatchlistWalkForward(env.DB, env.HISTORY).evaluate(parentId, planId);
+		} catch (cause) {
+			return walkForwardFailure(cause, messages);
+		}
+		context.set('walkForward', planId);
+		redirect(303, `${event.url.pathname}?${context}#walk-forward`);
 	}
 } satisfies Actions;

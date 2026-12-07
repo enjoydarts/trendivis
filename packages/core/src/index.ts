@@ -44,9 +44,12 @@ export {
 	evaluateV03Backtest,
 	evaluateV03Holdout,
 	evaluateV03ProspectiveHoldout,
+	evaluateV03ProspectiveWalkForward,
+	planV03ProspectiveWalkForward,
 	summarizeV03ProspectiveCohorts,
 	V03_HOLDOUT_VERSION,
-	V03_PROSPECTIVE_HOLDOUT_VERSION
+	V03_PROSPECTIVE_HOLDOUT_VERSION,
+	V03_PROSPECTIVE_WALK_FORWARD_VERSION
 } from './v03-outcomes.ts';
 export type {
 	V03BacktestInput,
@@ -57,8 +60,11 @@ export type {
 	V03ProspectiveEvent,
 	V03ProspectiveHorizon,
 	V03ProspectiveHoldoutEvent,
+	V03ProspectiveHoldoutInput,
 	V03ProspectiveHoldoutReport,
-	V03ProspectiveOutcome
+	V03ProspectiveOutcome,
+	V03ProspectiveWalkForwardPlan,
+	V03ProspectiveWalkForwardReport
 } from './v03-outcomes.ts';
 export {
 	previewV03Notifications,

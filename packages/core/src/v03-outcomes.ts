@@ -205,7 +205,7 @@ export interface V03ProspectiveHoldoutEvent {
 	outcomes: readonly V03ProspectiveHoldoutOutcome[];
 }
 
-interface V03ProspectiveHoldoutInput extends OutcomeSettings {
+export interface V03ProspectiveHoldoutInput extends OutcomeSettings {
 	calendar: readonly Session[];
 	asOf: string;
 	decisionBefore: string;
@@ -236,6 +236,46 @@ export interface V03ProspectiveHoldoutReport extends OutcomeSettings {
 	evidence: V03ProspectiveHoldoutEvidence;
 	folds: (Omit<V03HoldoutFold, 'cohorts'> & { cohorts: V03ProspectiveHoldoutCohort[] })[];
 	embargoes: V03HoldoutEmbargo[];
+}
+
+export const V03_PROSPECTIVE_WALK_FORWARD_VERSION = 'prospective-witnessed-walk-forward-v1';
+const walkForwardTrainingSessions = 120;
+const walkForwardEmbargoSessions = 2;
+const walkForwardSessions = 20;
+
+interface V03ProspectiveWalkForwardWindow {
+	kind: 'validation' | 'terminal';
+	index: number;
+	trainingFrom: string;
+	trainingThrough: string;
+	embargoFrom: string;
+	forwardFrom: string;
+	forwardThrough: string;
+	trainingLabelsAsOf: string;
+}
+
+export interface V03ProspectiveWalkForwardPlan {
+	version: typeof V03_PROSPECTIVE_WALK_FORWARD_VERSION;
+	firstSession: string;
+	lastSession: string;
+	asOf: string;
+	decisionBefore: string;
+	trainingSessions: typeof walkForwardTrainingSessions;
+	embargoSessions: typeof walkForwardEmbargoSessions;
+	forwardSessions: typeof walkForwardSessions;
+	unusedLeadingSessions: number;
+	windows: V03ProspectiveWalkForwardWindow[];
+}
+
+export interface V03ProspectiveWalkForwardReport {
+	plan: V03ProspectiveWalkForwardPlan;
+	evidence: V03ProspectiveHoldoutEvidence;
+	folds: {
+		window: V03ProspectiveWalkForwardWindow;
+		training: V03ProspectiveHoldoutCohort[];
+		forward: V03ProspectiveHoldoutCohort[];
+	}[];
+	validation: V03ProspectiveHoldoutCohort[];
 }
 
 interface OutcomeSettings {
@@ -942,7 +982,7 @@ interface ProspectiveHoldoutDecision {
 
 function verifiedProspectiveDecisions(
 	input: V03ProspectiveHoldoutInput,
-	schedule: ReturnType<typeof holdoutSchedule>,
+	schedule: Pick<ReturnType<typeof holdoutSchedule>, 'calendar' | 'sessions' | 'indexes' | 'first'>,
 	asOf: string,
 	decisionBefore: string,
 	evidence: V03ProspectiveHoldoutEvidence
@@ -1062,6 +1102,28 @@ function summarizeProspectiveHoldoutCohort(
 	};
 }
 
+function prospectiveCohorts(
+	group: readonly ProspectiveHoldoutDecision[],
+	scoreThreshold: number,
+	exclusionOpen: string | null,
+	cutoff: string,
+	roundTripPct: number
+): V03ProspectiveHoldoutCohort[] {
+	const scored = group.filter(({ score }) => score !== null && score >= scoreThreshold);
+	const reviewed = scored.filter(({ reviewAt }) => reviewAt && reviewAt <= cutoff);
+	return [
+		summarizeProspectiveHoldoutCohort('trigger', group, exclusionOpen, cutoff, roundTripPct),
+		summarizeProspectiveHoldoutCohort('trigger_score', scored, exclusionOpen, cutoff, roundTripPct),
+		summarizeProspectiveHoldoutCohort(
+			'trigger_score_ai',
+			reviewed,
+			exclusionOpen,
+			cutoff,
+			roundTripPct
+		)
+	];
+}
+
 export function evaluateV03ProspectiveHoldout(
 	input: V03ProspectiveHoldoutInput,
 	settings: V03HoldoutSettings
@@ -1092,31 +1154,13 @@ export function evaluateV03ProspectiveHoldout(
 			({ decisionAt }) =>
 				decisionAt >= calendar[from].open! && decisionAt < (exclusionOpen ?? decisionBefore)
 		);
-		const scored = group.filter(({ score }) => score !== null && score >= scoreThreshold);
-		const reviewed = scored.filter(({ reviewAt }) => reviewAt && reviewAt <= cutoff);
 		return {
 			kind,
 			fromSession: calendar[from].date,
 			toSession: calendar[to].date,
 			labelAsOf: exclusionOpen ? cutoff : input.asOf,
 			observationCount: group.length,
-			cohorts: [
-				summarizeProspectiveHoldoutCohort('trigger', group, exclusionOpen, cutoff, roundTripPct),
-				summarizeProspectiveHoldoutCohort(
-					'trigger_score',
-					scored,
-					exclusionOpen,
-					cutoff,
-					roundTripPct
-				),
-				summarizeProspectiveHoldoutCohort(
-					'trigger_score_ai',
-					reviewed,
-					exclusionOpen,
-					cutoff,
-					roundTripPct
-				)
-			]
+			cohorts: prospectiveCohorts(group, scoreThreshold, exclusionOpen, cutoff, roundTripPct)
 		};
 	});
 	return {
@@ -1130,5 +1174,162 @@ export function evaluateV03ProspectiveHoldout(
 		evidence,
 		folds,
 		embargoes: holdoutEmbargoes(schedule, decisions)
+	};
+}
+
+type WalkForwardPlanInput = Pick<
+	V03ProspectiveWalkForwardPlan,
+	'firstSession' | 'lastSession' | 'asOf' | 'decisionBefore'
+> & { calendar: readonly Session[] };
+
+function walkForwardSchedule(input: WalkForwardPlanInput) {
+	const { firstSession, lastSession } = input;
+	const asOf = instant(input.asOf);
+	const decisionBefore = instant(input.decisionBefore);
+	const calendar = marketDays(input.calendar);
+	const indexes = new Map(calendar.map(({ date }, index) => [date, index]));
+	const first = indexes.get(firstSession) ?? -1;
+	const last = indexes.get(lastSession) ?? -1;
+	const lastClose = calendar[last]?.close;
+	const nextOpen = calendar[last + 1]?.open;
+	if (
+		!asOf ||
+		!decisionBefore ||
+		first < 0 ||
+		last < first ||
+		lastClose > asOf ||
+		decisionBefore <= lastClose ||
+		(nextOpen && decisionBefore > nextOpen) ||
+		calendar
+			.slice(first, last + 1)
+			.some(({ open }, index) => !open || (index > 0 && open <= calendar[first + index - 1].close))
+	) {
+		throw new Error('Invalid walk-forward plan calendar, session range or cutoff');
+	}
+
+	const windows: V03ProspectiveWalkForwardWindow[] = [];
+	let forwardThrough = last;
+	for (;;) {
+		const forwardFrom = forwardThrough - walkForwardSessions + 1;
+		const embargoFrom = forwardFrom - walkForwardEmbargoSessions;
+		const trainingFrom = embargoFrom - walkForwardTrainingSessions;
+		if (trainingFrom < first) break;
+		windows.push({
+			kind: forwardThrough === last ? 'terminal' : 'validation',
+			index: 0,
+			trainingFrom: calendar[trainingFrom].date,
+			trainingThrough: calendar[embargoFrom - 1].date,
+			embargoFrom: calendar[embargoFrom].date,
+			forwardFrom: calendar[forwardFrom].date,
+			forwardThrough: calendar[forwardThrough].date,
+			trainingLabelsAsOf: instantBefore(calendar[embargoFrom].open!)
+		});
+		forwardThrough = forwardFrom - 1;
+	}
+	if (windows.length < 3)
+		throw new Error('A walk-forward plan needs two validation windows and one terminal window');
+	windows.reverse();
+	windows.forEach((window, index) => {
+		window.index = index + 1;
+	});
+
+	const plan: V03ProspectiveWalkForwardPlan = {
+		version: V03_PROSPECTIVE_WALK_FORWARD_VERSION,
+		firstSession,
+		lastSession,
+		asOf,
+		decisionBefore,
+		trainingSessions: walkForwardTrainingSessions,
+		embargoSessions: walkForwardEmbargoSessions,
+		forwardSessions: walkForwardSessions,
+		unusedLeadingSessions: indexes.get(windows[0].trainingFrom)! - first,
+		windows
+	};
+	return {
+		plan,
+		calendar,
+		indexes,
+		first,
+		sessions: new Map(calendar.map((day) => [day.date, day]))
+	};
+}
+
+export function planV03ProspectiveWalkForward(
+	input: WalkForwardPlanInput
+): V03ProspectiveWalkForwardPlan {
+	return walkForwardSchedule(input).plan;
+}
+
+function sameFields<T extends object>(expected: T, supplied: T): boolean {
+	return Object.keys(expected).every(
+		(key) => expected[key as keyof T] === supplied[key as keyof T]
+	);
+}
+
+export function evaluateV03ProspectiveWalkForward(
+	input: V03ProspectiveHoldoutInput,
+	pinnedPlan: V03ProspectiveWalkForwardPlan
+): V03ProspectiveWalkForwardReport {
+	if (!validSettings(input)) throw new Error('Invalid walk-forward score threshold or costs');
+	const schedule = walkForwardSchedule({
+		calendar: input.calendar,
+		firstSession: pinnedPlan.firstSession,
+		lastSession: pinnedPlan.lastSession,
+		asOf: input.asOf,
+		decisionBefore: input.decisionBefore
+	});
+	const { plan, sessions } = schedule;
+	const { windows, ...policy } = plan;
+	const { windows: pinnedWindows, ...pinnedPolicy } = pinnedPlan;
+	if (
+		!sameFields(policy, pinnedPolicy) ||
+		pinnedWindows.length !== windows.length ||
+		!windows.every((window, index) => sameFields(window, pinnedWindows[index]))
+	) {
+		throw new Error('Walk-forward plan does not match the evaluation calendar or cutoff');
+	}
+
+	const evidence: V03ProspectiveHoldoutEvidence = {
+		sourceEvents: input.events.length,
+		verified: 0,
+		unverifiedPublication: 0,
+		unverifiedEntry: 0,
+		outsideWindow: 0
+	};
+	const { asOf, decisionBefore } = plan;
+	const decisions = verifiedProspectiveDecisions(input, schedule, asOf, decisionBefore, evidence);
+	const { scoreThreshold, costBps, slippageBps } = input;
+	const roundTripPct = (costBps + slippageBps) / 100;
+	const validationDecisions: ProspectiveHoldoutDecision[] = [];
+	const folds = windows.map((window, index) => {
+		const trainingFrom = sessions.get(window.trainingFrom)!.open!;
+		const embargo = sessions.get(window.embargoFrom)!.open!;
+		const forwardFrom = sessions.get(window.forwardFrom)!.open!;
+		const nextWindow = windows[index + 1];
+		const forwardBefore = nextWindow ? sessions.get(nextWindow.forwardFrom)!.open! : decisionBefore;
+		const training = decisions.filter(
+			({ decisionAt }) => decisionAt >= trainingFrom && decisionAt < embargo
+		);
+		const forward = decisions.filter(
+			({ decisionAt }) => decisionAt >= forwardFrom && decisionAt < forwardBefore
+		);
+		if (window.kind === 'validation') validationDecisions.push(...forward);
+		return {
+			window,
+			training: prospectiveCohorts(
+				training,
+				scoreThreshold,
+				embargo,
+				window.trainingLabelsAsOf,
+				roundTripPct
+			),
+			forward: prospectiveCohorts(forward, scoreThreshold, null, asOf, roundTripPct)
+		};
+	});
+	return {
+		plan,
+		evidence,
+		folds,
+		validation: prospectiveCohorts(validationDecisions, scoreThreshold, null, asOf, roundTripPct)
 	};
 }
