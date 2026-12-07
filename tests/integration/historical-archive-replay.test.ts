@@ -18,9 +18,12 @@ import {
 	type HistoricalArchiveReplay
 } from '../../apps/web/src/lib/server/v03/historical-archive-replay.ts';
 
+import { evaluateHistoricalArchiveOutcomes } from '../../apps/web/src/lib/server/v03/historical-archive-outcomes.ts';
+
 const a = 'jquants:000A0';
 const b = 'jquants:000B0';
 const c = 'jquants:000C0';
+const d = 'jquants:000D0';
 const topix = 'jquants:TOPIX';
 const earlierDate = '2026-12-01';
 const laterDate = '2026-12-02';
@@ -28,6 +31,7 @@ const minted: Readonly<Record<string, number>> = {
 	[a]: 0.0008,
 	[b]: 0.0004,
 	[c]: 0.0012,
+	[d]: 0.001,
 	[topix]: 0.0002
 };
 const timeStep = (hours: number, minutes = 0) => (hours * 60 + minutes) * 60_000;
@@ -54,7 +58,11 @@ function wires() {
 	const calendar = schedule;
 	const laterIndex = calendar.findIndex(({ date }) => date === laterDate);
 	const firstIndex = laterIndex - 301;
-	function build(date: string, roster: string[]): MarketAnalysisInput {
+	function build(
+		date: string,
+		roster: string[],
+		transform = (_id: string, bar: Bar) => bar
+	): MarketAnalysisInput {
 		const end = calendar.findIndex((day) => day.date === date);
 		const sessions = calendar.slice(end - 300, end + 1);
 		assert.equal(sessions.length, 301);
@@ -62,7 +70,7 @@ function wires() {
 			sessions.map(({ date: session, closesAt }, offset): Bar => {
 				const globalIndex = end - 300 - firstIndex + offset;
 				const close = 1000 * (1 + minted[id]) ** globalIndex;
-				return {
+				return transform(id, {
 					session,
 					availableAt: new Date(Date.parse(closesAt) + timeStep(1, 31)).toISOString(),
 					revision: `synthetic-archive:${id}:${session}`,
@@ -75,7 +83,7 @@ function wires() {
 					basis: 'raw',
 					adjustedClose: null,
 					adjustment: { factor: 1, kind: 'none' }
-				};
+				});
 			});
 		return {
 			as_of: `${date}T09:00:00.000Z`,
@@ -89,6 +97,7 @@ function wires() {
 		};
 	}
 	return {
+		build,
 		earlier: build(earlierDate, [c, a, b]),
 		later: build(laterDate, [b, a]),
 		gap: build('2026-12-04', [a, b])
@@ -471,3 +480,144 @@ test(
 		assertHistoricalRanks(result, earlier, later, inputs);
 	}
 );
+
+test('evaluates each archive horizon from its first whole sealed price path', async () => {
+	const schedule = exchangeSessions('JP', '2026-11-09', '2026-11-18');
+	assert.ok(schedule);
+	const { build } = wires();
+	const decision = '2026-11-10';
+	const entry = '2026-11-11';
+	const fiveDayExit = '2026-11-17';
+	const correction = '2026-11-18';
+	const quotes: Record<string, [number, number]> = {
+		[entry]: [100, 110],
+		'2026-11-12': [55, 56],
+		'2026-11-13': [56, 58],
+		'2026-11-16': [58, 59],
+		[fiveDayExit]: [59, 60]
+	};
+	const inputs = schedule.map(({ date, closesAt }, index) =>
+		archived(
+			build(date, date <= decision ? [a, b, c, d] : [a, c, d], (id, bar) => {
+				const { session } = bar;
+				if (id === topix) {
+					const close = session === fiveDayExit ? 102 : 100;
+					return { ...bar, open: 100, close, high: close + 1, low: 99 };
+				}
+				if (id === c && session === entry) {
+					return { ...bar, open: 106, high: 106, low: 106, close: 106 };
+				}
+				if (id === d && session === fiveDayExit) {
+					return { ...bar, open: bar.close, high: bar.close, low: bar.close };
+				}
+				const quote = id === a ? quotes[session] : undefined;
+				if (!quote) return bar;
+				const [open, confirmedClose] = quote;
+				const corrected = date === correction && session === fiveDayExit;
+				const close = corrected ? 70 : confirmedClose;
+				return {
+					...bar,
+					open,
+					close,
+					high: Math.max(open, close) + 1,
+					low: Math.min(open, close) - 1,
+					availableAt: corrected
+						? new Date(Date.parse(closesAt) + timeStep(1, 31)).toISOString()
+						: bar.availableAt,
+					adjustment: session === '2026-11-12' ? { factor: 0.5, kind: 'split' } : bar.adjustment
+				};
+			}),
+			String(index)
+		)
+	);
+	const calls: string[] = [];
+	async function calculate(wire: MarketAnalysisInput) {
+		calls.push(wire.calendar.at(-1)!.date);
+		const receipt = syntheticReceipt(wire);
+		if (wire.calendar.at(-1)!.date === decision) {
+			for (const { id, bars } of wire.instruments) {
+				const snapshots = receipt.snapshots[id];
+				snapshots.at(-2)!.features.donchian_high_20 = bars.at(-2)!.close! + 1;
+				snapshots.at(-1)!.features.donchian_high_20 = bars.at(-1)!.close! - 1;
+				snapshots.at(-1)!.features.rvol_20 = 3;
+			}
+		}
+		return receipt;
+	}
+	const options = {
+		decisionFrom: decision,
+		decisionThrough: decision,
+		labelAsOf: correction + 'T09:00:00.000Z'
+	};
+	const report = await evaluateHistoricalArchiveOutcomes(inputs, calculate, options);
+	assert.deepEqual(calls, ['2026-11-09', decision]);
+	assert.equal(report.version, 2);
+	assert.equal(report.mode, 'archived_outcomes');
+	assert.equal(
+		report.decisions.length,
+		new Set(report.decisions.map(({ event }) => event.event_id)).size
+	);
+
+	const breakout = (id: string) =>
+		report.decisions.find(
+			({ event }) => event.instrument_id === id && event.strategy_id === 'breakout_20'
+		)!.event.event_id;
+	const first = report.rows.find(
+		({ eventId, horizon }) => eventId === breakout(a) && horizon === 1
+	)!;
+	const fifth = report.rows.find(
+		({ eventId, horizon }) => eventId === breakout(a) && horizon === 5
+	)!;
+	assert.equal(first.status, 'complete');
+	assert.equal(first.entrySession, entry);
+	assert.equal(first.exitSession, entry);
+	assert.equal(first.directionalReturnPct, 10);
+	assert.equal(first.benchmarkExcessPct, 10);
+	assert.equal(first.label?.frameId, inputs[2].frameId);
+	assert.equal(first.label?.inputSha256, hash(inputs[2].bytes));
+	assert.equal(fifth.status, 'complete');
+	assert.equal(fifth.exitSession, fiveDayExit);
+	assert.equal(fifth.directionalReturnPct, 20);
+	assert.equal(fifth.benchmarkExcessPct, 18);
+	const fiveDayFrame = inputs[schedule.findIndex(({ date }) => date === fiveDayExit)];
+	assert.equal(fifth.label?.inputSha256, hash(fiveDayFrame.bytes));
+	assert.equal(fifth.closeToClosePct, null);
+	assert.equal(
+		report.rows.find(({ eventId, horizon }) => eventId === breakout(b) && horizon === 1)?.status,
+		'missing'
+	);
+	assert.equal(
+		report.rows.find(({ eventId, horizon }) => eventId === breakout(c) && horizon === 1)?.reason,
+		'tradeability_unverified'
+	);
+	assert.equal(
+		report.rows.find(({ eventId, horizon }) => eventId === breakout(a) && horizon === 20)?.status,
+		'pending'
+	);
+
+	const exitUnverified = report.rows.find(
+		({ eventId, horizon }) => eventId === breakout(d) && horizon === 5
+	);
+	assert.equal(exitUnverified?.status, 'censored');
+	assert.equal(exitUnverified?.reason, 'tradeability_unverified');
+	assert.equal(exitUnverified?.label?.inputSha256, hash(fiveDayFrame.bytes));
+
+	const earlyReport = await evaluateHistoricalArchiveOutcomes(inputs, calculate, {
+		...options,
+		labelAsOf: entry + 'T08:59:59.999999Z'
+	});
+	assert.equal(
+		earlyReport.rows.find(({ eventId, horizon }) => eventId === breakout(a) && horizon === 1)
+			?.reason,
+		'awaiting_sealed_frame'
+	);
+	const widerReport = await evaluateHistoricalArchiveOutcomes(inputs, calculate, {
+		...options,
+		decisionThrough: entry
+	});
+	assert.deepEqual(
+		widerReport.rows.find(({ eventId, horizon }) => eventId === breakout(a) && horizon === 1),
+		first
+	);
+	assert.deepEqual(await evaluateHistoricalArchiveOutcomes(inputs, calculate, options), report);
+});

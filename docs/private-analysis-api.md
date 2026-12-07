@@ -71,6 +71,20 @@ pnpm analysis:historical "$prior_frame" "$current_frame" > replay.json
 
 The command pins the local Docker image by ID and runs with networking disabled. It reads the saved exports and writes the replay JSON to standard output. The JSON records the worker image ID, feature and strategy versions, each frame and its preceding frame when available, the selected roster, scores, ranks, and events. Each frame's ID comes from its filename, and a SHA-256 digest identifies the input bytes. Ranks and events describe the selected roster for that date.
 
+### Evaluate archived signals locally
+
+To evaluate outcomes, supply the inclusive Japanese trading-date range and a UTC label cutoff. Pass the frame immediately preceding the decision window, every frame inside it, and any available consecutive frames through the label period. The decision window supports up to 60 trading sessions.
+
+```sh
+pnpm analysis:historical --decision-from 2026-11-10 --decision-through 2026-11-10 \
+  --label-as-of 2026-11-18T08:00:00Z \
+  "$prior_frame" "$decision_frame" "$label_frame" > archived-outcomes.json
+```
+
+Append intermediate and later export paths in chronological order to cover longer holdings. The version 2 report evaluates the first observable occurrence of each signal in the supplied sequence. It uses the next trading open and checks outcomes after 1, 5, 20, and 60 trading sessions. Each horizon takes the stock and TOPIX prices from the earliest eligible frame that covers the full holding period. The report records the individual decision and label frame, their input digests, the exchange calendar digest, and the software versions.
+
+Missing price paths, pending labels, and unevaluable executions have distinct results. The archive can establish observations only for its selected roster and cutoffs. The report uses zero transaction costs and slippage and leaves the signal-date close-to-close metric empty. Keep the export files and generated report private. File validation and input digests establish what the command evaluated. Use owner exports from an installation you trust.
+
 ### Historical replay in the fixture workbench
 
 On a completed fixture run in `/analysis`, select **Use dated synthetic roster** before evaluating the backtest. The equivalent request is `POST /api/v1/analysis/backtests` with the fixture `runKey` and `historicalUniverse: true`. It preserves the run's frozen feature inputs and models documented removals from the synthetic universe. Each trading day's ranks use that day's roster and available inputs. Rank-based crossings use the preceding trading day's independently calculated ranks. The evaluation flags holding periods that reach a modeled delisting, while retaining evaluable earlier horizons. The result links to a saved fixture report, including the synthetic roster and configuration version.

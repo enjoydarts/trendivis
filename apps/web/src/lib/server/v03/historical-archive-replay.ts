@@ -22,7 +22,7 @@ export interface ArchivedReplayInput {
 	bytes: Uint8Array;
 }
 
-interface HistoricalArchiveFrame {
+export interface HistoricalArchiveFrame {
 	frameId: string;
 	inputSha256: string;
 	session: string;
@@ -30,6 +30,16 @@ interface HistoricalArchiveFrame {
 	previousFrameId: string | null;
 	roster: string[];
 	analysis: V03MarketAnalysis;
+}
+
+export interface ValidatedHistoricalArchiveFrame {
+	frameId: string;
+	inputSha256: string;
+	session: string;
+	asOf: string;
+	cutoff: string;
+	roster: string[];
+	wire: MarketAnalysisInput;
 }
 
 export interface HistoricalArchiveReplay {
@@ -149,60 +159,87 @@ function readArchive(bytes: Uint8Array, now: string) {
 	return { wire, session: day.date, cutoff, roster: [...ids].sort() };
 }
 
+export async function* readHistoricalArchiveFrames(
+	inputs: AsyncIterable<ArchivedReplayInput> | Iterable<ArchivedReplayInput>,
+	now: string,
+	maxInputBytes = Infinity
+): AsyncIterable<ValidatedHistoricalArchiveFrame> {
+	const seen = new Set<string>();
+	let prior: { session: string; cutoff: string } | undefined;
+	for await (const { frameId, bytes } of inputs) {
+		if (typeof frameId !== 'string' || !frameIdPattern.test(frameId) || seen.has(frameId))
+			invalidFrame('invalid or duplicate frame identifier');
+		seen.add(frameId);
+		if (!(bytes instanceof Uint8Array)) invalidFrame('expected encoded input bytes');
+		if (bytes.byteLength > maxInputBytes) invalidFrame('input exceeds the size limit');
+		const source = new Uint8Array(bytes);
+		const { wire, session, cutoff, roster } = readArchive(source, now);
+		if (prior && (wire.calendar.at(-2)?.date !== prior.session || cutoff <= prior.cutoff))
+			invalidFrame('expected the next trading session with a later cutoff');
+		prior = { session, cutoff };
+		yield {
+			frameId,
+			inputSha256: await sha256(source),
+			session,
+			asOf: wire.as_of,
+			cutoff,
+			roster,
+			wire
+		};
+	}
+}
+
+export async function analyzeHistoricalArchiveFrame(
+	{ frameId, inputSha256, session, asOf, roster, wire }: ValidatedHistoricalArchiveFrame,
+	calculate: (input: MarketAnalysisInput) => Promise<unknown>,
+	previous?: { chunk: V03MarketChunk; frameId: string }
+): Promise<{ frame: HistoricalArchiveFrame; chunk: V03MarketChunk }> {
+	const result = record(await calculate(structuredClone(wire)));
+	const { histories, failures } = acceptPrivateFeatures(
+		roster.map((id) => ({ id, market: 'JP' })),
+		wire,
+		result.snapshots,
+		record(result.failures)
+	);
+	if (Object.keys(failures).length)
+		throw new Error('Offline feature calculation failed for the archived roster');
+	const chunk = prepareV03MarketChunk({
+		market: 'JP',
+		session,
+		asOf,
+		sessions: wire.calendar.map(({ date }) => date),
+		config: V03_ANALYSIS_CONFIG,
+		instruments: wire.instruments.map(({ id, bars }) => ({
+			instrument_id: id,
+			bars,
+			snapshots: histories[id]
+		}))
+	});
+	return {
+		frame: {
+			frameId,
+			inputSha256,
+			session,
+			asOf,
+			previousFrameId: previous?.frameId ?? null,
+			roster,
+			analysis: finalizeV03HistoricalMarket(chunk, previous?.chunk)
+		},
+		chunk
+	};
+}
+
 export async function replayHistoricalArchive(
 	inputs: AsyncIterable<ArchivedReplayInput> | Iterable<ArchivedReplayInput>,
 	calculate: (input: MarketAnalysisInput) => Promise<unknown>
 ): Promise<HistoricalArchiveReplay> {
 	const now = utcInstant(new Date().toISOString())!;
 	const frames: HistoricalArchiveFrame[] = [];
-	const seen = new Set<string>();
-	let previous: V03MarketChunk | undefined;
-	for await (const { frameId, bytes } of inputs) {
-		if (typeof frameId !== 'string' || !frameIdPattern.test(frameId) || seen.has(frameId))
-			invalidFrame('invalid or duplicate frame identifier');
-		seen.add(frameId);
-		if (!(bytes instanceof Uint8Array)) invalidFrame('expected encoded input bytes');
-		const source = new Uint8Array(bytes);
-		const { wire, session, cutoff, roster } = readArchive(source, now);
-		const prior = frames.at(-1);
-		if (
-			prior &&
-			(wire.calendar.at(-2)?.date !== prior.session || cutoff <= utcInstant(prior.asOf)!)
-		)
-			invalidFrame('expected the next trading session with a later cutoff');
-
-		const inputSha256 = await sha256(source);
-		const result = record(await calculate(structuredClone(wire)));
-		const { histories, failures } = acceptPrivateFeatures(
-			roster.map((id) => ({ id, market: 'JP' })),
-			wire,
-			result.snapshots,
-			record(result.failures)
-		);
-		if (Object.keys(failures).length)
-			throw new Error('Offline feature calculation failed for the archived roster');
-		const chunk = prepareV03MarketChunk({
-			market: 'JP',
-			session,
-			asOf: wire.as_of,
-			sessions: wire.calendar.map(({ date }) => date),
-			config: V03_ANALYSIS_CONFIG,
-			instruments: wire.instruments.map(({ id, bars }) => ({
-				instrument_id: id,
-				bars,
-				snapshots: histories[id]
-			}))
-		});
-		frames.push({
-			frameId,
-			inputSha256,
-			session,
-			asOf: wire.as_of,
-			previousFrameId: prior?.frameId ?? null,
-			roster,
-			analysis: finalizeV03HistoricalMarket(chunk, previous)
-		});
-		previous = chunk;
+	let previous: { chunk: V03MarketChunk; frameId: string } | undefined;
+	for await (const input of readHistoricalArchiveFrames(inputs, now)) {
+		const { frame, chunk } = await analyzeHistoricalArchiveFrame(input, calculate, previous);
+		frames.push(frame);
+		previous = { chunk, frameId: input.frameId };
 	}
 	if (frames.length < 2) invalidFrame('at least two consecutive frames are required');
 	return {

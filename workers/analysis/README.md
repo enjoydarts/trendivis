@@ -128,7 +128,7 @@ Import `TOPIX` with J-Quants under **Market data** to use it for relative-streng
 
 The runner uses no market-data provider requests. Completed private runs, normalized partitions, and feature history belong to the passkey-protected installation. The synthetic workspace retains its own publication history.
 
-To replay consecutive Japanese trading sessions from saved owner exports, use `pnpm analysis:historical` with the local probe image and keep the replay JSON private. [Replay saved inputs locally](../../docs/private-analysis-api.md#replay-saved-inputs-locally)
+To replay consecutive Japanese trading sessions from saved owner exports, use `pnpm analysis:historical` with the local probe image. Add `--decision-from`, `--decision-through`, and `--label-as-of` to evaluate next-open outcomes against prices from the archived frames. Keep the exports and output private. [Replay saved inputs locally](../../docs/private-analysis-api.md#replay-saved-inputs-locally) · [Evaluate archived signals locally](../../docs/private-analysis-api.md#evaluate-archived-signals-locally)
 
 ### Analyze a saved US stock or ETF
 
