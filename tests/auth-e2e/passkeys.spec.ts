@@ -30,6 +30,16 @@ import {
 import { PrivateAnalysisWorkspace } from '../../apps/web/src/lib/server/v03/private-workspace.ts';
 import { PrivateWatchlistSchedule } from '../../apps/web/src/lib/server/v03/watchlist-schedule.ts';
 import { WatchlistAnalysisWorkspace } from '../../apps/web/src/lib/server/v03/watchlist-workspace.ts';
+import {
+	calculateLocalAnalysis,
+	resolveLocalAnalysisImage
+} from '../../scripts/analysis-local-compute.ts';
+import {
+	seedUsAnalysisHistory,
+	usAnalysisBenchmark,
+	usAnalysisSession,
+	usAnalysisStock
+} from '../fixtures/private-us-analysis.ts';
 
 const setupKey = 'local-playwright-test-fixture-token-00001';
 const analysisWorkerKey = randomBytes(32).toString('base64url');
@@ -834,21 +844,7 @@ async function seedImportedHistory(configPath: string, directory: string) {
 			basis: 'raw',
 			revision: 'browser-test-' + index
 		}));
-		await store.save({
-			instrument: {
-				...stock,
-				id: 'eodhd:INDX:SOX',
-				symbol: 'SOX.INDX',
-				name: 'PHLX Semiconductor',
-				mic: 'XXXX',
-				asset: 'index'
-			},
-			bars: bars.map((bar) => ({ ...bar, volume: null })),
-			from: firstSession,
-			to: lastSession,
-			requests: 2,
-			observedAt
-		});
+		await seedUsAnalysisHistory(proxy.env);
 		const japan = exchangeSessions('JP', '2025-01-01', lastSession)?.slice(-302);
 		if (!japan?.length) throw new Error('Missing synthetic analysis schedule');
 		const jpStock: Instrument = {
@@ -2075,6 +2071,118 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		).toBeVisible();
 		await page.getByRole('button', { name: 'English' }).click();
 	});
+	await test.step('confirms full split coverage and queues a stored US stock with SOX', async () => {
+		const path = `/market-data/${usAnalysisStock.id}`;
+		const url = `${origin}${path}/analysis`;
+		const download = `${origin}${path}/analysis-input?session=${usAnalysisSession}`;
+		await page.goto(origin + path);
+		await expect(
+			page.getByRole('heading', { name: usAnalysisStock.symbol, exact: true })
+		).toBeVisible();
+		await page.getByRole('link', { name: 'Private offline analysis', exact: true }).click();
+		await expect(page.getByLabel('Trading date')).toHaveValue(usAnalysisSession);
+		const region = page.getByRole('region', { name: 'Split coverage for analysis', exact: true });
+		await expect(region).toBeVisible();
+		const benchmark = page.getByLabel('Benchmark (optional)');
+		await expect(
+			benchmark.getByRole('option', { name: 'PHLX Semiconductor Index (SOX)' })
+		).toBeAttached();
+		const unconfirmed = await page.request.get(download);
+		expect(unconfirmed.status()).toBe(409);
+		expect(await unconfirmed.json()).toMatchObject({ state: 'adjustment_unverified' });
+		const standaloneIndex = await page.request.get(
+			`${origin}/market-data/${usAnalysisBenchmark.id}/analysis`
+		);
+		expect(standaloneIndex.status()).toBe(404);
+		const wrongMarket = await page.request.post(`${url}?/queue`, {
+			headers: { origin, accept: 'text/html' },
+			form: { session: usAnalysisSession, benchmarkId: topixId },
+			maxRedirects: 0
+		});
+		expect(wrongMarket.status()).toBe(400);
+		const observationOrder = await region.locator('input[name=observationOrder]').inputValue();
+		const crossOrigin = await page.request.post(`${url}?/confirmSplitCoverage`, {
+			headers: { origin: 'https://untrusted.invalid', accept: 'text/html' },
+			form: { session: usAnalysisSession, confirmed: 'true', observationOrder },
+			maxRedirects: 0
+		});
+		expect(crossOrigin.status()).toBe(403);
+		await region
+			.getByRole('checkbox', {
+				name: 'I checked that the saved split observation covers the full analysis range'
+			})
+			.check();
+		await region.getByRole('button', { name: 'Confirm split coverage', exact: true }).click();
+		await expect(region.getByText('Split coverage confirmed.', { exact: true })).toBeVisible();
+		const confirmed = await page.request.get(download);
+		expect(confirmed.status(), confirmed.ok() ? undefined : await confirmed.text()).toBe(200);
+		expect(confirmed.headers()['cache-control']).toContain('no-store');
+		const stock = (await confirmed.json()).instruments[0];
+		expect(stock.bars).toHaveLength(301);
+		expect(stock.bars[0]).toMatchObject({
+			close: 100,
+			close_raw: 200,
+			volume: null,
+			volume_raw: null
+		});
+		await benchmark.selectOption(usAnalysisBenchmark.id);
+		await page.getByRole('button', { name: 'Queue offline analysis', exact: true }).click();
+		await expect(page.getByRole('status').filter({ hasText: /^Queued$/ })).toBeVisible();
+		const runKey = new URL(page.url()).searchParams.get('run');
+		expect(runKey).toMatch(/^[a-f0-9]{64}$/);
+		await expect(page.getByLabel('Local worker command')).toHaveValue(
+			`pnpm analysis:private --run ${runKey}`
+		);
+		const workerPath = `${origin}/api/v1/private-analysis/worker/${runKey}`;
+		const headers = { authorization: `Bearer ${analysisWorkerKey}` };
+		const claimed = await page.request.post(`${workerPath}/claim`, { headers, data: {} });
+		expect(claimed.status()).toBe(200);
+		const { leaseToken } = await claimed.json();
+		const input = await page.request.post(`${workerPath}/input`, { headers, data: { leaseToken } });
+		expect(input.status()).toBe(200);
+		const { input: wire, manifestHash } = await input.json();
+		expect(wire.calendar.at(-1)).toEqual({
+			date: usAnalysisSession,
+			closes_at: '2026-11-27T18:00:00.000Z'
+		});
+		expect(wire.benchmark_bars).toHaveLength(301);
+		expect(wire.benchmark_bars.at(-1)).toMatchObject({
+			instrument_id: usAnalysisBenchmark.id,
+			volume: null
+		});
+		const image = process.env.TRENDIVIS_ARCHIVED_REPLAY_TEST_IMAGE;
+		if (image) {
+			const computed = await calculateLocalAnalysis(wire, await resolveLocalAnalysisImage(image));
+			if (!computed || typeof computed !== 'object') throw new Error('Invalid Python result');
+			const finish = await page.request.post(`${workerPath}/finish`, {
+				headers,
+				data: { ...computed, leaseToken, manifestHash }
+			});
+			expect(finish.status(), finish.ok() ? undefined : await finish.text()).toBe(200);
+			await page.reload();
+			await expect(page.getByRole('status').filter({ hasText: /^Complete$/ })).toBeVisible();
+			const indicators = page.getByRole('region', { name: 'Indicators', exact: true });
+			await expect(
+				indicators
+					.getByText('20-session relative strength (percentage points)', { exact: true })
+					.locator('..')
+					.locator('dd')
+			).toHaveText(/^-?\d/);
+			const scoring = page.getByRole('region', { name: 'Scores', exact: true });
+			await expect(
+				scoring.getByText(
+					'Verified raw EODHD price and volume are unavailable for the liquidity check.'
+				)
+			).toBeVisible();
+			await expect(scoring.getByRole('table')).toHaveCount(0);
+			await page.getByRole('button', { name: '日本語' }).click();
+			await expect(
+				page.getByText('20取引日の相対パフォーマンス（ポイント）', { exact: true })
+			).toBeVisible();
+			await page.getByRole('button', { name: 'English' }).click();
+		}
+	});
+
 	await test.step('queue a separate run with the stored TOPIX benchmark', async () => {
 		const path = origin + '/market-data/jquants:99990/analysis';
 		await page.goto(path + '?session=' + lastSession);

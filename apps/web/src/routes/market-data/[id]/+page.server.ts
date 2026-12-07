@@ -5,6 +5,7 @@ import { prepareMarketAnalysisInput } from '$lib/server/market-analysis-input.ts
 import type { ImportedMarketHistory } from '$lib/server/market-import-store.ts';
 import { MarketSplitStore, marketSplitRange } from '$lib/server/market-split-store.ts';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
+import { supportsPrivateAnalysis } from '$lib/server/v03/private-input.ts';
 import type { Actions, PageServerLoad } from './$types';
 
 const monthPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
@@ -40,25 +41,37 @@ export const load: PageServerLoad = async (event) => {
 	if (!history || !first || !last) error(404, 'Instrument not found');
 
 	let preparation;
+	let splitWindow = null;
 	let splitHistory = null;
+	const splits = new MarketSplitStore(env.DB);
 	let historyMonths: string[] = [];
 	try {
 		const now = new Date().toISOString();
-		({ preparation } = await prepareMarketAnalysisInput(
+		const prepared = await prepareMarketAnalysisInput(
 			store,
 			history.instrument,
 			last.session,
-			now
-		));
+			now,
+			splits
+		);
+		preparation = prepared.preparation;
+		if (preparation.state === 'bars_ready' || preparation.state === 'adjustment_unverified') {
+			splitWindow = prepared.splitCoverage?.window ?? null;
+		}
 		if (preparation.state === 'history_read_limit') {
 			historyMonths = await store.listHistoryMonths(id);
 		}
 		if (
 			history.instrument.provider === 'eodhd' &&
 			history.instrument.asset !== 'index' &&
-			marketSplitRange(first.session, last.session)
+			marketSplitRange(splitWindow?.from ?? first.session, splitWindow?.to ?? last.session)
 		) {
-			const split = await new MarketSplitStore(env.DB).latest(id, first.session, last.session, now);
+			const split = await splits.latest(
+				id,
+				splitWindow?.from ?? first.session,
+				splitWindow?.to ?? last.session,
+				now
+			);
 			if (split) {
 				splitHistory = {
 					from: split.from,
@@ -96,6 +109,8 @@ export const load: PageServerLoad = async (event) => {
 		lastObservedAt: history.lastObservedAt,
 		limited: history.limited,
 		preparation,
+		supportsPrivateAnalysis: supportsPrivateAnalysis(history.instrument),
+		splitWindow,
 		splitHistory,
 		historyMonths
 	};

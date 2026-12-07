@@ -14,7 +14,9 @@ Sign in to the installation with a passkey. Send mutations from the same origin.
 | `POST /api/v1/private-analysis/runs/{run}`        | Queues a retry for an eligible failed or partial run and returns status `202`.                                                                                      |
 | `GET /api/v1/private-analysis/watchlist/rankings` | Returns a page of published Japanese watchlist rankings.                                                                                                            |
 
-An input readiness error can include `preparation` with the number of required and confirmed sessions. Current private inputs use imported J-Quants stocks and ETFs in JPY. An optional benchmark must be an imported Japanese index with confirmed observations for the same sessions.
+An input readiness error can include `preparation` with the number of required and confirmed sessions. Private runs accept saved J-Quants stocks and ETFs in JPY or EODHD stocks and ETFs in USD. A benchmark must be a saved index in the same market and currency with confirmed observations for the same 301 trading sessions. Use `jquants:TOPIX` for TOPIX, `eodhd:INDX:SOX` for SOX, or `eodhd:INDX:GSPC` for the S&P 500.
+
+Confirm a covering split observation on the owner’s US analysis page before queueing. The US input manifest fixes the observation, its confirmation and the selected price versions. Available price and relative-strength indicators are published for the run. A completed result can have excluded scores, with an eligibility reason such as `volume_unavailable`. [US prices and split coverage](../workers/analysis/README.md#analyze-a-saved-us-stock-or-etf)
 
 The owner page at `/market-data/watchlist/analysis` prepares and queues private watchlist runs. These runs have a distinct publication history. Their run IDs work with the same worker commands below.
 

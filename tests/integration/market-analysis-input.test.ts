@@ -242,6 +242,14 @@ test('a US stock with complete raw history is ineligible for analysis', async ()
 			session: usSession,
 			requiredSessions: 301,
 			confirmedSessions: 301
+		},
+		splitCoverage: {
+			window: {
+				from: history.bars[0].session,
+				to: usSession,
+				notBefore: '2026-11-27T21:00:00.000Z'
+			},
+			observation: null
 		}
 	});
 });
@@ -280,4 +288,106 @@ test('a US index with complete raw history is available only as benchmark input'
 				bar.quality_flags.includes('missing_volume')
 		)
 	);
+});
+
+function usSplitFixture() {
+	const history = syntheticHistory(us, usSession, '2026-11-27T21:03:00.000Z');
+	const observedAt = '2026-11-27T21:30:00.000Z';
+	const confirmedAt = '2026-11-27T21:35:00.000Z';
+	const from = history.bars[0].session;
+	const revision = 'a'.repeat(64);
+	const stockProof = {
+		instrumentId: us.id,
+		from,
+		to: usSession,
+		observedAt,
+		confirmedAt,
+		observationOrder: 7,
+		revision,
+		requests: 1 as const,
+		events: [
+			{ session: history.bars[1].session, priceFactor: 2 },
+			{ session: usSession, priceFactor: 0.5 }
+		]
+	};
+	const store: HistoryReader = { historyAt: async () => history };
+	return { history, confirmedAt, from, stockProof, store };
+}
+
+test('a confirmed US split window adjusts only earlier OHLC, withholds volume and pins availability', async () => {
+	const { confirmedAt, from, stockProof, store } = usSplitFixture();
+	const result = await prepareMarketAnalysisInput(store, us, usSession, usCutoff, {
+		async analysisCoverage(id, window, asOf) {
+			assert.equal(id, us.id);
+			assert.deepEqual(window, { from, to: usSession, notBefore: '2026-11-27T21:00:00.000Z' });
+			assert.equal(asOf, usCutoff);
+			return stockProof;
+		}
+	});
+	assert.equal(result.preparation.state, 'bars_ready');
+	assert.equal(result.splitCoverage?.observation?.revision, stockProof.revision);
+	assert.equal(result.input?.as_of, confirmedAt);
+	const bars = result.input?.instruments[0].bars;
+	assert.ok(bars);
+	assert.deepEqual([bars[0].close, bars[1].close, bars.at(-1)?.close], [200, 100, 200]);
+	assert.ok(bars.every((bar) => bar.close_raw === 200 && bar.available_at === confirmedAt));
+	assert.ok(bars.every((bar) => bar.volume === null && bar.volume_raw === null));
+	assert.ok(
+		bars.every(
+			({ quality_flags }) =>
+				quality_flags.includes('unverified_volume_basis') &&
+				quality_flags.includes('missing_volume') &&
+				quality_flags.includes('verified_price_adjustment')
+		)
+	);
+	const empty = await prepareMarketAnalysisInput(store, us, usSession, usCutoff, {
+		analysisCoverage: async () => ({ ...stockProof, events: [] })
+	});
+	assert.ok(empty.input?.instruments[0].bars.every(({ close }) => close === 200));
+	const later = await prepareMarketAnalysisInput(store, us, usSession, '2026-12-01T00:00:00.000Z', {
+		analysisCoverage: async () => ({
+			...stockProof,
+			to: '2026-11-30',
+			observedAt: '2026-11-30T22:10:00.000Z',
+			confirmedAt: '2026-11-30T22:11:00.000Z',
+			events: [...stockProof.events, { session: '2026-11-30', priceFactor: 0.25 }]
+		})
+	});
+	assert.deepEqual(
+		later.input?.instruments[0].bars.map(({ close }) => close),
+		bars.map(({ close }) => close)
+	);
+});
+
+test('fails closed on missing, unconfirmed, too early or future split evidence and malformed source rows', async () => {
+	const { from, stockProof, store } = usSplitFixture();
+	for (const observation of [
+		null,
+		{ ...stockProof, confirmedAt: null },
+		{ ...stockProof, confirmedAt: '2026-11-27T22:00:00.000001Z' },
+		{ ...stockProof, observedAt: '2026-11-27T20:59:59.999Z' },
+		{ ...stockProof, to: '2026-11-26', events: [] },
+		{ ...stockProof, events: [{ session: '2026-11-26', priceFactor: 0.5 }] },
+		{ ...stockProof, events: [{ session: usSession, priceFactor: -1 }] },
+		{ ...stockProof, events: [...stockProof.events, stockProof.events[0]] }
+	]) {
+		const result = await prepareMarketAnalysisInput(store, us, usSession, usCutoff, {
+			analysisCoverage: async () => observation
+		});
+		assert.equal(result.preparation.state, 'adjustment_unverified');
+		assert.equal(result.splitCoverage?.window.from, from);
+		assert.equal(result.input, undefined);
+	}
+	const { history } = usSplitFixture();
+	history.bars[0].basis = 'total_return_adjusted';
+	const unverifiable = await prepareMarketAnalysisInput(
+		{ historyAt: async () => history },
+		us,
+		usSession,
+		usCutoff,
+		{
+			analysisCoverage: async () => stockProof
+		}
+	);
+	assert.equal(unverifiable.preparation.state, 'adjustment_unverified');
 });

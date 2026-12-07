@@ -130,6 +130,14 @@ The runner uses no market-data provider requests. Completed private runs, normal
 
 To replay consecutive Japanese trading sessions from saved owner exports, use `pnpm analysis:historical` with the local probe image and keep the replay JSON private. [Replay saved inputs locally](../../docs/private-analysis-api.md#replay-saved-inputs-locally)
 
+### Analyze a saved US stock or ETF
+
+Save 301 regular US trading sessions for the stock or ETF. The **Private offline analysis** form shows the required split history window for the chosen trading date. Use **Split history** on the symbol detail to save a covering report through the existing provider budget. After checking that your data source covers the entire saved range, confirm the exact saved observation on the analysis page. A later overlapping report can require a new covering confirmation. The run uses the confirmation time when selecting the data available to the analysis.
+
+Optionally import `SOX.INDX` (PHLX Semiconductor) or `GSPC.INDX` (S&P 500) for the same trading sessions. Some index observations become available the next morning. Queue the run and use the same `pnpm analysis:private --run <run-id>` command. The worker computes indicators from split-adjusted prices, including relative strength if you select an available benchmark. [EODHD end-of-day data](https://eodhd.com/financial-apis/api-for-historical-data-and-volumes) · [EODHD split history](https://eodhd.com/financial-apis/api-splits-dividends)
+
+EODHD supplies volume in split-adjusted units. The prepared input keeps volume unavailable until the share units of the saved observations and raw turnover can be established. The result shows available price indicators and the reason for exclusion from scoring. [EODHD data methodology](https://eodhd.com/help/methodology)
+
 ### Compare a Japanese watchlist
 
 Open **Market data → Watchlist → Private watchlist analysis** and choose the trading date. The current runner accepts up to 100 enabled J-Quants symbols. Preparation fixes the requested set and data cutoff, checks TOPIX first, and saves each stock or ETF's confirmed history in a separate step. Continue preparation from the same page if it is interrupted.

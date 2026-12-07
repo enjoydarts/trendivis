@@ -1,11 +1,16 @@
-import type { Instrument } from '@trendivis/contracts';
+import type { Instrument, Market } from '@trendivis/contracts';
 import { analyzeV03Market, V03_ANALYSIS_CONFIG, type V03MarketAnalysis } from '@trendivis/core';
 import type { MarketAnalysisInput } from '../market-analysis-input.ts';
 import { MarketImportStore } from '../market-import-store.ts';
+import { MarketSplitStore } from '../market-split-store.ts';
 import { ANALYSIS_PREFIX, readArtifact, writeArtifact, type AnalysisBucket } from './artifacts.ts';
 import { AnalysisBatchStore, type AnalysisRun } from './batch.ts';
 import { OFFLINE_FEATURE_VERSION } from './fixture.ts';
-import { buildPrivateAnalysisManifest, type PrivateAnalysisManifest } from './private-input.ts';
+import {
+	buildPrivateAnalysisManifest,
+	supportsPrivateAnalysis,
+	type PrivateAnalysisManifest
+} from './private-input.ts';
 import {
 	acceptPrivateFeatures,
 	AnalysisRequestError,
@@ -24,7 +29,7 @@ export interface PrivateAnalysisPublication {
 }
 
 export interface PrivateWorkerInput {
-	market: 'JP';
+	market: Market;
 	session: string;
 	asOf: string;
 	wire: MarketAnalysisInput;
@@ -125,12 +130,14 @@ export async function finishPrivateAnalysis<TManifest extends PrivateWorkerInput
 export class PrivateAnalysisWorkspace {
 	readonly batch: AnalysisBatchStore<PrivateAnalysisPublication>;
 	private readonly market: MarketImportStore;
+	private readonly splits: MarketSplitStore;
 	private readonly bucket: AnalysisBucket;
 
 	constructor(db: D1Database, bucket: AnalysisBucket) {
 		this.bucket = bucket;
 		this.batch = new AnalysisBatchStore(db, bucket, { source: 'private', leaseMs: 120_000 });
 		this.market = new MarketImportStore(db, bucket);
+		this.splits = new MarketSplitStore(db);
 	}
 
 	async enqueue(instrumentId: string, session: string, asOf: string, benchmarkId?: string) {
@@ -139,7 +146,8 @@ export class PrivateAnalysisWorkspace {
 			instrumentId,
 			session,
 			asOf,
-			benchmarkId
+			benchmarkId,
+			this.splits
 		);
 		const artifact = await writeArtifact(this.bucket, manifestScope, manifest);
 		return this.batch.enqueue({
@@ -159,13 +167,20 @@ export class PrivateAnalysisWorkspace {
 		if (run.manifestKey !== key) throw new Error('Missing private analysis manifest');
 		const manifest = await readArtifact<PrivateAnalysisManifest>(this.bucket, key);
 		if (
-			manifest.version !== 1 ||
+			!(
+				(manifest.market === 'JP' && manifest.version === 1) ||
+				(manifest.market === 'US' && manifest.version === 2 && manifest.splitEvidence)
+			) ||
 			manifest.market !== run.market ||
+			manifest.instrument.market !== run.market ||
+			!supportsPrivateAnalysis(manifest.instrument) ||
 			manifest.session !== run.sessionDate ||
 			Date.parse(manifest.asOf) !== Date.parse(run.inputCutoffAt) ||
 			manifest.asOf !== manifest.wire.as_of ||
 			run.eligibleInstrumentIds.length !== 1 ||
-			manifest.instrument.id !== run.eligibleInstrumentIds[0]
+			manifest.instrument.id !== run.eligibleInstrumentIds[0] ||
+			manifest.wire.instruments.length !== 1 ||
+			manifest.wire.instruments[0].id !== manifest.instrument.id
 		) {
 			throw new Error('Private analysis manifest does not match its run');
 		}

@@ -135,7 +135,7 @@
 				{t.downloadAnalysisInput}
 			</a>
 		{/if}
-		{#if preparation.state === 'bars_ready' && instrument.provider === 'jquants' && instrument.market === 'JP' && instrument.currency === 'JPY' && (instrument.asset === 'stock' || instrument.asset === 'etf')}
+		{#if data.supportsPrivateAnalysis && (preparation.state === 'bars_ready' || (instrument.market === 'US' && preparation.state === 'adjustment_unverified'))}
 			<a
 				class="text-link"
 				href={resolve(
@@ -153,8 +153,8 @@
 	{#key instrument.id}
 		<SplitHistoryForm
 			instrumentId={instrument.id}
-			firstSession={data.firstSession}
-			lastSession={data.lastSession}
+			firstSession={data.splitWindow?.from ?? data.firstSession}
+			lastSession={data.splitWindow?.to ?? data.lastSession}
 			latest={data.splitHistory}
 			{locale}
 		/>
