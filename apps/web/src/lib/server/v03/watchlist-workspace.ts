@@ -9,6 +9,7 @@ import {
 	type WatchlistCompactPartialDescriptor
 } from './batch.ts';
 import { OFFLINE_FEATURE_VERSION } from './fixture.ts';
+import { PrivateRunArtifactLeaseError } from './private-run-artifacts.ts';
 import {
 	finishPrivateAnalysis,
 	type PrivateComputedAnalysis,
@@ -274,12 +275,17 @@ export class WatchlistAnalysisWorkspace {
 			const incremental = result.finalization === 'incremental';
 			const lease = await this.batch.getActiveLease(runKey, leaseToken);
 			if (lease) {
-				const output = incremental
-					? await this.chunks.finalizeIncrementally(lease.run, result)
-					: await this.chunks.finalize(lease.run, result);
-				if ('state' in output) {
+				const output = await (
+					incremental
+						? this.chunks.finalizeIncrementally(lease.run, leaseToken, result)
+						: this.chunks.finalize(lease.run, leaseToken, result)
+				).catch((cause) => {
+					if (cause instanceof PrivateRunArtifactLeaseError) return null;
+					throw cause;
+				});
+				if (output && 'state' in output) {
 					if (await this.batch.getActiveLease(runKey, leaseToken)) return output;
-				} else {
+				} else if (output) {
 					let finished: AnalysisRun | null;
 					if (!('manifestHash' in output)) {
 						finished = await this.batch.finish(runKey, leaseToken, output);

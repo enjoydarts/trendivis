@@ -3,6 +3,7 @@
 	import { instrumentName } from '@trendivis/providers/names';
 	import { analysisMessages } from '$lib/analysis-messages';
 	import Icon from '$lib/components/Icon.svelte';
+	import PrivateRetentionPanel from '$lib/components/PrivateRetentionPanel.svelte';
 	import { localDateTime, messages, number } from '$lib/ui';
 	import { marketDataMessages } from '../../messages';
 	import { privateAnalysisMessages, privateBenchmarkLabels } from './messages';
@@ -33,6 +34,10 @@
 		relative_strength_20: t.relative20,
 		relative_strength_60: t.relative60
 	});
+
+	function retentionAction(name: 'purge' | 'continueCleanup', key: string) {
+		return `?/${name}&${new URLSearchParams({ session: data.session, run: key })}#run-retention`;
+	}
 
 	async function copyCommand() {
 		try {
@@ -261,6 +266,18 @@
 				{/if}
 			</div>
 		</section>
+	{/if}
+
+	{#if data.retention}
+		<PrivateRetentionPanel
+			preview={data.retention}
+			{locale}
+			fresh={data.retentionFresh}
+			error={form?.retentionError}
+			purgeAction={retentionAction('purge', data.retention.runKey)}
+			cleanupAction={retentionAction('continueCleanup', data.retention.runKey)}
+			timezone={instrument.timezone}
+		/>
 	{/if}
 
 	{#if data.summary}

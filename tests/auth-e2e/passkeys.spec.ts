@@ -2890,6 +2890,112 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		}
 	});
 
+	await test.step('dry-run and resume deletion of a synthetic private analysis job', async () => {
+		if (!state) throw new Error('Browser fixture storage is unavailable');
+		const proxy = await getPlatformProxy<{ DB: D1Database; HISTORY: R2Bucket }>({
+			configPath: join(state, 'wrangler.json'),
+			envFiles: [],
+			persist: { path: join(state, 'v3') },
+			remoteBindings: false
+		});
+		try {
+			const { DB, HISTORY } = proxy.env;
+			const runKey = createHash('sha256').update('synthetic owner retention').digest('hex');
+			const runTime = '2026-08-20T08:00:00.000Z';
+			await DB.prepare(
+				`INSERT INTO analysis_runs (run_key,market,session_date,input_manifest_hash,input_cutoff_at,
+					feature_version,strategy_version,eligible_ids_json,eligible_count,status,attempts,
+					created_at,finished_at,source,scope)
+				VALUES (?1,'JP',?2,'retention-fixture',?3,'fixture','fixture','[]',0,'failed',1,?3,?3,
+					'private','watchlist')`
+			)
+				.bind(runKey, lastSession, runTime)
+				.run();
+			const settled = await writeArtifact(HISTORY, `private/watchlist/chunks/${runKey}/0`, {
+				sample: 1
+			});
+			const delayed = await writeArtifact(HISTORY, `private/watchlist/ranked-parts/${runKey}/0`, {
+				sample: 2
+			});
+			const shared = await writeArtifact(HISTORY, 'private/watchlist/raw', { sample: 3 });
+			await DB.batch([
+				DB.prepare(
+					`INSERT INTO private_analysis_artifact_intents (run_key,artifact_key,write_id,settled_at)
+					VALUES (?1,?2,'browser-acknowledged',strftime('%Y-%m-%dT%H:%M:%fZ','now'))`
+				).bind(runKey, settled.key),
+				DB.prepare(
+					`INSERT INTO private_analysis_artifact_intents (run_key,artifact_key,write_id)
+					VALUES (?1,?2,'browser-in-flight')`
+				).bind(runKey, delayed.key)
+			]);
+
+			await page.getByRole('button', { name: 'English' }).click();
+			const journal = '/market-data/watchlist/analysis/runs';
+			const detail = origin + journal + '?run=' + runKey;
+			const loaded = await page.goto(detail);
+			expect(loaded?.headers()['cache-control']).toContain('no-store');
+			const panel = page.getByRole('region', { name: 'Run retention', exact: true });
+			const confirmation = panel.getByLabel('Deletion confirmation', { exact: true });
+			const previewHash = await panel.locator('input[name=previewHash]').inputValue();
+			expect(previewHash).toMatch(/^[a-f0-9]{64}$/);
+			await expect(confirmation).toBeVisible();
+			expect(await HISTORY.head(settled.key)).not.toBeNull();
+			const action = origin + journal + '?/purge&run=' + runKey;
+			const form = { previewHash, confirmation: 'PURGE ' + runKey };
+			const otherOrigin = await page.request.post(action, {
+				headers: { origin: 'https://untrusted.invalid' },
+				form,
+				maxRedirects: 0
+			});
+			expect(otherOrigin.status()).toBe(403);
+			const foreign = await page.request.get(
+				origin + '/market-data/jquants:99990/analysis?run=' + runKey
+			);
+			expect(foreign.status()).toBe(404);
+
+			const sessions = await DB.prepare('SELECT token_hash, issued_at FROM passkey_sessions').all<{
+				token_hash: string;
+				issued_at: number;
+			}>();
+			await DB.prepare('UPDATE passkey_sessions SET issued_at = issued_at - 360000').run();
+			try {
+				const stale = await page.request.post(action, {
+					headers: { origin, accept: 'text/html' },
+					form,
+					maxRedirects: 0
+				});
+				expect(stale.status()).toBe(401);
+				expect(
+					await DB.prepare('SELECT run_key FROM analysis_runs WHERE run_key = ?')
+						.bind(runKey)
+						.first()
+				).not.toBeNull();
+			} finally {
+				await DB.batch(
+					sessions.results.map(({ token_hash, issued_at }) =>
+						DB.prepare('UPDATE passkey_sessions SET issued_at = ? WHERE token_hash = ?').bind(
+							issued_at,
+							token_hash
+						)
+					)
+				);
+			}
+
+			await confirmation.fill(form.confirmation);
+			await panel.getByRole('button', { name: 'Permanently delete run', exact: true }).click();
+			await expect(panel.getByText('Run metadata deleted. Cleanup is pending.')).toBeVisible();
+			expect(await HISTORY.head(settled.key)).not.toBeNull();
+			await page.goto(detail);
+			await panel.getByRole('button', { name: 'Continue cleanup', exact: true }).click();
+			await expect(panel.getByText('Run cleanup complete.')).toBeVisible();
+			expect(await HISTORY.head(settled.key)).toBeNull();
+			expect((await HISTORY.head(delayed.key))?.size).toBe(0);
+			expect(await HISTORY.head(shared.key)).not.toBeNull();
+		} finally {
+			await proxy.dispose();
+		}
+	});
+
 	const removed = await page.request.post(origin + connectionApi, {
 		headers: { origin },
 		data: { action: 'remove', provider: 'eodhd' }

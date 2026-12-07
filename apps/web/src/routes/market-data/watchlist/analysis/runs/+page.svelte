@@ -2,6 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { analysisMessages, runStatusKey } from '$lib/analysis-messages';
 	import Icon from '$lib/components/Icon.svelte';
+	import PrivateRetentionPanel from '$lib/components/PrivateRetentionPanel.svelte';
 	import { messages, number } from '$lib/ui';
 	import { watchlistRunMessages } from './messages';
 	import type { PageProps } from './$types';
@@ -52,6 +53,11 @@
 	function retryAction() {
 		const query = queryFor(data.selected);
 		return query.size ? `?/retry&${query}#run-detail` : '?/retry#run-detail';
+	}
+
+	function retentionAction(name: 'purge' | 'continueCleanup') {
+		const query = queryFor({ ...data.selected, failureAfter: null });
+		return `?/${name}&${query}#run-retention`;
 	}
 
 	function duration(start: string | null, finish: string | null) {
@@ -355,6 +361,16 @@
 				{/if}
 			{/if}
 		</section>
+	{/if}
+	{#if data.retention}
+		<PrivateRetentionPanel
+			preview={data.retention}
+			locale={data.locale}
+			fresh={data.retentionFresh}
+			error={form?.retentionError}
+			purgeAction={retentionAction('purge')}
+			cleanupAction={retentionAction('continueCleanup')}
+		/>
 	{/if}
 </div>
 

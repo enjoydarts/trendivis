@@ -5,6 +5,7 @@ import { MarketImportStore } from '../market-import-store.ts';
 import { MarketSplitStore } from '../market-split-store.ts';
 import { ANALYSIS_PREFIX, readArtifact, writeArtifact, type AnalysisBucket } from './artifacts.ts';
 import { AnalysisBatchStore, type AnalysisRun } from './batch.ts';
+import { PrivateRunArtifactLeaseError } from './private-run-artifacts.ts';
 import { OFFLINE_FEATURE_VERSION } from './fixture.ts';
 import {
 	buildPrivateAnalysisManifest,
@@ -98,10 +99,18 @@ export async function finishPrivateAnalysis<TManifest extends PrivateWorkerInput
 	const partitions = await persistPartitions(bucket, run, histories, result.partitions, scope);
 	const prefix = scope === 'watchlist' ? 'private/watchlist' : 'private';
 	const featureArtifact = await writeArtifact(
-		bucket,
+		batch.artifactBucket(bucket, runKey, leaseToken),
 		`${prefix}/features/${run.runKey}`,
 		histories
-	);
+	).catch((cause) => {
+		if (cause instanceof PrivateRunArtifactLeaseError) return null;
+		throw cause;
+	});
+	if (!featureArtifact) {
+		const completed = await batch.getCompletedAttempt(runKey, leaseToken);
+		if (completed?.status === 'complete' || completed?.status === 'partial') return completed;
+		throw new AnalysisRequestError(409, 'invalid_lease', 'Analysis lease is no longer active');
+	}
 	const analysis = analyzeV03Market({
 		market,
 		session,

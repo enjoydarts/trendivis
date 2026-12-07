@@ -48,14 +48,16 @@ before(async () => {
 		'033_watchlist_ranked_parts.sql',
 		'035_watchlist_ranking_index.sql',
 		'036_watchlist_publication_reads.sql',
-		'040_private_research_availability.sql'
+		'040_private_research_availability.sql',
+		'056_private_analysis_artifact_intents.sql'
 	]) {
 		const migration = await readFile(
 			new URL(`../../migrations/${filename}`, import.meta.url),
 			'utf8'
 		);
 		const statements =
-			filename === '040_private_research_availability.sql'
+			filename === '040_private_research_availability.sql' ||
+			filename === '056_private_analysis_artifact_intents.sql'
 				? migration.split(/\n\s*\n/)
 				: migration.split(';');
 		await db.batch(statements.filter((sql) => sql.trim()).map((sql) => db.prepare(sql)));
@@ -164,7 +166,7 @@ async function publish(
 	});
 	const lease = await batch.claim(run.runKey);
 	assert.ok(lease);
-	const finished = await batch.finish(run.runKey, lease.leaseToken, {
+	const output = {
 		completedInstrumentIds: completedIds,
 		candidateCount: rankings.length,
 		result: {
@@ -202,7 +204,31 @@ async function publish(
 			historyParts: [],
 			partitions: []
 		}
-	});
+	} satisfies Parameters<typeof batch.finish>[2];
+	if (market === 'US' && options.scope === 'watchlist') {
+		// Represent unsupported historic metadata without permitting the production writer to create it.
+		await assert.rejects(
+			batch.finish(run.runKey, lease.leaseToken, output),
+			/Invalid private run-owned artifact key/
+		);
+		await db.batch([
+			db
+				.prepare(
+					`UPDATE analysis_runs SET status = 'complete', published_at = ?2, finished_at = ?2,
+				 lease_token = NULL, lease_expires_at = NULL, completed_count = eligible_count
+				 WHERE run_key = ?1`
+				)
+				.bind(run.runKey, now.toISOString()),
+			db
+				.prepare(
+					`INSERT INTO analysis_publications (source,scope,market,run_sequence)
+				 SELECT source,scope,market,sequence FROM analysis_runs WHERE run_key = ?1`
+				)
+				.bind(run.runKey)
+		]);
+		return run.runKey;
+	}
+	const finished = await batch.finish(run.runKey, lease.leaseToken, output);
 	assert.equal(finished?.status, options.partial ? 'partial' : 'complete');
 	return run.runKey;
 }

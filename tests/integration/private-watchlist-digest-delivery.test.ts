@@ -57,12 +57,15 @@ async function fixture(t: TestContext) {
 		'044_private_watchlist_discord',
 		'049_private_watchlist_digests',
 		'050_private_watchlist_mock_digest',
-		'051_private_watchlist_discord_digest'
+		'051_private_watchlist_discord_digest',
+		'056_private_analysis_artifact_intents'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${name}.sql`, import.meta.url), 'utf8');
 		await db.batch(
-			sql
-				.split(';')
+			(name === '056_private_analysis_artifact_intents'
+				? sql.trim().split(/\n\s*\n/)
+				: sql.split(';')
+			)
 				.filter((query) => query.trim())
 				.map((query) => db.prepare(query))
 		);

@@ -20,6 +20,7 @@ export const watchlistAnalysisMessages = {
 			watchlist_empty: 'Enable a Japanese symbol on the watchlist.',
 			watchlist_limit: 'The enabled Japanese watchlist exceeds the preparation limit.',
 			watchlist_no_eligible_inputs: 'No watchlist symbols have confirmed history for this date.',
+			private_run_purged: 'The owner removed this analysis run.',
 			storage_unavailable: 'Stored market data is temporarily unavailable.',
 			private_analysis_instrument_not_found: 'TOPIX prices are needed for this trading date.'
 		},
@@ -205,6 +206,7 @@ export const watchlistAnalysisMessages = {
 			watchlist_empty: 'Add or resume a Japanese symbol on the watchlist.',
 			watchlist_limit: (limit: string) => `Use at most ${limit} active Japanese symbols.`,
 			not_ready: 'Finish preparing the watchlist before queuing analysis.',
+			private_run_purged: 'This analysis run was removed.',
 			unavailable: 'Watchlist analysis storage is unavailable. Try again later.'
 		}
 	},
@@ -229,6 +231,7 @@ export const watchlistAnalysisMessages = {
 			watchlist_empty: 'ウォッチリストの日本銘柄を有効にしてください。',
 			watchlist_limit: '有効な日本銘柄が準備上限を超えています。',
 			watchlist_no_eligible_inputs: 'この取引日の確認済みの価格履歴を持つ銘柄がありません。',
+			private_run_purged: '所有者がこの分析実行を削除しました。',
 			storage_unavailable: '保存済みの市場データを一時的に利用できません。',
 			private_analysis_instrument_not_found: 'この取引日のTOPIXの日足が必要です。'
 		},
@@ -412,6 +415,7 @@ export const watchlistAnalysisMessages = {
 			watchlist_empty: 'ウォッチリストに日本銘柄を追加するか、一時停止を解除してください。',
 			watchlist_limit: (limit: string) => `有効な日本銘柄を ${limit} 件以下にしてください。`,
 			not_ready: 'ウォッチリストの準備を完了してから分析を登録してください。',
+			private_run_purged: 'この分析実行は削除済みです。',
 			unavailable: '分析ストレージを利用できません。時間をおいて再試行してください。'
 		}
 	}

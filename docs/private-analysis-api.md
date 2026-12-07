@@ -127,6 +127,14 @@ Each fold has 120 training sessions, a two-session gap, and 20 forward decision 
 
 Training statistics use labels witnessed before that fold's gap opens. Forward statistics use labels witnessed by the parent comparison's selected cutoff. Later 20- or 60-session labels can contribute to performance after the forward decision window has closed. Holding periods can overlap. The report shows signal counts, coverage, modeled returns and benchmark excess alongside unavailable evidence.
 
+### Remove an unpublished private run
+
+Open a failed or partial private run from the watchlist run journal or its instrument's analysis page. **Run retention** previews the run, its deletion eligibility and its artifact tracking coverage. Confirm the displayed run ID with a fresh passkey session. The confirmation removes the job metadata and saves a permanent audit entry at the same address.
+
+Use **Continue cleanup** to process any remaining run-owned artifacts. Cleanup records progress in bounded batches and resumes from the saved audit entry. It deletes keys with acknowledged uploads and retains a zero-byte guard at each key that had an unsettled write when the run was removed. The guard prevents late uploads from restoring the content. Runs created before artifact tracking have a metadata-only result and retain their stored objects.
+
+Published results, research evidence, signals, their subsequent outcomes and receipts, shared market data, and analysis inputs are protected. The preview and confirmation check the same run and instrument scope, and require confirmation again if the job or its references change.
+
 ## Worker requests
 
 Configure `ANALYSIS_WORKER_KEY` as a distinct installation secret and send it in the request’s `Authorization: Bearer …` header. Use the installation origin and send JSON to the worker endpoints. The worker key authorizes discovery and the per-run commands. Owner sessions authorize the separate owner endpoints.

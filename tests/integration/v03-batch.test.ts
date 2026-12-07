@@ -32,12 +32,11 @@ async function applyMigration(database: typeof db, filename: string) {
 		new URL(`../../migrations/${filename}`, import.meta.url),
 		'utf8'
 	);
-	await database.batch(
-		migration
-			.split(';')
-			.filter((sql) => sql.trim())
-			.map((sql) => database.prepare(sql))
-	);
+	const statements =
+		filename === '056_private_analysis_artifact_intents.sql'
+			? migration.trim().split(/\n\s*\n/)
+			: migration.split(';');
+	await database.batch(statements.filter((sql) => sql.trim()).map((sql) => database.prepare(sql)));
 }
 
 before(async () => {
@@ -57,13 +56,15 @@ before(async () => {
 		'038_watchlist_receipt_outcomes',
 		'028_private_watchlist_evaluations',
 		'039_private_watchlist_cohorts',
-		'043_private_watchlist_holdouts'
+		'043_private_watchlist_holdouts',
+		'056_private_analysis_artifact_intents'
 	])
 		await applyMigration(db, `${migration}.sql`);
 	discoveryDb = await runtime.getD1Database('DISCOVERY_DB');
 	await applyMigration(discoveryDb, '002_analysis_batch.sql');
 	await applyMigration(discoveryDb, '020_analysis_source.sql');
 	await applyMigration(discoveryDb, '021_analysis_scope.sql');
+	await applyMigration(discoveryDb, '056_private_analysis_artifact_intents.sql');
 	store = new AnalysisBatchStore(db, bucket, {
 		now: () => now,
 		leaseMs: 100,
@@ -1266,4 +1267,63 @@ test('compact partial finish records exact mixed outcomes across attempts and ke
 	);
 	assert.equal(await watchlist.getResult(run.runKey), null);
 	assert.equal((await watchlist.getPublished('JP', date))?.run.runKey, original.runKey);
+});
+
+test('a private snapshot losing its same-token race before intent registration returns the winner', async () => {
+	const live = new AnalysisBatchStore<Snapshot>(db, bucket, { source: 'private', now: () => now });
+	const queued = await live.enqueue(input('2026-01-13', 'a'));
+	const lease = await live.claim(queued.runKey);
+	assert.ok(lease);
+	let markEntered: () => void = () => undefined;
+	let resumeWrite: () => void = () => undefined;
+	const entered = new Promise<void>((resolve) => {
+		markEntered = resolve;
+	});
+	const resume = new Promise<void>((resolve) => {
+		resumeWrite = resolve;
+	});
+	const guarded = new Proxy(db, {
+		get(target, property, receiver) {
+			if (property === 'prepare') {
+				return (sql: string) => {
+					const statement = target.prepare(sql);
+					if (!sql.includes('INSERT INTO private_analysis_artifact_intents')) return statement;
+					return {
+						bind(...args: unknown[]) {
+							const bound = statement.bind(...args);
+							return {
+								async run() {
+									markEntered();
+									await resume;
+									return bound.run();
+								}
+							};
+						}
+					};
+				};
+			}
+			const value = Reflect.get(target, property, receiver);
+			return typeof value === 'function' ? value.bind(target) : value;
+		}
+	});
+	const delayed = new AnalysisBatchStore<Snapshot>(guarded, bucket, {
+		source: 'private',
+		now: () => now
+	});
+	const slower = delayed.finish(lease.run.runKey, lease.leaseToken, snapshot());
+	await entered;
+	try {
+		const winner = await live.finish(lease.run.runKey, lease.leaseToken, snapshot());
+		assert.equal(winner?.status, 'complete');
+		resumeWrite();
+		assert.deepEqual(await slower, winner);
+	} finally {
+		resumeWrite();
+	}
+	const { results } = await db
+		.prepare('SELECT settled_at FROM private_analysis_artifact_intents WHERE run_key = ?')
+		.bind(queued.runKey)
+		.all<{ settled_at: string | null }>();
+	assert.equal(results.length, 1);
+	assert.ok(results[0].settled_at);
 });

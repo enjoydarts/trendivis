@@ -1,10 +1,16 @@
-import { error, fail, redirect } from '@sveltejs/kit';
+import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import type { Instrument } from '@trendivis/contracts';
 import { isProviderSession } from '@trendivis/providers';
 import { prepareMarketAnalysisInput } from '$lib/server/market-analysis-input.ts';
 import { MarketSplitStore } from '$lib/server/market-split-store.ts';
 import type { MarketImportStore } from '$lib/server/market-import-store.ts';
+import { PASSKEY_FRESH_MAX_AGE } from '$lib/server/passkeys.ts';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
+import {
+	PrivateAnalysisRetention,
+	type PrivateRetentionTarget
+} from '$lib/server/v03/private-retention.ts';
+import { AnalysisRequestError } from '$lib/server/v03/workspace.ts';
 import {
 	PrivateAnalysisInputError,
 	supportsPrivateAnalysis
@@ -28,7 +34,8 @@ function selection(url: URL) {
 	const session = url.searchParams.get('session');
 	const runKey = url.searchParams.get('run');
 	if (session !== null && !isProviderSession(session)) error(400, 'Select an ISO trading date');
-	if (runKey !== null && !runKeyPattern.test(runKey)) error(404, 'Analysis run not found');
+	if (runKey !== null && runKeyPattern.exec(runKey)?.[0] !== runKey)
+		error(404, 'Analysis run not found');
 	return { session, runKey };
 }
 
@@ -106,6 +113,76 @@ async function splitReadiness(
 	};
 }
 
+function retentionFailure(cause: unknown) {
+	if (cause instanceof AnalysisRequestError) {
+		switch (cause.code) {
+			case 'private_retention_confirmation':
+			case 'fresh_passkey_required':
+			case 'private_retention_changed':
+				return fail(cause.status, { retentionError: cause.code } as const);
+			case 'private_retention_not_started':
+				return fail(cause.status, { retentionError: 'private_retention_changed' } as const);
+			case 'private_retention_not_found':
+				error(404, 'Private analysis run not found');
+		}
+	}
+	return fail(503, { retentionError: 'unavailable' } as const);
+}
+
+async function retentionAction(event: RequestEvent, mode: 'purge' | 'continue') {
+	const { env } = requireMarketData(event);
+	const session = event.locals.passkeySession;
+	const origin = event.locals.authOrigin?.origin;
+	if (!session || event.url.origin !== origin || event.request.headers.get('origin') !== origin)
+		error(403, 'Request origin does not match');
+	const selected = selection(event.url);
+	if (!selected.runKey || event.url.searchParams.getAll('run').length !== 1)
+		error(404, 'Private analysis run not found');
+	const retention = new PrivateAnalysisRetention(env.DB, env.HISTORY);
+	const instrumentId = event.params.id;
+	if (!instrumentId || event.url.searchParams.getAll('session').length > 1)
+		error(404, 'Private analysis run not found');
+	const target: PrivateRetentionTarget = {
+		runKey: selected.runKey,
+		scope: 'default',
+		instrumentId
+	};
+	let retainedSession: string;
+	try {
+		const preview = await retention.preview(target);
+		if (!preview || (selected.session !== null && selected.session !== preview.sessionDate))
+			throw new AnalysisRequestError(
+				404,
+				'private_retention_not_found',
+				'Private analysis run not found'
+			);
+		retainedSession = preview.sessionDate;
+		if (mode === 'purge') {
+			const form = await event.request.formData().catch(() => null);
+			const hashes = form?.getAll('previewHash') ?? [];
+			const confirmations = form?.getAll('confirmation') ?? [];
+			const [previewHash] = hashes;
+			const [confirmation] = confirmations;
+			if (
+				hashes.length !== 1 ||
+				confirmations.length !== 1 ||
+				typeof previewHash !== 'string' ||
+				/^[a-f0-9]{64}$/.exec(previewHash)?.[0] !== previewHash ||
+				typeof confirmation !== 'string' ||
+				confirmation.length > 100
+			)
+				return fail(400, { retentionError: 'private_retention_confirmation' } as const);
+			await retention.begin(target, { previewHash, confirmation }, session);
+		} else {
+			await retention.advance(target, session);
+		}
+	} catch (cause) {
+		return retentionFailure(cause);
+	}
+	const query = new URLSearchParams({ run: target.runKey, session: retainedSession });
+	redirect(303, `${event.url.pathname}?${query}#run-retention`);
+}
+
 export const load: PageServerLoad = async (event) => {
 	const { env, store } = requireMarketData(event);
 	const { id } = event.params;
@@ -116,6 +193,8 @@ export const load: PageServerLoad = async (event) => {
 			benchmarkIds[instrument.market].map((indexId) => storedBenchmark(store, instrument, indexId))
 		).catch(() => error(503, 'Market data storage is unavailable'))
 	).filter((option) => option !== null);
+	const issuedAt = event.locals.passkeySession?.issuedAt ?? 0;
+	const retentionFresh = issuedAt >= Date.now() - PASSKEY_FRESH_MAX_AGE * 1000;
 	const requestedBenchmark = event.url.searchParams.get('benchmarkId');
 	const benchmarkId =
 		marketBenchmarkId(instrument, requestedBenchmark) &&
@@ -140,7 +219,32 @@ export const load: PageServerLoad = async (event) => {
 			session: session ?? '',
 			split,
 			run: null,
-			summary: null
+			summary: null,
+			retention: null,
+			retentionFresh
+		};
+	}
+
+	const retention = await new PrivateAnalysisRetention(env.DB, env.HISTORY)
+		.preview({ runKey, scope: 'default', instrumentId: id })
+		.catch(() => error(503, 'Run retention is unavailable'));
+	if (
+		retention &&
+		(retention.market !== instrument.market ||
+			(session !== null && session !== retention.sessionDate))
+	)
+		error(404, 'Analysis run not found');
+	if (retention?.retention) {
+		return {
+			instrument,
+			benchmarkOptions,
+			benchmarkId,
+			session: retention.sessionDate,
+			split: null,
+			run: null,
+			summary: null,
+			retention,
+			retentionFresh
 		};
 	}
 
@@ -156,7 +260,9 @@ export const load: PageServerLoad = async (event) => {
 			session: sessionDate,
 			split: null,
 			run,
-			summary: null
+			summary: null,
+			retention,
+			retentionFresh
 		};
 
 	const publication = await batch
@@ -197,6 +303,8 @@ export const load: PageServerLoad = async (event) => {
 		session: sessionDate,
 		split: null,
 		run,
+		retention,
+		retentionFresh,
 		summary: {
 			features,
 			scoring,
@@ -208,6 +316,8 @@ export const load: PageServerLoad = async (event) => {
 };
 
 export const actions = {
+	purge: (event) => retentionAction(event, 'purge'),
+	continueCleanup: (event) => retentionAction(event, 'continue'),
 	queue: async (event) => {
 		const { env, store } = requireMarketData(event);
 		if (event.request.headers.get('origin') !== event.locals.authOrigin?.origin) {
@@ -244,6 +354,8 @@ export const actions = {
 				benchmarkId || undefined
 			));
 		} catch (cause) {
+			if (cause instanceof AnalysisRequestError && cause.code === 'private_run_purged')
+				return fail(409, { queueError: 'purged', session, benchmarkId } as const);
 			if (cause instanceof PrivateAnalysisInputError) {
 				if (
 					cause.code === 'private_analysis_input_not_ready' ||

@@ -1,5 +1,7 @@
 import type { Market, SignalEvent } from '@trendivis/contracts';
+import { privateRunArtifactBucket, PrivateRunArtifactLeaseError } from './private-run-artifacts.ts';
 import { PrivateWatchlistAvailability } from './private-watchlist-availability.ts';
+import { AnalysisRequestError } from './workspace.ts';
 
 export type AnalysisRunStatus = 'queued' | 'active' | 'complete' | 'partial' | 'failed';
 export type AnalysisSource = 'fixture' | 'private';
@@ -306,30 +308,45 @@ export class AnalysisBatchStore<TResult> {
 		);
 		const createdAt = isoAt(this.now());
 		const cutoff = normalizeCutoff(input.inputCutoffAt ?? createdAt);
-		await this.db
-			.prepare(
-				`INSERT INTO analysis_runs
-					(run_key, source, scope, market, session_date, input_manifest_hash, manifest_key, input_cutoff_at,
-					 feature_version, strategy_version, eligible_ids_json, eligible_count, status, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
-				ON CONFLICT (run_key) DO NOTHING`
-			)
-			.bind(
-				runKey,
-				this.source,
-				this.scope,
-				market,
-				sessionDate,
-				inputManifestHash,
-				manifestKey,
-				cutoff,
-				featureVersion,
-				strategyVersion,
-				eligibleIdsJson,
-				eligibleIds.length,
-				createdAt
-			)
-			.run();
+		try {
+			await this.db
+				.prepare(
+					`INSERT INTO analysis_runs
+						(run_key, source, scope, market, session_date, input_manifest_hash, manifest_key, input_cutoff_at,
+						 feature_version, strategy_version, eligible_ids_json, eligible_count, status, created_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
+					ON CONFLICT (run_key) DO NOTHING`
+				)
+				.bind(
+					runKey,
+					this.source,
+					this.scope,
+					market,
+					sessionDate,
+					inputManifestHash,
+					manifestKey,
+					cutoff,
+					featureVersion,
+					strategyVersion,
+					eligibleIdsJson,
+					eligibleIds.length,
+					createdAt
+				)
+				.run();
+		} catch (cause) {
+			if (
+				this.source === 'private' &&
+				cause instanceof Error &&
+				cause.message.includes('private_run_purged')
+			) {
+				throw new AnalysisRequestError(
+					409,
+					'private_run_purged',
+					'This private analysis run was removed'
+				);
+			}
+			throw cause;
+		}
 		const run = await this.findRun(runKey);
 		if (!run) throw new Error('Enqueued batch run is missing');
 		if (
@@ -556,7 +573,8 @@ export class AnalysisBatchStore<TResult> {
 				: undefined;
 		const bytes = encode({ version: snapshotVersion, runKey, result: output.result });
 		const sha256 = await digest(bytes);
-		const snapshotKey = await this.storeSnapshot(before, bytes, sha256);
+		const snapshotKey = await this.storeSnapshot(before, leaseToken, bytes, sha256);
+		if (!snapshotKey) return this.finishAttempt([], runKey, leaseToken);
 
 		const now = this.now();
 		const at = isoAt(now);
@@ -641,7 +659,9 @@ export class AnalysisBatchStore<TResult> {
 				: null;
 		}
 		if (!this.ownsLease(before, leaseToken, isoAt(this.now()))) return null;
-		const snapshotKey = await this.storeSnapshot(before, bytes, sha256);
+		const snapshotKey = await this.storeSnapshot(before, leaseToken, bytes, sha256);
+		if (!snapshotKey)
+			return this.finishAttempt([], runKey, leaseToken, { snapshotHash: sha256, candidateCount });
 		const at = isoAt(this.now());
 		const publicationTime = this.useDatabasePublicationClock
 			? "max(?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
@@ -723,7 +743,13 @@ export class AnalysisBatchStore<TResult> {
 				? toRun(before)
 				: null;
 
-		const snapshotKey = await this.storeSnapshot(before, bytes, sha256);
+		const snapshotKey = await this.storeSnapshot(before, leaseToken, bytes, sha256);
+		if (!snapshotKey) {
+			const completed = await this.completedAttempt(runKey, leaseToken).first<RunRow>();
+			return completed?.status === 'partial' && completed.snapshot_sha256 === sha256
+				? toRun(completed)
+				: null;
+		}
 		const now = this.now();
 		const retryAt = this.retryAfter(now, before.attempts);
 		const retryDelay = retryAt === null ? null : Date.parse(retryAt) - now;
@@ -942,14 +968,55 @@ export class AnalysisBatchStore<TResult> {
 		return `analysis/v${snapshotVersion}/${prefix}staged/${run.market}/${run.session_date}/${run.run_key}/${sha256}.json`;
 	}
 
-	private async storeSnapshot(run: RunRow, bytes: ArrayBuffer, sha256: string): Promise<string> {
+	artifactBucket<T extends Pick<AnalysisSnapshotBucket, 'put'>>(
+		bucket: T,
+		runKey: string,
+		leaseToken: string
+	): T {
+		return this.source === 'private'
+			? privateRunArtifactBucket(
+					this.db,
+					bucket,
+					runKey,
+					leaseToken,
+					this.useDatabasePublicationClock ? undefined : this.now
+				)
+			: bucket;
+	}
+
+	private async storeSnapshot(
+		run: RunRow,
+		leaseToken: string,
+		bytes: ArrayBuffer,
+		sha256: string
+	): Promise<string | null> {
 		const snapshotKey = this.snapshotKey(run, sha256);
-		const saved = await this.bucket.put(snapshotKey, bytes, {
-			sha256,
-			onlyIf: { etagDoesNotMatch: '*' },
-			httpMetadata: { contentType: 'application/json' }
-		});
-		if (!saved) await this.readSnapshot(run, snapshotKey, sha256);
+		let saved: object | null;
+		try {
+			saved = await this.artifactBucket(this.bucket, run.run_key, leaseToken).put(
+				snapshotKey,
+				bytes,
+				{
+					sha256,
+					onlyIf: { etagDoesNotMatch: '*' },
+					httpMetadata: { contentType: 'application/json' }
+				}
+			);
+		} catch (error) {
+			if (error instanceof PrivateRunArtifactLeaseError) return null;
+			throw error;
+		}
+		if (!saved) {
+			try {
+				await this.readSnapshot(run, snapshotKey, sha256);
+			} catch (error) {
+				if (this.source === 'private' && error instanceof AnalysisSnapshotIntegrityError) {
+					const current = await this.findRun(run.run_key);
+					if (!current || !this.ownsLease(current, leaseToken, isoAt(this.now()))) return null;
+				}
+				throw error;
+			}
+		}
 		return snapshotKey;
 	}
 

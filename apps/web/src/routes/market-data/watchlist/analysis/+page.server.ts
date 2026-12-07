@@ -374,6 +374,9 @@ export const actions = {
 		try {
 			({ runKey } = await workspace.queue(preparation.id));
 		} catch (cause) {
+			if (cause instanceof AnalysisRequestError && cause.code === 'private_run_purged') {
+				return fail(409, { error: 'private_run_purged' } as const);
+			}
 			if (cause instanceof AnalysisRequestError && cause.status === 409) {
 				return fail(409, { error: 'not_ready' } as const);
 			}

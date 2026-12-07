@@ -49,12 +49,15 @@ async function migrate(db: D1Database) {
 		'036_watchlist_publication_reads',
 		'037_watchlist_staged_publication_events',
 		'039_private_watchlist_cohorts',
-		'043_private_watchlist_holdouts'
+		'043_private_watchlist_holdouts',
+		'056_private_analysis_artifact_intents'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${file}.sql`, import.meta.url), 'utf8');
 		await db.batch(
-			sql
-				.split(';')
+			(file === '056_private_analysis_artifact_intents'
+				? sql.trim().split(/\n\s*\n/)
+				: sql.split(';')
+			)
 				.filter((query) => query.trim())
 				.map((query) => db.prepare(query))
 		);

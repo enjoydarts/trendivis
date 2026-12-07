@@ -47,12 +47,15 @@ test('queues a stored US stock with confirmed splits and SOX for the offline wor
 		'019_market_combined_history',
 		'020_analysis_source',
 		'021_analysis_scope',
-		'046_market_split_coverage'
+		'046_market_split_coverage',
+		'056_private_analysis_artifact_intents'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${name}.sql`, import.meta.url), 'utf8');
 		await env.DB.batch(
-			sql
-				.split(';')
+			(name === '056_private_analysis_artifact_intents'
+				? sql.trim().split(/\n\s*\n/)
+				: sql.split(';')
+			)
 				.filter((statement) => statement.trim())
 				.map((statement) => env.DB.prepare(statement))
 		);

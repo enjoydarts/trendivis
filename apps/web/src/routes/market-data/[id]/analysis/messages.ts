@@ -64,6 +64,7 @@ export const privateAnalysisMessages = {
 			invalidBenchmark: 'Choose TOPIX or leave the benchmark blank.',
 			benchmarkNotReady: 'Confirmed TOPIX history is needed for this trading date.',
 			notReady: 'Confirmed history is needed for this trading date.',
+			purged: 'This run was permanently deleted. New analysis requires a distinct saved input.',
 			unavailable: 'Analysis storage is unavailable. Try again later.'
 		}
 	},
@@ -131,6 +132,8 @@ export const privateAnalysisMessages = {
 			invalidBenchmark: 'ベンチマークは TOPIX または「なし」を選んでください。',
 			benchmarkNotReady: 'この取引日の分析には、確認済みの TOPIX の価格履歴が必要です。',
 			notReady: 'この取引日の分析には、確認済みの価格履歴が必要です。',
+			purged:
+				'この実行は完全に削除されました。新しく分析するには、異なる入力データを保存してください。',
 			unavailable: '分析ストレージを利用できません。時間をおいて再試行してください。'
 		}
 	}

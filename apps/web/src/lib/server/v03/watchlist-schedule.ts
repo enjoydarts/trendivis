@@ -142,7 +142,8 @@ export class PrivateWatchlistSchedule {
 		} catch (error) {
 			if (
 				(error instanceof WatchlistPreparationError && error.code === 'invalid_session') ||
-				(error instanceof AnalysisRequestError && error.code === 'watchlist_no_eligible_inputs')
+				(error instanceof AnalysisRequestError &&
+					(error.code === 'watchlist_no_eligible_inputs' || error.code === 'private_run_purged'))
 			) {
 				await this.settle(id, token, 'blocked', error.code);
 			} else {

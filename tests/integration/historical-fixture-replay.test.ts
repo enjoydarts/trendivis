@@ -34,15 +34,18 @@ test('persists a separate chronological replay, preserving an early breakout bef
 		'003_analysis_research',
 		'005_analysis_outcomes',
 		'020_analysis_source',
-		'021_analysis_scope'
+		'021_analysis_scope',
+		'056_private_analysis_artifact_intents'
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${migration}.sql`, import.meta.url),
 			'utf8'
 		);
 		await db.batch(
-			sql
-				.split(';')
+			(migration === '056_private_analysis_artifact_intents'
+				? sql.trim().split(/\n\s*\n/)
+				: sql.split(';')
+			)
 				.filter((statement) => statement.trim())
 				.map((statement) => db.prepare(statement))
 		);

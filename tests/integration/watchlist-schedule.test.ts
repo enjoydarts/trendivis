@@ -24,7 +24,9 @@ function setup(t: TestContext) {
 		'022_private_watchlist_preparation.sql',
 		'023_private_watchlist_schedule.sql',
 		'024_watchlist_chunk_inputs.sql',
-		'034_watchlist_preparation_progress.sql'
+		'034_watchlist_preparation_progress.sql',
+		'056_private_analysis_artifact_intents.sql',
+		'057_private_analysis_retention.sql'
 	])
 		sql.exec(readFileSync(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8'));
 	sql.exec(`CREATE TABLE indexed_scans (id TEXT PRIMARY KEY);
@@ -280,4 +282,58 @@ test('waits for a valid roster and refuses to attach a snapshot if membership ch
 	assert.equal(frozen?.status, 'preparing');
 	assert.ok(frozen?.preparationId);
 	assert.deepEqual((await prep.get(frozen.preparationId))?.instrumentIds, ['jquants:22220']);
+});
+
+test('stops a scheduled preparation when an attached run is removed before the job settles', async (t) => {
+	const { sql, prep, input, time, schedule } = setup(t);
+	input.topixReady = true;
+	sql
+		.prepare(
+			`INSERT INTO market_daily_scans VALUES (?, 'live', 'jquants', 'JP', ?, 'complete', ?, NULL)`
+		)
+		.run(scanId, session, time.now - 500);
+	sql.prepare('INSERT INTO indexed_scans VALUES (?)').run(scanId);
+	await schedule.ensure(session);
+	const frozen = await schedule.advance(scanId);
+	assert.ok(frozen?.preparationId);
+	await schedule.advance(scanId);
+	assert.equal((await prep.getProgress(frozen.preparationId))?.status, 'ready');
+
+	input.afterWrite = () => {
+		input.afterWrite = null;
+		time.now += 120_001;
+	};
+	assert.equal((await schedule.advance(scanId))?.status, 'preparing');
+	const runKey = await prep.getAttachedRunKey(frozen.preparationId);
+	assert.ok(runKey);
+
+	// Simulate an offline failure and the already-confirmed owner detach before the scheduler resumes.
+	const detachedAt = new Date(time.now).toISOString();
+	sql
+		.prepare(
+			"UPDATE analysis_runs SET status = 'failed', attempts = 1, finished_at = ? WHERE run_key = ?"
+		)
+		.run(detachedAt, runKey);
+	sql
+		.prepare(
+			`
+		INSERT INTO private_analysis_retention_tombstones (
+			run_key, scope, market, session_date, run_sequence, run_status, attempts,
+			finished_at, preview_hash, covered, state, requested_at
+		)
+		SELECT run_key, scope, market, session_date, sequence, status, attempts, finished_at,
+			?1, 1, 'pending', ?2 FROM analysis_runs WHERE run_key = ?3
+	`
+		)
+		.run('b'.repeat(64), detachedAt, runKey);
+	sql.prepare('DELETE FROM analysis_runs WHERE run_key = ?').run(runKey);
+	assert.equal(await prep.getAttachedRunKey(frozen.preparationId), null);
+
+	const blocked = await schedule.advance(scanId);
+	assert.equal(blocked?.status, 'blocked');
+	assert.equal(blocked.reason, 'private_run_purged');
+	time.now += 31 * 60_000;
+	assert.deepEqual(await schedule.advance(scanId), blocked);
+	assert.deepEqual(await schedule.listReady(), []);
+	assert.equal(sql.prepare('SELECT count(*) AS count FROM analysis_runs').get()?.count, 0);
 });

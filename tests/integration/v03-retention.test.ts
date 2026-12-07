@@ -29,12 +29,15 @@ before(async () => {
 		'005_analysis_outcomes.sql',
 		'006_analysis_retention.sql',
 		'020_analysis_source.sql',
-		'021_analysis_scope.sql'
+		'021_analysis_scope.sql',
+		'056_private_analysis_artifact_intents.sql'
 	]) {
 		const migration = await readFile(new URL(`../../migrations/${file}`, import.meta.url), 'utf8');
 		await db.batch(
-			migration
-				.split(/;\s*(?:\r?\n|$)/)
+			(file === '056_private_analysis_artifact_intents.sql'
+				? migration.trim().split(/\n\s*\n/)
+				: migration.split(/;\s*(?:\r?\n|$)/)
+			)
 				.filter((sql) => sql.trim())
 				.map((sql) => db.prepare(sql))
 		);

@@ -139,14 +139,16 @@ before(async () => {
 		'038_watchlist_receipt_outcomes',
 		'039_private_watchlist_cohorts',
 		'040_private_research_availability',
-		'043_private_watchlist_holdouts'
+		'043_private_watchlist_holdouts',
+		'056_private_analysis_artifact_intents'
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${filename}.sql`, import.meta.url),
 			'utf8'
 		);
 		const statements =
-			filename === '040_private_research_availability'
+			filename === '040_private_research_availability' ||
+			filename === '056_private_analysis_artifact_intents'
 				? sql.trim().split(/\n\s*\n/)
 				: sql.split(';');
 		await db.batch(
@@ -681,12 +683,16 @@ test('ranks a frozen TOPIX watchlist and preserves its publication when a correc
 		}
 	});
 	await assert.rejects(
-		new WatchlistChunkAnalysis(db, corruptCache, workspace.preparation).finalize(retry.run, finish),
+		new WatchlistChunkAnalysis(db, corruptCache, workspace.preparation).finalize(
+			retry.run,
+			retry.leaseToken,
+			finish
+		),
 		/Analysis artifact is corrupted/
 	);
 	assert.equal((await workspace.batch.getPublished('JP', session))?.run.runKey, queued.runKey);
 	const pipeline = new WatchlistChunkAnalysis(db, bucket, workspace.preparation);
-	const preparedOutput = await pipeline.finalize(retry.run, finish);
+	const preparedOutput = await pipeline.finalize(retry.run, retry.leaseToken, finish);
 	assert.equal((await workspace.batch.getPublished('JP', session))?.run.runKey, queued.runKey);
 	assert.equal(
 		await db
@@ -710,7 +716,7 @@ test('ranks a frozen TOPIX watchlist and preserves its publication when a correc
 		db,
 		cachedBucket,
 		workspace.preparation
-	).finalize(retry.run, finish);
+	).finalize(retry.run, retry.leaseToken, finish);
 	assert.deepEqual(replayedOutput, preparedOutput);
 	const completed = await worker('finish', chunked.runKey, incremental, cachedBucket);
 	assert.equal(completed.status, 200);
@@ -730,6 +736,20 @@ test('ranks a frozen TOPIX watchlist and preserves its publication when a correc
 		manifestHash: remaining.manifestHash,
 		partCount: 2
 	});
+	const intents = await db
+		.prepare(
+			`SELECT artifact_key, settled_at FROM private_analysis_artifact_intents
+		WHERE run_key = ? ORDER BY artifact_key`
+		)
+		.bind(chunked.runKey)
+		.all<{ artifact_key: string; settled_at: string | null }>();
+	assert.ok(intents.results.every(({ settled_at }) => settled_at !== null));
+	const artifactKinds = new Set(
+		intents.results.map(({ artifact_key }) =>
+			artifact_key.startsWith('analysis/v1/') ? 'snapshot' : artifact_key.split('/')[3]
+		)
+	);
+	assert.deepEqual([...artifactKinds].sort(), ['chunks', 'features', 'ranked-parts', 'snapshot']);
 	const finalResult = await reconstructWatchlistPublication(db, bucket, final.run, final.result);
 	assert.ok('historyParts' in finalResult);
 	assert.equal(finalResult.historyParts.length, 2);
@@ -1243,7 +1263,9 @@ test('finalization reads compact receipts in bounded groups and resolves every p
 		counted,
 		new PrivateWatchlistPreparationStore(db, counted)
 	);
-	const finalized = await pipeline.finalize(lease.run, { manifestHash: artifact.hash });
+	const finalized = await pipeline.finalize(lease.run, lease.leaseToken, {
+		manifestHash: artifact.hash
+	});
 	assert.equal(reads, 7);
 	assert.ok(peak <= 4, `expected at most four concurrent R2 reads, observed ${peak}`);
 	assert.ok('completedInstrumentIds' in finalized);

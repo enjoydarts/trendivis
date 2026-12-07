@@ -93,12 +93,15 @@ before(async () => {
 		'018_market_jquants_symbol_index.sql',
 		'019_market_combined_history.sql',
 		'020_analysis_source.sql',
-		'021_analysis_scope.sql'
+		'021_analysis_scope.sql',
+		'056_private_analysis_artifact_intents.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${filename}`, import.meta.url), 'utf8');
 		await db.batch(
-			sql
-				.split(';')
+			(filename === '056_private_analysis_artifact_intents.sql'
+				? sql.trim().split(/\n\s*\n/)
+				: sql.split(';')
+			)
 				.filter((statement) => statement.trim())
 				.map((statement) => db.prepare(statement))
 		);
@@ -269,6 +272,17 @@ test('runs a private analysis against confirmed split-adjusted history without p
 
 	const publication = await workspace.batch.getPublished('JP', session);
 	assert.equal(publication?.run.runKey, run.runKey);
+	const intents = await db
+		.prepare(
+			`SELECT artifact_key, settled_at FROM private_analysis_artifact_intents
+		WHERE run_key = ? ORDER BY artifact_key`
+		)
+		.bind(run.runKey)
+		.all<{ artifact_key: string; settled_at: string | null }>();
+	assert.equal(intents.results.length, 2);
+	assert.ok(intents.results.every(({ settled_at }) => settled_at !== null));
+	assert.match(intents.results[0].artifact_key, /analysis-v03\/private\/features\//);
+	assert.match(intents.results[1].artifact_key, /analysis\/v1\/private\/staged\//);
 	assert.deepEqual(publication.result.instrument, instrument);
 	assert.equal(publication.result.analysis.session, session);
 	assert.match(

@@ -18,6 +18,7 @@ import type {
 	AnalysisRun
 } from './batch.ts';
 import { OFFLINE_FEATURE_VERSION } from './fixture.ts';
+import { privateRunArtifactBucket, PrivateRunArtifactLeaseError } from './private-run-artifacts.ts';
 import { buildPrivateResearchEvidenceInput } from './private-research-report.ts';
 import {
 	WatchlistChunkResultStore,
@@ -324,11 +325,15 @@ export class WatchlistChunkAnalysis {
 			result.partitions,
 			'watchlist'
 		);
+		const artifacts = privateRunArtifactBucket(this.db, this.bucket, run.runKey, leaseToken);
 		const featureArtifact = await writeArtifact(
-			this.bucket,
+			artifacts,
 			`private/watchlist/features/${run.runKey}/${partIndex}`,
 			histories
-		);
+		).catch((cause) => {
+			if (cause instanceof PrivateRunArtifactLeaseError) invalidLease();
+			throw cause;
+		});
 		const receipt: StoredWatchlistPart = {
 			version: 1,
 			runKey: run.runKey,
@@ -349,7 +354,14 @@ export class WatchlistChunkAnalysis {
 					.map(({ id, bars }) => ({ instrument_id: id, bars, snapshots: histories[id] }))
 			})
 		};
-		const artifact = await writeArtifact(this.bucket, receiptScope(run.runKey, partIndex), receipt);
+		const artifact = await writeArtifact(
+			artifacts,
+			receiptScope(run.runKey, partIndex),
+			receipt
+		).catch((cause) => {
+			if (cause instanceof PrivateRunArtifactLeaseError) invalidLease();
+			throw cause;
+		});
 		const failed = Object.keys(failures).length > 0;
 		const ref = await this.commitPart(run, leaseToken, partIndex, artifact.hash, failed);
 		await this.stageReceiptOutcome(run, manifest, ref, receipt);
@@ -396,6 +408,7 @@ export class WatchlistChunkAnalysis {
 
 	async finalize(
 		run: AnalysisRun,
+		leaseToken: string,
 		result: Record<string, unknown>
 	): Promise<ChunkedWatchlistCompletion> {
 		assertWatchlistManifestHash(run, result.manifestHash);
@@ -411,12 +424,13 @@ export class WatchlistChunkAnalysis {
 				'ranked_shards'
 			);
 			if (!parts.length) return this.compactPublication(run, manifest);
-			await this.stageRankedParts(run, manifest, parts);
+			await this.stageRankedParts(run, leaseToken, manifest, parts);
 		}
 	}
 
 	async finalizeIncrementally(
 		run: AnalysisRun,
+		leaseToken: string,
 		result: Record<string, unknown>
 	): Promise<ChunkedWatchlistCompletion | WatchlistFinalizationProgress> {
 		assertWatchlistManifestHash(run, result.manifestHash);
@@ -450,7 +464,7 @@ export class WatchlistChunkAnalysis {
 				'ranked_shards'
 			);
 			if (ranked.parts.length) {
-				await this.stageRankedParts(run, manifest, ranked.parts);
+				await this.stageRankedParts(run, leaseToken, manifest, ranked.parts);
 				return {
 					state: 'finalizing',
 					phase: 'ranked_shards',
@@ -612,6 +626,7 @@ export class WatchlistChunkAnalysis {
 
 	private async stageRankedParts(
 		run: AnalysisRun,
+		leaseToken: string,
 		manifest: ChunkedWatchlistManifest,
 		refs: WatchlistChunkResultRef[]
 	) {
@@ -641,6 +656,7 @@ export class WatchlistChunkAnalysis {
 			.filter(({ partIndex }) => !indexed.has(partIndex))
 			.map(({ partIndex }) => partIndex);
 		const ranks = missing.length ? await this.ranks.forParts(run.runKey, missing) : null;
+		const artifacts = privateRunArtifactBucket(this.db, this.bucket, run.runKey, leaseToken);
 		const parts = await Promise.all(
 			refs.map(async (ref) => {
 				const cached = indexed.get(ref.partIndex);
@@ -665,7 +681,7 @@ export class WatchlistChunkAnalysis {
 					ranked: finalizeV03RankedChunk(part.chunk, map)
 				};
 				const { hash } = await writeArtifact(
-					this.bucket,
+					artifacts,
 					rankedPartScope(run.runKey, ref.partIndex),
 					stored
 				);

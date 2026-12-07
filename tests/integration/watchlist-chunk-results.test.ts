@@ -45,15 +45,18 @@ before(async () => {
 		'028_private_watchlist_evaluations',
 		'031_watchlist_chunk_frontiers',
 		'039_private_watchlist_cohorts',
-		'043_private_watchlist_holdouts'
+		'043_private_watchlist_holdouts',
+		'056_private_analysis_artifact_intents'
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${filename}.sql`, import.meta.url),
 			'utf8'
 		);
 		await db.batch(
-			sql
-				.split(';')
+			(filename === '056_private_analysis_artifact_intents'
+				? sql.trim().split(/\n\s*\n/)
+				: sql.split(';')
+			)
 				.filter((statement) => statement.trim())
 				.map((statement) => db.prepare(statement))
 		);
