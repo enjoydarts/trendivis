@@ -8,7 +8,11 @@
 	"preview_urls": false,
 	"observability": { "traces": { "enabled": false } },
 	"assets": { "binding": "ASSETS", "directory": ".svelte-kit/cloudflare" },
-	"vars": { "FIXTURE_MODE": "enabled", "MARKET_BACKFILL_MODE": "disabled" },
+	"vars": {
+		"FIXTURE_MODE": "enabled",
+		"MARKET_BACKFILL_MODE": "disabled",
+		"MARKET_TOPIX_MODE": "disabled"
+	},
 	"d1_databases": [
 		{
 			"binding": "DB",

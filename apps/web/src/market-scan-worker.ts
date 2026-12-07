@@ -8,19 +8,28 @@ import {
 	type JQuantsBackfillMessage
 } from './lib/server/market-jquants-backfill-runner.ts';
 import { scheduledScanDate } from './lib/server/market-scan-schedule.ts';
+import {
+	advanceTopixBackfill,
+	marketTopixMode,
+	scheduleTopixBackfill,
+	topixBackfillCron,
+	type TopixBackfillMessage
+} from './lib/server/market-topix-backfill-runner.ts';
 import { advanceMarketScanStep, type MarketScanStepEnv } from './lib/server/market-scan-step.ts';
 
 interface DailyScanMessage {
 	jobId: string;
 }
 
-type ScanMessage = DailyScanMessage | JQuantsBackfillMessage;
+type ScanMessage = DailyScanMessage | JQuantsBackfillMessage | TopixBackfillMessage;
 
 interface DailyScanEnv extends MarketScanStepEnv {
 	MARKET_SCAN_MODE: string;
 	DAILY_SCANS: Queue<DailyScanMessage>;
 	JQUANTS_BACKFILL?: Queue<JQuantsBackfillMessage>;
 	MARKET_BACKFILL_QUEUE_NAME?: string;
+	TOPIX_BACKFILL?: Queue<TopixBackfillMessage>;
+	MARKET_TOPIX_QUEUE_NAME?: string;
 }
 
 const usMarket = { exchange: 'US', provider: 'eodhd' } as const;
@@ -49,6 +58,10 @@ function retryAt(message: Message<ScanMessage>, availableAt: number) {
 
 const worker = {
 	async scheduled(controller, env) {
+		if (controller.cron === topixBackfillCron) {
+			await scheduleTopixBackfill(env, controller.scheduledTime);
+			return;
+		}
 		if (controller.cron === jquantsBackfillCron) {
 			await scheduleJQuantsBackfill(env, controller.scheduledTime);
 			return;
@@ -83,6 +96,8 @@ const worker = {
 		const store = new MarketDailyScanStore(env.DB);
 		const isBackfillQueue =
 			batch.queue === (env.MARKET_BACKFILL_QUEUE_NAME ?? 'trendivis-jquants-backfill-local');
+		const isTopixQueue =
+			batch.queue === (env.MARKET_TOPIX_QUEUE_NAME ?? 'trendivis-topix-backfill-local');
 		for (const message of batch.messages) {
 			try {
 				const body = message.body;
@@ -91,6 +106,17 @@ const worker = {
 					continue;
 				}
 				if ('runId' in body) {
+					if (isTopixQueue) {
+						if (
+							typeof body.runId === 'string' &&
+							jobIdPattern.test(body.runId) &&
+							marketTopixMode(env.MARKET_TOPIX_MODE)
+						) {
+							await advanceTopixBackfill(body.runId, env);
+						}
+						message.ack();
+						continue;
+					}
 					const backfillMode = marketBackfillMode(env.MARKET_BACKFILL_MODE);
 					if (
 						isBackfillQueue &&
@@ -107,7 +133,13 @@ const worker = {
 					continue;
 				}
 				const jobId = body.jobId;
-				if (isBackfillQueue || !config || typeof jobId !== 'string' || !jobIdPattern.test(jobId)) {
+				if (
+					isBackfillQueue ||
+					isTopixQueue ||
+					!config ||
+					typeof jobId !== 'string' ||
+					!jobIdPattern.test(jobId)
+				) {
 					message.ack();
 					continue;
 				}

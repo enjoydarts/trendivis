@@ -32,7 +32,7 @@ export async function scheduleJQuantsBackfill(env: BackfillEnv, now: number) {
 	}
 }
 
-function protectDailyBudget(policy: MarketBudgetPolicy): MarketBudgetPolicy {
+export function protectDailyBudget(policy: MarketBudgetPolicy): MarketBudgetPolicy {
 	return {
 		daily: Math.min(10, Math.ceil(policy.daily / 4)),
 		monthly: Math.min(100, Math.ceil(policy.monthly / 4))

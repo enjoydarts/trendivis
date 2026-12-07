@@ -35,7 +35,10 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 			: null;
 	const budget = env?.DB
 		? new MarketBudget(env.DB, marketBudgetLimits(env), {
-				jquantsRequestsPerMinute: jquantsPacingLimit(env.MARKET_BACKFILL_MODE)
+				jquantsRequestsPerMinute: jquantsPacingLimit(
+					env.MARKET_BACKFILL_MODE,
+					env.MARKET_TOPIX_MODE
+				)
 			})
 		: null;
 	return postMarketImport(request, { authOrigin, passkeySession, vault, store, budget });

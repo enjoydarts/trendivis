@@ -13,6 +13,7 @@
 		type MarketImportProvider
 	} from './messages';
 	import { backfillMessages } from './backfill/messages';
+	import { topixMessages } from './topix/messages';
 	import { csvMessages } from './csv/messages';
 	import type { PageProps } from './$types';
 
@@ -120,6 +121,7 @@
 	<div class="market-actions">
 		<a class="button" href={resolve('/market-data/csv')}>{csv.importTitle}</a>
 		<a class="button" href={resolve('/market-data/backfill')}>{backfillMessages[locale].title}</a>
+		<a class="button" href={resolve('/market-data/topix')}>{topixMessages[locale].title}</a>
 		{#if native}
 			<a class="button" href={resolve('/market-data/watchlist')}>
 				<Icon name="filter" size={16} />

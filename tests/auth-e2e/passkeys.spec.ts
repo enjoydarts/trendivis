@@ -51,6 +51,7 @@ const importApi = '/api/v1/market-import';
 const csvApi = '/api/v1/market-csv';
 const csvPath = '/market-data/csv';
 const backfillPath = '/market-data/backfill';
+const topixPath = '/market-data/topix';
 const splitApi = '/api/v1/market-splits';
 const importedSymbol = 'eodhd:US:AAPL';
 const scheduledSymbol = '706A0';
@@ -1045,6 +1046,8 @@ test.beforeAll(async () => {
 			'--var',
 			'MARKET_BACKFILL_MODE:fixture',
 			'--var',
+			'MARKET_TOPIX_MODE:fixture',
+			'--var',
 			'AUTH_ORIGIN:' + origin,
 			'--var',
 			'AUTH_SETUP_KEY:' + setupKey,
@@ -1169,6 +1172,13 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	expect(backfillSignIn.origin).toBe(origin);
 	expect(backfillSignIn.pathname).toBe('/login');
 	expect(backfillSignIn.searchParams.get('returnTo')).toBe(backfillPath);
+	const anonymousTopix = await page.request.get(origin + topixPath, { maxRedirects: 0 });
+	expect(anonymousTopix.status()).toBe(303);
+	expect(anonymousTopix.headers()['cache-control']).toContain('no-store');
+	const topixSignIn = new URL(anonymousTopix.headers().location, origin);
+	expect(topixSignIn.origin).toBe(origin);
+	expect(topixSignIn.pathname).toBe('/login');
+	expect(topixSignIn.searchParams.get('returnTo')).toBe(topixPath);
 	const anonymousSplit = await page.request.post(origin + splitApi, {
 		headers: { origin },
 		data: {}
@@ -1452,6 +1462,41 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(page).toHaveURL((url) => url.searchParams.get('run') === run);
 		await expect(progress.getByRole('button', { name: 'Continue backfill' })).toBeVisible();
 		await expect(dates.getByRole('cell', { name: 'Pending', exact: true })).toHaveCount(2);
+	});
+
+	await test.step('check native TOPIX readiness and pause a fixture collection plan', async () => {
+		await page.goto(origin + '/market-data');
+		await page.getByRole('link', { name: 'TOPIX readiness', exact: true }).click();
+		await expect(page).toHaveURL(origin + topixPath);
+		await expect(page.getByRole('heading', { name: 'TOPIX readiness' })).toBeVisible();
+		const readiness = page.getByRole('region', { name: 'Benchmark readiness' });
+		await expect(readiness.getByText('Native J-Quants history')).toBeVisible();
+		await expect(
+			readiness.getByText('Some required TOPIX trading sessions are missing.')
+		).toBeVisible();
+		await expect(
+			readiness.locator('dt', { hasText: /^Expected sessions$/ }).locator('+ dd')
+		).toHaveText('301');
+
+		const plan = page.getByRole('region', { name: 'Collection plan' });
+		await expect(plan.getByText('This mode uses synthetic TOPIX data.')).toBeVisible();
+		await expect(
+			plan.getByText('No TOPIX collection plan has been recorded for this mode.')
+		).toBeVisible();
+		await plan.getByRole('button', { name: 'Start TOPIX backfill' }).click();
+		await expect(plan.getByText('Running · Fixture', { exact: true })).toBeVisible();
+		const run = new URL(page.url()).searchParams.get('run');
+		expect(run).toBeTruthy();
+		await plan.getByRole('button', { name: 'Pause TOPIX backfill' }).click();
+		await expect(plan.getByText('Paused · Fixture', { exact: true })).toBeVisible();
+		await expect(plan.getByRole('button', { name: 'Resume TOPIX backfill' })).toBeVisible();
+		await expect(page).toHaveURL((url) => url.searchParams.get('run') === run);
+		await expect(plan.locator('dt', { hasText: /^Verified sessions$/ }).locator('+ dd')).toHaveText(
+			'0 / 301'
+		);
+		const reloaded = await page.reload();
+		expect(reloaded?.headers()['cache-control']).toContain('no-store');
+		await expect(plan.getByText('Paused · Fixture', { exact: true })).toBeVisible();
 	});
 
 	await test.step('manage US stocks and indices in the owner watchlist', async () => {

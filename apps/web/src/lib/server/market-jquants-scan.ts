@@ -49,7 +49,7 @@ function failure(
 	};
 }
 
-function retryDelay(header: string | null | undefined, now: Date): number | undefined {
+export function retryDelay(header: string | null | undefined, now: Date): number | undefined {
 	if (!header) return undefined;
 	const delay = /^\d+$/.test(header) ? Number(header) * 1_000 : Date.parse(header) - now.getTime();
 	return Number.isSafeInteger(delay) && delay >= 0 && Number.isSafeInteger(now.getTime() + delay)

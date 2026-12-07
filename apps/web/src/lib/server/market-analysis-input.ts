@@ -16,7 +16,7 @@ import type {
 } from './market-split-store.ts';
 import { utcInstant } from './v03/private-research-report.ts';
 
-const requiredSessions = V03_ANALYSIS_CONFIG.warmup_bars + 1;
+export const requiredSessions = V03_ANALYSIS_CONFIG.warmup_bars + 1;
 const hour = 3_600_000;
 
 type PreparationState =
@@ -57,7 +57,10 @@ type PreparedMarketAnalysisInput = {
 	| { input?: undefined; instrument?: undefined }
 );
 
-function observationOpens(instrument: Instrument, session: Session): string {
+export function observationOpens(
+	instrument: Pick<Instrument, 'market' | 'asset'>,
+	session: Session
+): string {
 	// Publish buffers start at the actual exchange close, including shortened sessions.
 	// EODHD notes that some index feeds update as late as the next morning.
 	const delay = instrument.market === 'JP' ? 1.5 : instrument.asset === 'index' ? 18 : 3;

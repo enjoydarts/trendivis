@@ -12,8 +12,8 @@ export interface MarketBudgetPolicy {
 	monthly: number;
 }
 
-export function jquantsPacingLimit(backfillMode: string | undefined) {
-	return backfillMode === 'live' ? 5 : undefined;
+export function jquantsPacingLimit(backfillMode: string | undefined, topixMode?: string) {
+	return backfillMode === 'live' || topixMode === 'live' ? 5 : undefined;
 }
 const noHeadroom = { daily: 0, monthly: 0 };
 

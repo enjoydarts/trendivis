@@ -8,7 +8,7 @@ import {
 	isPrivateAnalysisWorkerPath,
 	isPrivateAnalysisWorkerRequest,
 	isPrivateCsvOwnerPath,
-	isPrivateBackfillOwnerPath,
+	isPrivateHistoryOwnerPath,
 	isPublicAuthRequest,
 	matchesAnalysisWorkerKey,
 	privateOwnerPageTarget
@@ -77,7 +77,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const privateAnalysisOwner = isPrivateAnalysisOwnerPath(url.pathname);
 	const privateCsvOwner = isPrivateCsvOwnerPath(request.method, url);
 	const privateOwner =
-		privateAnalysisOwner || privateCsvOwner || isPrivateBackfillOwnerPath(request.method, url);
+		privateAnalysisOwner || privateCsvOwner || isPrivateHistoryOwnerPath(request.method, url);
 	if (privateOwner && !authOrigin)
 		return deny(403, 'authentication_required', 'Passkey sign-in required');
 	if (authOrigin) {

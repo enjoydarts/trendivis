@@ -14,6 +14,15 @@ const witnessReadsPerBatch = 16;
 const sessionPattern = /^\d{4}-\d{2}-\d{2}$/;
 const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
 const historicalInstrumentPattern = /^jquants:(?:[A-Z0-9]{4}[0-9]|TOPIX)$/;
+const topixImportFence = `EXISTS (
+	SELECT 1 FROM market_topix_backfill_runs AS run
+	JOIN market_topix_backfill_windows AS work
+		ON work.run_id = run.run_id AND work.ordinal = run.cursor
+	WHERE run.run_id = ? AND run.mode = 'live' AND run.status = 'running'
+		AND run.lease_token = ? AND run.lease_expires_at > round(unixepoch('subsec') * 1000)
+		AND work.ordinal = ? AND work.status = 'pending' AND work.verify_only = 0
+		AND work.import_id = ? AND work.from_session = ? AND work.to_session = ?
+)`;
 const utcTimestamp =
 	/^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.(\d{1,6}))?(?:Z|\+00:00)$/;
 
@@ -33,6 +42,19 @@ export interface MarketImport {
 	to: string;
 	requests: number;
 	observedAt: string;
+}
+
+export interface MarketTopixImportLease {
+	runId: string;
+	ordinal: number;
+	leaseToken: string;
+}
+
+export class MarketTopixImportLeaseError extends Error {
+	constructor() {
+		super('Native TOPIX import lease no longer authorizes this window');
+		this.name = 'MarketTopixImportLeaseError';
+	}
 }
 
 export interface MarketImportSummary {
@@ -190,6 +212,36 @@ function validateImport(input: MarketImport): string {
 	return new Date(time).toISOString();
 }
 
+function validateTopixAuthorization(
+	input: MarketImport,
+	id: string | undefined,
+	lease: MarketTopixImportLease
+) {
+	const { instrument, bars } = input;
+	if (
+		instrument.id !== 'jquants:TOPIX' ||
+		instrument.provider !== 'jquants' ||
+		instrument.market !== 'JP' ||
+		instrument.symbol !== 'TOPIX' ||
+		instrument.asset !== 'index' ||
+		instrument.currency !== 'JPY' ||
+		instrument.mic !== 'XTKS' ||
+		instrument.timezone !== 'Asia/Tokyo' ||
+		bars.some(
+			({ basis, volume, adjustedClose }) =>
+				basis !== 'raw' || volume !== null || adjustedClose !== null
+		) ||
+		typeof lease.runId !== 'string' ||
+		!lease.runId ||
+		typeof lease.leaseToken !== 'string' ||
+		!lease.leaseToken ||
+		!Number.isSafeInteger(lease.ordinal) ||
+		lease.ordinal < 0 ||
+		id !== `topix-v1-${lease.runId}-${lease.ordinal}`
+	)
+		throw new MarketTopixImportLeaseError();
+}
+
 function identityKey({ session, revision }: RevisionIdentity): string {
 	return `${session}:${revision}`;
 }
@@ -246,14 +298,18 @@ export class MarketImportStore {
 		this.bucket = bucket;
 	}
 
-	async save(input: MarketImport, { id }: { id?: string } = {}): Promise<MarketImportSummary> {
+	async save(
+		input: MarketImport,
+		{ id, topixLease }: { id?: string; topixLease?: MarketTopixImportLease } = {}
+	): Promise<MarketImportSummary> {
 		const observedAt = validateImport(input);
+		if (topixLease) validateTopixAuthorization(input, id, topixLease);
 		if (id === undefined) return this.insert(input, crypto.randomUUID(), observedAt);
 		if (!id) throw new Error('Invalid market import ID');
 		const previous = await this.findReplay(id, input);
 		if (previous) return previous;
 		try {
-			return await this.insert(input, id, observedAt);
+			return await this.insert(input, id, observedAt, topixLease);
 		} catch (error) {
 			// A conflicting ID aborts the D1 batch before any of its changes become visible.
 			const committed = await this.findReplay(id, input);
@@ -284,23 +340,32 @@ export class MarketImportStore {
 	private async insert(
 		input: MarketImport,
 		id: string,
-		observedAt: string
+		observedAt: string,
+		topixLease?: MarketTopixImportLease
 	): Promise<MarketImportSummary> {
 		const { instrument, bars, from, to, requests } = input;
 		const instrumentJson = JSON.stringify(instrument);
+		const fenceBindings = topixLease
+			? [topixLease.runId, topixLease.leaseToken, topixLease.ordinal, id, from, to]
+			: [];
 		const novel = await this.novelBars(instrument.id, bars);
 		const artifactKey = novel.length ? await this.stage(instrument.id, novel) : null;
+		// A native TOPIX upsert changes one instrument row only if D1 admits the lease.
+		// The next statement reads that count in the same transaction. A competing receipt
+		// causes a uniqueness error before any revisions can be added to the winner.
 		const results = await this.db.batch<JobRow>([
 			this.db
 				.prepare(
 					`
 					INSERT INTO market_instruments (instrument_id, provider, market, symbol, instrument_json, observed_at)
-					VALUES (?, ?, ?, ?, ?, ?)
-					ON CONFLICT (instrument_id) DO UPDATE SET
-						symbol = excluded.symbol,
-						instrument_json = excluded.instrument_json,
-						observed_at = excluded.observed_at
-					WHERE excluded.observed_at >= market_instruments.observed_at
+					SELECT ?, ?, ?, ?, ?, ? WHERE ${topixLease ? topixImportFence : 'true'}
+						ON CONFLICT (instrument_id) DO UPDATE SET
+							symbol = CASE WHEN excluded.observed_at >= market_instruments.observed_at
+								THEN excluded.symbol ELSE market_instruments.symbol END,
+							instrument_json = CASE WHEN excluded.observed_at >= market_instruments.observed_at
+								THEN excluded.instrument_json ELSE market_instruments.instrument_json END,
+							observed_at = max(excluded.observed_at, market_instruments.observed_at)
+						${topixLease ? '' : 'WHERE excluded.observed_at >= market_instruments.observed_at'}
 				`
 				)
 				.bind(
@@ -309,7 +374,8 @@ export class MarketImportStore {
 					instrument.market,
 					instrument.symbol,
 					instrumentJson,
-					observedAt
+					observedAt,
+					...fenceBindings
 				),
 			this.db
 				.prepare(
@@ -317,7 +383,9 @@ export class MarketImportStore {
 					INSERT INTO market_import_jobs (
 						id, instrument_id, instrument_json, from_session, to_session,
 						request_count, observed_at, received, artifact_key
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+					)
+						SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+						${topixLease ? 'WHERE changes() = 1 OR EXISTS (SELECT 1 FROM market_import_jobs WHERE id = ?1)' : ''}
 				`
 				)
 				.bind(
@@ -337,13 +405,15 @@ export class MarketImportStore {
 					INSERT INTO market_bar_revisions (
 						instrument_id, session, revision, import_id, bar_offset, first_available_at
 					)
-					SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]'), ?, key,
-						json_extract(value, '$[2]')
-					FROM json_each(?) WHERE true
+					SELECT job.instrument_id, json_extract(response.value, '$[0]'),
+							json_extract(response.value, '$[1]'), job.id, response.key,
+							json_extract(response.value, '$[2]')
+						FROM market_import_jobs AS job CROSS JOIN json_each(?) AS response
+						WHERE job.id = ?
 					ON CONFLICT (instrument_id, session, revision) DO NOTHING
 				`
 				)
-				.bind(instrument.id, id, serializeObservations(novel)),
+				.bind(serializeObservations(novel), id),
 			this.db
 				.prepare(
 					`
@@ -371,6 +441,8 @@ export class MarketImportStore {
 				.bind(id, id)
 		]);
 		const row = results.at(-1)?.results[0];
+		if (topixLease && !row && results.every(({ success }) => success))
+			throw new MarketTopixImportLeaseError();
 		if (!row || results.some(({ success }) => !success))
 			throw new Error('Market import did not commit');
 		return summarize(row);

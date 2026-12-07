@@ -17,6 +17,7 @@ export interface MarketScanStepEnv extends MarketBudgetConfig {
 	HISTORY?: R2Bucket;
 	MARKET_DATA_VAULT_KEY?: string;
 	MARKET_BACKFILL_MODE?: string;
+	MARKET_TOPIX_MODE?: string;
 }
 
 export async function advanceMarketScanStep(
@@ -37,7 +38,7 @@ export async function advanceMarketScanStep(
 	const budget = new MarketBudget(env.DB, marketBudgetLimits(env), {
 		requirePolicy: true,
 		jquantsHeadroom,
-		jquantsRequestsPerMinute: jquantsPacingLimit(env.MARKET_BACKFILL_MODE)
+		jquantsRequestsPerMinute: jquantsPacingLimit(env.MARKET_BACKFILL_MODE, env.MARKET_TOPIX_MODE)
 	});
 	if (!env.HISTORY || !key || !(await budget.policy(job.provider))) {
 		return {

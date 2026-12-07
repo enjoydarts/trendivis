@@ -13,7 +13,10 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 	const vault = key && env?.DB ? new MarketVault(env.DB, key) : null;
 	const budget = env?.DB
 		? new MarketBudget(env.DB, marketBudgetLimits(env), {
-				jquantsRequestsPerMinute: jquantsPacingLimit(env.MARKET_BACKFILL_MODE)
+				jquantsRequestsPerMinute: jquantsPacingLimit(
+					env.MARKET_BACKFILL_MODE,
+					env.MARKET_TOPIX_MODE
+				)
 			})
 		: null;
 	return postMarketConnection(request, { authOrigin, passkeySession, vault, budget });
