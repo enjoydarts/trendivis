@@ -63,7 +63,17 @@ function bar(date: string, observedAt: string, close: number): Bar {
 async function createFixture(
 	t: TestContext,
 	mode = 'enabled',
-	{ outcomesMode, outcomeTables = false }: { outcomesMode?: string; outcomeTables?: boolean } = {}
+	{
+		outcomesMode,
+		outcomeTables = false,
+		alertsMode,
+		alertTables = false
+	}: {
+		outcomesMode?: string;
+		outcomeTables?: boolean;
+		alertsMode?: string;
+		alertTables?: boolean;
+	} = {}
 ) {
 	const runtime = new Miniflare({
 		modules: true,
@@ -92,7 +102,8 @@ async function createFixture(
 		'024_watchlist_chunk_inputs',
 		...(outcomeTables
 			? ['027_private_watchlist_outcomes', '028_private_watchlist_evaluations']
-			: [])
+			: []),
+		...(alertTables ? ['029_private_watchlist_alerts', '030_private_watchlist_mock_receipts'] : [])
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${filename}.sql`, import.meta.url),
@@ -126,6 +137,7 @@ async function createFixture(
 		HISTORY: bucket,
 		WATCHLIST_ANALYSIS_MODE: mode,
 		WATCHLIST_OUTCOMES_MODE: outcomesMode,
+		WATCHLIST_ALERTS_MODE: alertsMode,
 		WATCHLIST_ANALYSIS_JOBS: {
 			metrics: async () => metrics,
 			send: async (body) => publish([body]),
@@ -330,6 +342,61 @@ test('outcome storage failures emit a generic warning while Cron dispatches prep
 	assert.deepEqual(
 		warning.mock.calls.map(({ arguments: args }) => args),
 		[[{ event: 'watchlist_outcomes_schedule_failed' }]]
+	);
+});
+
+function enableAlertPolicy(db: D1Database) {
+	return db
+		.prepare('UPDATE private_watchlist_alert_policy SET enabled = 1, activated_at = ? WHERE id = 1')
+		.bind(observation)
+		.run();
+}
+
+async function readAlertEvents(db: D1Database) {
+	const { results } = await db
+		.prepare('SELECT event_id FROM private_watchlist_alerts ORDER BY id')
+		.all<{ event_id: string }>();
+	return results.map(({ event_id }) => event_id);
+}
+
+test('the owner alert policy does not enable Cron alert processing by itself', async (t) => {
+	const fixture = await createFixture(t, 'disabled', { alertTables: true, outcomeTables: true });
+	await enableAlertPolicy(fixture.db);
+	await saveCapturedSignals(fixture.db, ['a']);
+	await fixture.schedule();
+	assert.deepEqual(await readAlertEvents(fixture.db), []);
+});
+
+test('Cron records one alert decision independently of paused preparation and outcome tracking', async (t) => {
+	const fixture = await createFixture(t, 'disabled', {
+		alertsMode: 'enabled',
+		alertTables: true,
+		outcomeTables: true
+	});
+	await enableAlertPolicy(fixture.db);
+	await saveCapturedSignals(fixture.db, ['a', 'b']);
+	await fixture.schedule();
+	assert.deepEqual(await readAlertEvents(fixture.db), ['a']);
+	assert.equal(await fixture.countSchedules(), 0);
+	assert.deepEqual((await readOutcomePlans(fixture.db)).results, []);
+	assert.deepEqual(fixture.sent, []);
+});
+
+test('an alert storage failure is logged while Cron continues preparation and outcome tracking', async (t) => {
+	const fixture = await createFixture(t, 'enabled', {
+		alertsMode: 'enabled',
+		outcomesMode: 'enabled',
+		outcomeTables: true
+	});
+	const warning = t.mock.method(console, 'warn', () => {});
+	await saveCapturedSignals(fixture.db, ['a']);
+	const jobId = await fixture.completeJpScan();
+	await fixture.schedule();
+	assert.deepEqual(fixture.sent, [{ jobId }]);
+	assert.equal((await readOutcomePlans(fixture.db)).results.length, 4);
+	assert.deepEqual(
+		warning.mock.calls.map(({ arguments: args }) => args),
+		[[{ event: 'watchlist_alerts_schedule_failed' }]]
 	);
 });
 

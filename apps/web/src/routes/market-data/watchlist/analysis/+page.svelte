@@ -139,6 +139,7 @@
 		<h1>{t.title}</h1>
 		<p>{t.description}</p>
 	</div>
+	<a class="button" href={resolve('/market-data/watchlist/analysis/alerts')}>{t.alerts}</a>
 </div>
 
 {#snippet exclusions(rows: readonly { instrumentId: string; reason: string }[])}

@@ -6,7 +6,11 @@
 	"send_metrics": false,
 	"workers_dev": false,
 	"preview_urls": false,
-	"vars": { "WATCHLIST_ANALYSIS_MODE": "disabled", "WATCHLIST_OUTCOMES_MODE": "disabled" },
+	"vars": {
+		"WATCHLIST_ANALYSIS_MODE": "disabled",
+		"WATCHLIST_OUTCOMES_MODE": "disabled",
+		"WATCHLIST_ALERTS_MODE": "disabled"
+	},
 	"triggers": { "crons": ["*/5 * * * *"] },
 	"observability": { "enabled": true, "traces": { "enabled": true } },
 	"d1_databases": [

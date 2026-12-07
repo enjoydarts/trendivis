@@ -1049,6 +1049,64 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await page.getByRole('button', { name: 'English' }).click();
 	});
 
+	await test.step('manage private mock delivery and review its alert journal', async () => {
+		const alerts = '/market-data/watchlist/analysis/alerts';
+		await page.getByRole('link', { name: 'Alert journal' }).click();
+		await expect(page).toHaveURL(origin + alerts);
+		await expect(page.getByRole('heading', { name: 'Watchlist alert journal' })).toBeVisible();
+		const settings = page.getByRole('region', { name: 'Mock delivery settings' });
+		const journal = page.getByRole('region', { name: 'Alert history' });
+		const enable = settings.getByRole('checkbox', { name: 'Enable mock delivery' });
+		const limit = settings.getByLabel('Daily delivery limit');
+		const save = settings.getByRole('button', { name: 'Save mock delivery settings' });
+		const advance = journal.getByRole('button', { name: 'Advance mock processing' });
+		await expect(enable).not.toBeChecked();
+		await expect(limit).toHaveValue('10');
+		await expect(advance).toHaveCount(0);
+		await expect(journal.getByText('No alerts have been recorded yet.')).toBeVisible();
+
+		const anonymous = await request.newContext();
+		try {
+			const denied = await anonymous.get(origin + alerts, { maxRedirects: 0 });
+			expect(denied.status()).toBe(303);
+			const login = new URL(denied.headers().location, origin);
+			expect(login.pathname).toBe('/login');
+			expect(login.searchParams.get('returnTo')).toBe(alerts);
+		} finally {
+			await anonymous.dispose();
+		}
+		const crossOrigin = await page.request.post(origin + alerts + '?/settings', {
+			headers: { origin: 'https://untrusted.invalid', accept: 'text/html' },
+			form: { enabled: 'true', dailyLimit: '12' }
+		});
+		expect(crossOrigin.status()).toBe(403);
+
+		await enable.check();
+		await limit.fill('12');
+		await save.click();
+		await expect(settings.getByRole('status')).toHaveText('Mock delivery settings saved.');
+		await expect(advance).toBeVisible();
+		await advance.click();
+		await expect(journal.getByRole('status')).toHaveText(
+			/Alert history updated|No alert was processed/
+		);
+		await journal.getByRole('link', { name: 'Refresh history' }).click();
+		await expect(enable).toBeChecked();
+		await expect(limit).toHaveValue('12');
+		await page.goto(origin + alerts + '?cursor=invalid');
+		await expect(page.getByRole('alert')).toHaveText(
+			'This history page is unavailable. Open the newest alerts.'
+		);
+		await page.getByRole('link', { name: 'Newest alerts' }).click();
+		await expect(page).toHaveURL(origin + alerts);
+		await page.getByRole('button', { name: '日本語' }).click();
+		await expect(page.getByRole('heading', { name: 'ウォッチリスト通知履歴' })).toBeVisible();
+		await page.getByRole('button', { name: 'English' }).click();
+		await enable.uncheck();
+		await save.click();
+		await expect(advance).toHaveCount(0);
+	});
+
 	await test.step('find a symbol from a completed Japan scan and open its chart', async () => {
 		await page.goto(origin + '/market-data');
 		await expect(page.getByRole('link', { name: /AAPL.*Apple Inc\./ })).toBeVisible();

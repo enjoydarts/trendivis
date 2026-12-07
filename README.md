@@ -63,6 +63,8 @@ The private ranking also offers an optional offline mock review of eligible S an
 
 For newly published Japanese watchlist signals, **Hypothetical outcomes** tracks 1, 5, 20, and 60 trading sessions from the first scheduled open strictly after publication. The section reports whether stored, confirmed prices support evaluation and displays directional returns and TOPIX excess when available. The separate change from the observed signal-day close is a descriptive measure. Evaluation uses price observations received within 48 hours of each session's close. Advance a due evaluation from the owner page or enable scheduled evaluation in the self-hosting guide.
 
+The owner-only **Mock alert journal** records which newly published, non-conflicting S/A signals qualified for a Discord-style preview and how each mock delivery progressed. Mock alerts are off by default. The journal shows suppressions, retries, and local receipts. Configure the daily limit in the journal and optionally enable scheduled processing. [Mock alert setup](docs/self-hosting.md#process-private-watchlist-mock-alerts-on-a-schedule)
+
 An optional Cloudflare Worker prepares and queues the watchlist after a completed, indexed Japan scan and confirmed TOPIX history are available. The trusted Python runner can pick up the queued run. [Scheduled watchlist setup](docs/self-hosting.md#prepare-the-private-watchlist-on-a-schedule)
 
 ## Self-hosting and contributions

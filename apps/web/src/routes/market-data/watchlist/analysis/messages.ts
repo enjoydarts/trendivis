@@ -3,6 +3,7 @@ export const watchlistAnalysisMessages = {
 		title: 'Private watchlist analysis',
 		description: 'Prepare confirmed prices for active Japanese watchlist symbols and TOPIX.',
 		watchlist: 'Watchlist',
+		alerts: 'Alert journal',
 		session: 'Trading date',
 		schedule: 'Scheduled analysis',
 		scheduleStatus: {
@@ -196,6 +197,7 @@ export const watchlistAnalysisMessages = {
 		title: '非公開のウォッチリスト分析',
 		description: 'ウォッチリストで有効な日本銘柄と TOPIX の確認済み価格を準備します。',
 		watchlist: 'ウォッチリスト',
+		alerts: '通知履歴',
 		session: '取引日',
 		schedule: '定期分析',
 		scheduleStatus: {

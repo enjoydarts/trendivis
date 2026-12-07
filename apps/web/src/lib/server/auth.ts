@@ -12,6 +12,7 @@ const privateAnalysisClaimNextRoute = '/api/v1/private-analysis/worker/claim-nex
 const privateAnalysisOwnerRoute = /^\/api\/v1\/private-analysis\/runs(?:\/[0-9a-f]{64})?$/;
 const privateAnalysisPageRoute = /^\/market-data\/([^/]+)\/analysis$/;
 const privateAnalysisPageInstrument = /^(?:jquants|eodhd):[a-zA-Z0-9.:_-]{1,70}$/;
+const privateWatchlistAlertsPage = '/market-data/watchlist/analysis/alerts';
 const passkeyEntryPosts = new Set([
 	'/api/v1/auth/setup-options',
 	'/api/v1/auth/setup-verify',
@@ -49,7 +50,8 @@ export function isPrivateAnalysisOwnerPath(pathname: string) {
 }
 
 function isPrivateAnalysisPagePath(pathname: string) {
-	if (pathname === '/market-data/watchlist/analysis') return true;
+	if (pathname === '/market-data/watchlist/analysis' || pathname === privateWatchlistAlertsPage)
+		return true;
 	const match = privateAnalysisPageRoute.exec(pathname);
 	if (!match) return false;
 	try {
@@ -59,7 +61,9 @@ function isPrivateAnalysisPagePath(pathname: string) {
 	}
 }
 
-type PrivateAnalysisPageTarget = `/market-data/${string}/analysis${'' | `?${string}`}`;
+type PrivateAnalysisPageTarget =
+	| `/market-data/${string}/analysis${'' | `?${string}`}`
+	| `${typeof privateWatchlistAlertsPage}${'' | `?${string}`}`;
 
 export function privateAnalysisPageTarget(value: string | null): PrivateAnalysisPageTarget | null {
 	if (!value?.startsWith('/') || value.startsWith('//') || value.includes('\\')) return null;

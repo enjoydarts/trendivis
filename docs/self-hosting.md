@@ -88,6 +88,14 @@ After applying the D1 migrations, set `WATCHLIST_OUTCOMES_MODE` to `enabled` in 
 
 The first eligible opening follows the signal's first publication and observation. For each horizon of 1, 5, 20, or 60 trading sessions, the evaluator waits until 48 hours after the exit close. It uses eligible prices already observed in each session's 48-hour window. If the required stored prices are unavailable at the cutoff, the result records the gap. When testing locally, use `--var WATCHLIST_OUTCOMES_MODE:enabled` with the watchlist Worker command above and invoke the same scheduled URL. [Local Cron testing](https://developers.cloudflare.com/workers/configuration/cron-triggers/#test-cron-triggers-locally)
 
+## Process private watchlist mock alerts on a schedule
+
+Apply the D1 migrations, sign in as the owner, and open **Private watchlist analysis → Watchlist alert journal**. Enable mock delivery and save a daily limit. To process the journal automatically, set `WATCHLIST_ALERTS_MODE` to `enabled` on the watchlist analysis Worker. The checked-in configuration defaults to `disabled`. This setting operates independently of scheduled preparation and outcome tracking. For local testing, use `--var WATCHLIST_ALERTS_MODE:enabled` with the watchlist Worker command above and invoke the same scheduled URL.
+
+Each five-minute tick considers at most one new alert and attempts at most one mock delivery. Delivery waits during quiet hours from 22:00 to 07:00 Japan time. The daily admission cap resets at midnight Japan time, and the journal records timestamps in UTC. Mock receipts are stored in private D1. Processing uses the installation's existing D1 and R2 bindings and makes no external calls.
+
+Pending work and retry state survive a Worker restart. Later ticks can retry eligible failures when the retry is due or reclaim expired leases. The journal records suppression and terminal failures. Set `WATCHLIST_ALERTS_MODE` back to `disabled` to pause Cron processing, or turn off mock delivery in the journal to disable the owner policy.
+
 ## Maintain the installation
 
 - Open **Data connections** after signing in to add a J-Quants or EODHD key. The vault key encrypts these saved provider keys. Keep a secure backup of the vault key separate from D1. If that vault key is lost or replaced, re-enter the provider keys after configuring a new vault key.

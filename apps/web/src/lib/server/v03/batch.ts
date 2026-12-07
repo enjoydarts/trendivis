@@ -86,6 +86,8 @@ export interface AnalysisSnapshotBucket {
 	): Promise<object | null>;
 }
 
+export class AnalysisSnapshotIntegrityError extends Error {}
+
 interface RunRow {
 	run_key: string;
 	market: Market;
@@ -619,23 +621,30 @@ export class AnalysisBatchStore<TResult> {
 
 	private async readSnapshot(run: RunRow, key: string, sha256: string): Promise<TResult> {
 		if (key !== this.snapshotKey(run, sha256)) {
-			throw new Error('Batch snapshot key does not match its run');
+			throw new AnalysisSnapshotIntegrityError('Batch snapshot key does not match its run');
 		}
 		const object = await this.bucket.get(key);
-		if (!object) throw new Error('Batch snapshot is missing');
+		if (!object) throw new AnalysisSnapshotIntegrityError('Batch snapshot is missing');
 		const bytes = await object.arrayBuffer();
-		if ((await digest(bytes)) !== sha256) throw new Error('Batch snapshot checksum mismatch');
-		const snapshot = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as {
+		if ((await digest(bytes)) !== sha256) {
+			throw new AnalysisSnapshotIntegrityError('Batch snapshot checksum mismatch');
+		}
+		let snapshot: {
 			version: number;
 			runKey: string;
 			result: TResult;
 		};
+		try {
+			snapshot = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+		} catch (cause) {
+			throw new AnalysisSnapshotIntegrityError('Invalid batch snapshot envelope', { cause });
+		}
 		if (
-			snapshot.version !== snapshotVersion ||
+			snapshot?.version !== snapshotVersion ||
 			snapshot.runKey !== run.run_key ||
 			!Object.hasOwn(snapshot, 'result')
 		) {
-			throw new Error('Invalid batch snapshot envelope');
+			throw new AnalysisSnapshotIntegrityError('Invalid batch snapshot envelope');
 		}
 		return snapshot.result;
 	}
