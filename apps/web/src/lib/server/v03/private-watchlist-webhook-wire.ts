@@ -1,6 +1,12 @@
 import { sha256 } from './artifacts.ts';
 import { utcInstant } from './private-research-report.ts';
 import type { PrivateWatchlistAlertPayload } from './private-watchlist-alert-store.ts';
+import {
+	isWatchlistDigest,
+	watchlistDigestHighlights,
+	type PrivateWatchlistDigestPayload,
+	type PrivateWatchlistNotification
+} from './private-watchlist-digest-envelope.ts';
 import { isLiveAlertOrigin, liveAlertContext } from './private-watchlist-live-transport.ts';
 
 export const WEBHOOK_RECEIVER_URL = 'https://webhook-receiver.invalid/internal/signal';
@@ -62,8 +68,10 @@ function signatureInput(
 	return message;
 }
 
-function selectedSignal(payload: PrivateWatchlistAlertPayload, issuer: string) {
-	const context = liveAlertContext(payload, issuer);
+function selectedSignal(
+	payload: PrivateWatchlistAlertPayload,
+	context: ReturnType<typeof liveAlertContext>
+) {
 	const rankingUrl = context?.fields.find(({ name }) => name === 'Details')?.value;
 	if (!rankingUrl) return null;
 	return {
@@ -90,6 +98,41 @@ function selectedSignal(payload: PrivateWatchlistAlertPayload, issuer: string) {
 	};
 }
 
+function eventHash(issuer: string, target: string, eventId: string) {
+	return sha256(encoder.encode(JSON.stringify([issuer, target, eventId])));
+}
+
+function envelope(
+	payload: PrivateWatchlistNotification,
+	issuer: string,
+	target: string,
+	eventId: string,
+	timestamp: string
+) {
+	if (!isWatchlistDigest(payload)) {
+		const signal = selectedSignal(payload, liveAlertContext(payload, issuer));
+		return signal && publishedWithinSignedTime(signal.firstPublishedAt, timestamp)
+			? { version: 1, issuer, target, eventId, signal }
+			: null;
+	}
+
+	const entries = watchlistDigestHighlights(payload, issuer);
+	if (!entries) return null;
+	const highlights = [];
+	for (const { signal, context } of entries) {
+		const selected = selectedSignal(signal, context);
+		if (!selected || !publishedWithinSignedTime(selected.firstPublishedAt, timestamp)) return null;
+		highlights.push(selected);
+	}
+	return {
+		version: 2,
+		issuer,
+		target,
+		eventId,
+		digest: { kind: 'daily_digest', slotDay: payload.slotDay, count: payload.count, highlights }
+	};
+}
+
 export async function buildWatchlistWebhook({
 	issuer,
 	target,
@@ -102,7 +145,7 @@ export async function buildWatchlistWebhook({
 	target: string;
 	secret: string;
 	eventId: string;
-	payload: PrivateWatchlistAlertPayload;
+	payload: PrivateWatchlistNotification;
 	now: number;
 }): Promise<{ body: string; headers: Headers; receipt: string } | null> {
 	const timestamp = instantSeconds(now);
@@ -116,15 +159,16 @@ export async function buildWatchlistWebhook({
 		eventId.length > 1024
 	)
 		return null;
-	let signal: ReturnType<typeof selectedSignal>;
+	const event = await eventHash(issuer, target, eventId);
+	let body: string;
 	try {
-		signal = selectedSignal(payload, issuer);
+		if (isWatchlistDigest(payload) && eventId !== 'digest:' + payload.slotDay) return null;
+		const selected = envelope(payload, issuer, target, event, timestamp);
+		if (!selected) return null;
+		body = JSON.stringify(selected);
 	} catch {
 		return null;
 	}
-	if (!signal || !publishedWithinSignedTime(signal.firstPublishedAt, timestamp)) return null;
-	const event = await sha256(encoder.encode(JSON.stringify([issuer, target, eventId])));
-	const body = JSON.stringify({ version: 1, issuer, target, eventId: event, signal });
 	const raw = encoder.encode(body);
 	if (raw.length > maxBodyBytes) return null;
 	const key = keyBytes(secret);
@@ -160,27 +204,49 @@ function object(value: unknown): Record<string, unknown> | null {
 		: null;
 }
 
-function validatedBody(
+function wireSignal(value: unknown, issuer: string): PrivateWatchlistAlertPayload | null {
+	const signal = object(value);
+	if (typeof signal?.rankingUrl !== 'string') return null;
+	const link = new URL(signal.rankingUrl);
+	return link.origin === issuer
+		? ({ ...signal, runKey: link.searchParams.get('rankingRun') } as PrivateWatchlistAlertPayload)
+		: null;
+}
+
+async function validatedBody(
 	body: string,
 	issuer: string,
 	target: string,
 	eventId: string,
 	timestamp: string
-): boolean {
+): Promise<boolean> {
 	const parsed = object(JSON.parse(body));
-	const signal = object(parsed?.signal);
-	if (typeof signal?.rankingUrl !== 'string') return false;
-	const link = new URL(signal.rankingUrl);
-	if (link.origin !== issuer) return false;
-	const reconstructed = selectedSignal(
-		{ ...signal, runKey: link.searchParams.get('rankingRun') } as PrivateWatchlistAlertPayload,
-		issuer
-	);
-	return (
-		reconstructed !== null &&
-		publishedWithinSignedTime(reconstructed.firstPublishedAt, timestamp) &&
-		body === JSON.stringify({ version: 1, issuer, target, eventId, signal: reconstructed })
-	);
+	let payload: PrivateWatchlistNotification;
+	if (parsed?.version === 1) {
+		const signal = wireSignal(parsed.signal, issuer);
+		if (!signal) return false;
+		payload = signal;
+	} else if (parsed?.version === 2) {
+		const digest = object(parsed.digest);
+		if (
+			digest?.kind !== 'daily_digest' ||
+			typeof digest.slotDay !== 'string' ||
+			typeof digest.count !== 'number' ||
+			!Array.isArray(digest.highlights) ||
+			digest.highlights.length > 5 ||
+			eventId !== (await eventHash(issuer, target, 'digest:' + digest.slotDay))
+		)
+			return false;
+		const highlights: PrivateWatchlistDigestPayload['highlights'] = [];
+		for (const item of digest.highlights) {
+			const signal = wireSignal(item, issuer);
+			if (!signal) return false;
+			highlights.push(signal);
+		}
+		payload = { kind: digest.kind, slotDay: digest.slotDay, count: digest.count, highlights };
+	} else return false;
+	const selected = envelope(payload, issuer, target, eventId, timestamp);
+	return selected !== null && body === JSON.stringify(selected);
 }
 
 async function readBody(request: Request): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -261,7 +327,7 @@ export async function verifyWatchlistWebhook(
 	if (!withinClockSkew(timestamp, now())) return null;
 	try {
 		const body = decoder.decode(raw);
-		return validatedBody(body, issuer, target, eventId, timestamp)
+		return (await validatedBody(body, issuer, target, eventId, timestamp))
 			? { eventId, body, receipt: await sha256(raw) }
 			: null;
 	} catch {

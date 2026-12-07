@@ -3,6 +3,7 @@ import { V03_NOTIFICATION_COOLDOWN_SESSIONS, V03_STRATEGIES } from '@trendivis/c
 import { exchangeCalendarCoverage, exchangeSessions } from '@trendivis/providers';
 import { scheduledScanDate } from '../market-scan-schedule.ts';
 import { AnalysisSnapshotIntegrityError, type AnalysisSnapshotBucket } from './batch.ts';
+import type { PrivateWatchlistDigestPayload } from './private-watchlist-digest-envelope.ts';
 import { WatchlistPublicationReader } from './watchlist-publication.ts';
 import { AnalysisRequestError } from './workspace.ts';
 
@@ -18,6 +19,7 @@ export const PRIVATE_ALERT_DAILY_LIMIT_MAX = 50;
 export type PrivateLiveAlertDestination = 'discord' | 'telegram' | 'email' | 'webhook';
 export type PrivateAlertDestination =
 	typeof PRIVATE_ALERT_DESTINATION | PrivateLiveAlertDestination;
+export type PrivateWatchlistAlertCadence = 'immediate' | 'daily_digest';
 type MockStatus = 'pending' | 'suppressed' | 'leased' | 'delivered' | 'failed';
 export type PrivateAlertStatus = MockStatus | 'uncertain';
 type AdmissionReason =
@@ -32,6 +34,21 @@ type AdmissionReason =
 type MockReason =
 	AdmissionReason | 'disabled' | 'delivery_retry' | 'delivery_failed' | 'lease_expired';
 export type PrivateAlertReason = MockReason | 'delivery_uncertain';
+export type PrivateWatchlistDigestReason = Extract<
+	PrivateAlertReason,
+	| 'stale'
+	| 'disabled'
+	| 'lease_expired'
+	| 'delivery_failed'
+	| 'delivery_retry'
+	| 'delivery_uncertain'
+>;
+
+export function isPrivateWatchlistAlertCadence(
+	value: unknown
+): value is PrivateWatchlistAlertCadence {
+	return value === 'immediate' || value === 'daily_digest';
+}
 
 const livePolicyGate =
 	'policy.enabled = 1 AND policy.sharing_allowed = 1 AND policy.ciphertext IS NOT NULL';
@@ -115,6 +132,23 @@ export interface PrivateWatchlistAlert<
 	attempts: number;
 	deliveredAt: string | null;
 	remoteMessageId?: string | null;
+	digestId?: number;
+	digestDay?: string;
+}
+
+export interface PrivateWatchlistDigestBatch {
+	id: number;
+	destination: PrivateAlertDestination;
+	slotDay: string;
+	memberCount: number;
+	payload: PrivateWatchlistDigestPayload;
+	status: PrivateAlertStatus;
+	reason: PrivateWatchlistDigestReason | null;
+	createdAt: string;
+	availableAt: string;
+	attempts: number;
+	deliveredAt: string | null;
+	remoteMessageId: string | null;
 }
 
 interface PolicyRow {
@@ -122,6 +156,7 @@ interface PolicyRow {
 	activated_at: string | null;
 	revision: number;
 	daily_limit: number;
+	cadence: PrivateWatchlistAlertCadence;
 }
 
 interface Head {
@@ -155,6 +190,8 @@ interface OutboxRow<Destination extends PrivateAlertDestination> {
 	attempts: number;
 	delivered_at: string | null;
 	remote_message_id?: string | null;
+	digest_id: number | null;
+	digest_day: string | null;
 }
 
 type Decision =
@@ -163,7 +200,7 @@ type Decision =
 
 function firstUnprocessed(destination: PrivateAlertDestination) {
 	const { policy, outbox, gate } = privateAlertLocations[destination];
-	return `SELECT signal.*, policy.revision, policy.daily_limit, clock.tick,
+	return `SELECT signal.*, policy.revision, policy.daily_limit, policy.cadence, clock.tick,
 	strftime('%Y-%m-%d', clock.tick, '+9 hours') AS admission_day, EXISTS (
 		SELECT 1 FROM analysis_publications AS pointer JOIN analysis_runs AS run
 			ON run.sequence = pointer.run_sequence
@@ -202,6 +239,8 @@ function outboxView<Destination extends PrivateAlertDestination>(
 		availableAt: row.available_at,
 		attempts: row.attempts,
 		deliveredAt: row.delivered_at,
+		...(row.digest_id === null ? {} : { digestId: row.digest_id }),
+		...(row.digest_day === null ? {} : { digestDay: row.digest_day }),
 		...(row.destination !== PRIVATE_ALERT_DESTINATION
 			? { remoteMessageId: row.remote_message_id ?? null }
 			: {})
@@ -257,7 +296,7 @@ export class PrivateWatchlistAlertStore<
 		const { policy: table, gate } = privateAlertLocations[this.destination];
 		const policy = await this.db
 			.prepare(
-				`SELECT (${gate}) AS enabled, activated_at, revision, daily_limit
+				`SELECT (${gate}) AS enabled, activated_at, revision, daily_limit, cadence
 				FROM ${table} AS policy WHERE id = 1`
 			)
 			.first<PolicyRow>();
@@ -266,11 +305,16 @@ export class PrivateWatchlistAlertStore<
 			enabled: Boolean(policy.enabled),
 			activatedAt: policy.activated_at,
 			revision: policy.revision,
-			dailyLimit: policy.daily_limit
+			dailyLimit: policy.daily_limit,
+			cadence: policy.cadence
 		};
 	}
 
-	async setEnabled(enabled: boolean, dailyLimit?: number): Promise<void> {
+	async setEnabled(
+		enabled: boolean,
+		dailyLimit?: number,
+		cadence?: PrivateWatchlistAlertCadence
+	): Promise<void> {
 		if (this.destination !== PRIVATE_ALERT_DESTINATION) {
 			throw new AnalysisRequestError(
 				400,
@@ -286,22 +330,37 @@ export class PrivateWatchlistAlertStore<
 		) {
 			throw new AnalysisRequestError(400, 'alert_settings', 'Invalid daily alert limit');
 		}
+		if (cadence !== undefined && !isPrivateWatchlistAlertCadence(cadence)) {
+			throw new AnalysisRequestError(400, 'alert_settings', 'Invalid alert delivery cadence');
+		}
 		const activation = this.databaseClock ? `max(?2, ${databaseNow})` : '?2';
 		const statements = [
 			this.db
 				.prepare(
 					`UPDATE private_watchlist_alert_policy
-				SET enabled = ?1, activated_at = CASE WHEN enabled = 0 AND ?1 = 1 THEN ${activation} ELSE activated_at END,
-					revision = revision + 1, daily_limit = coalesce(?3, daily_limit)
+				SET enabled = ?1, activated_at = CASE
+					WHEN ?1 = 1 AND (enabled = 0 OR cadence <> coalesce(?4, cadence))
+					THEN max(${activation}, coalesce(strftime('%Y-%m-%dT%H:%M:%fZ', activated_at, '+0.001 seconds'), ?2))
+					ELSE activated_at END,
+					revision = revision + 1, daily_limit = coalesce(?3, daily_limit),
+					cadence = coalesce(?4, cadence)
 				WHERE id = 1`
 				)
-				.bind(Number(enabled), new Date(this.now()).toISOString(), dailyLimit ?? null)
+				.bind(
+					Number(enabled),
+					new Date(this.now()).toISOString(),
+					dailyLimit ?? null,
+					cadence ?? null
+				)
 		];
-		if (!enabled) {
+		if (!enabled || cadence !== undefined) {
 			statements.push(
 				this.db
 					.prepare(`UPDATE private_watchlist_alerts SET status = 'suppressed', reason = 'disabled',
-					lease_token = NULL, lease_expires_at = NULL WHERE status IN ('pending', 'leased')`)
+					lease_token = NULL, lease_expires_at = NULL
+					WHERE changes() = 1 AND status IN ('pending', 'leased') AND digest_id IS NULL
+						AND EXISTS (SELECT 1 FROM private_watchlist_alert_policy AS policy WHERE policy.id = 1
+							AND (policy.enabled = 0 OR (digest_day IS NOT NULL) <> (policy.cadence = 'daily_digest')))`)
 			);
 		}
 		const [updated] = await this.db.batch(statements);
@@ -320,12 +379,37 @@ export class PrivateWatchlistAlertStore<
 			.prepare(
 				`SELECT id, event_id, destination, first_run_key, first_published_at,
 			instrument_id, strategy_id, direction, admitted, status, reason, payload_json, created_at,
-			available_at, attempts, delivered_at${remoteColumn}
+			available_at, attempts, delivered_at, digest_id, digest_day${remoteColumn}
 			FROM ${outbox} WHERE ?1 IS NULL OR id < ?1 ORDER BY id DESC LIMIT ?2`
 			)
 			.bind(beforeId ?? null, pageSize + 1)
 			.all<OutboxRow<Destination>>();
 		const items = results.slice(0, pageSize).map(outboxView);
+		return { items, nextBeforeId: results.length > pageSize ? (items.at(-1)?.id ?? null) : null };
+	}
+
+	async listDigests(
+		beforeId?: number | null
+	): Promise<{ items: PrivateWatchlistDigestBatch[]; nextBeforeId: number | null }> {
+		if (beforeId != null && (!Number.isSafeInteger(beforeId) || beforeId < 1)) {
+			throw new AnalysisRequestError(400, 'invalid_alert_cursor', 'Invalid digest journal cursor');
+		}
+		const { results } = await this.db
+			.prepare(
+				`SELECT id, destination, slot_day AS slotDay, member_count AS memberCount,
+					payload_json AS payloadJson, status, reason, created_at AS createdAt,
+					available_at AS availableAt, attempts, delivered_at AS deliveredAt,
+					remote_message_id AS remoteMessageId
+				FROM private_watchlist_digest_batches
+				WHERE destination = ?1 AND (?2 IS NULL OR id < ?2)
+				ORDER BY id DESC LIMIT ?3`
+			)
+			.bind(this.destination, beforeId ?? null, pageSize + 1)
+			.all<Omit<PrivateWatchlistDigestBatch, 'payload'> & { payloadJson: string }>();
+		const items = results.slice(0, pageSize).map(({ payloadJson, ...row }) => ({
+			...row,
+			payload: JSON.parse(payloadJson) as PrivateWatchlistDigestPayload
+		}));
 		return { items, nextBeforeId: results.length > pageSize ? (items.at(-1)?.id ?? null) : null };
 	}
 
@@ -360,12 +444,17 @@ export class PrivateWatchlistAlertStore<
 			)
 			INSERT INTO ${outbox} (
 				event_id, destination, first_run_key, first_published_at, instrument_id, strategy_id, direction,
-				admission_day, admitted, cooldown_until_date, status, reason, payload_json, created_at, available_at
+				admission_day, admitted, cooldown_until_date, status, reason, payload_json, created_at, available_at, digest_day
 			)
 			SELECT event_id, '${destination}', first_run_key, first_published_at, instrument_id, ?5, ?6,
 				admission_day, final_reason IS NULL, CASE WHEN final_reason IS NULL THEN ?9 END,
 				CASE WHEN final_reason IS NULL THEN 'pending' ELSE 'suppressed' END, final_reason,
-				CASE WHEN final_reason IS NULL THEN ?10 END, tick, tick FROM decision WHERE true
+				CASE WHEN final_reason IS NULL THEN ?10 END, tick, tick,
+				CASE WHEN final_reason IS NULL AND cadence = 'daily_digest' THEN
+					CASE WHEN strftime('%H', tick, '+9 hours') < '21' THEN admission_day
+						ELSE strftime('%Y-%m-%d', tick, '+9 hours', '+1 day') END
+				END
+			FROM decision WHERE true
 			ON CONFLICT (event_id, destination) DO NOTHING RETURNING id`
 			)
 			.bind(

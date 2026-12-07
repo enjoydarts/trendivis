@@ -2,7 +2,10 @@ import { error, fail, type RequestEvent } from '@sveltejs/kit';
 import { loadMarketVaultKey } from '$lib/server/market-vault.ts';
 import { PASSKEY_FRESH_MAX_AGE } from '$lib/server/passkeys.ts';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
-import { PRIVATE_ALERT_DAILY_LIMIT_MAX } from '$lib/server/v03/private-watchlist-alert-store.ts';
+import {
+	isPrivateWatchlistAlertCadence,
+	PRIVATE_ALERT_DAILY_LIMIT_MAX
+} from '$lib/server/v03/private-watchlist-alert-store.ts';
 import { PrivateWatchlistAlerts } from '$lib/server/v03/private-watchlist-alerts.ts';
 import {
 	DiscordAlertConfiguration,
@@ -120,9 +123,18 @@ function emailBinding(env: Cloudflare.Env) {
 	return isWatchlistEmailBinding(binding) ? binding : undefined;
 }
 
+function deliveryCadence(form: FormData | null) {
+	const values = form?.getAll('cadence') ?? [];
+	if (values.length === 0) return undefined;
+	if (values.length !== 1) return null;
+	const [cadence] = values;
+	return isPrivateWatchlistAlertCadence(cadence) ? cadence : null;
+}
+
 async function deliveryPolicy(request: Request) {
 	const form = await request.formData().catch(() => null);
 	if (!form) return null;
+	const cadence = deliveryCadence(form);
 	const enabled = form.getAll('enabled');
 	const sharing = form.getAll('sharingAllowed');
 	const limits = form.getAll('dailyLimit');
@@ -130,6 +142,7 @@ async function deliveryPolicy(request: Request) {
 	const generations = form.getAll('credentialVersion');
 	const [generation] = generations;
 	if (
+		cadence === null ||
 		[enabled, sharing].some(
 			(values) => values.length > 1 || (values.length === 1 && values[0] !== 'true')
 		) ||
@@ -147,7 +160,8 @@ async function deliveryPolicy(request: Request) {
 		policy: {
 			enabled: enabled.length === 1,
 			sharingAllowed: sharing.length === 1,
-			dailyLimit: Number(dailyLimit)
+			dailyLimit: Number(dailyLimit),
+			...(cadence === undefined ? {} : { cadence })
 		},
 		credentialVersion: Number(generation)
 	};
@@ -166,16 +180,16 @@ async function mockOverview(alerts: PrivateWatchlistAlerts, cursor: string | nul
 }
 
 async function deliveryOverview<T>(
-	alerts: { overview(cursor?: string | null): Promise<T> },
+	read: (cursor?: string | null) => Promise<T>,
 	cursors: string[]
 ) {
 	try {
 		if (cursors.length > 1)
 			throw new AnalysisRequestError(400, 'alert_cursor', 'Invalid delivery history cursor');
-		return { journal: await alerts.overview(cursors[0]), error: null };
+		return { journal: await read(cursors[0]), error: null };
 	} catch (cause) {
 		if (cause instanceof AnalysisRequestError && cause.status === 400) {
-			const latest = await alerts.overview().catch(() => null);
+			const latest = await read().catch(() => null);
 			return { journal: latest, error: 'invalid_cursor' as const };
 		}
 		return { journal: null, error: 'unavailable' as const };
@@ -193,24 +207,45 @@ export const load: PageServerLoad = async (event) => {
 	const receiver = webhookReceiver(env);
 	const origin = deliveryOrigin(event.locals.authOrigin);
 	const key = await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY);
-	const [mock, discord, telegram, email, webhook] = await Promise.all([
-		mockOverview(new PrivateWatchlistAlerts(env.DB, env.HISTORY), cursor),
-		deliveryOverview(
-			new PrivateWatchlistDiscordAlerts(env.DB, env.HISTORY, { key, origin }),
-			discordCursors
-		),
-		deliveryOverview(
-			new PrivateWatchlistTelegramAlerts(env.DB, env.HISTORY, { key, origin }),
-			telegramCursors
-		),
-		deliveryOverview(
-			new PrivateWatchlistEmailAlerts(env.DB, env.HISTORY, { key, origin, binding }),
-			emailCursors
-		),
-		deliveryOverview(
-			new PrivateWatchlistWebhookAlerts(env.DB, env.HISTORY, { key, origin, ...receiver }),
-			webhookCursors
-		)
+	const alerts = {
+		mock: new PrivateWatchlistAlerts(env.DB, env.HISTORY),
+		discord: new PrivateWatchlistDiscordAlerts(env.DB, env.HISTORY, { key, origin }),
+		telegram: new PrivateWatchlistTelegramAlerts(env.DB, env.HISTORY, { key, origin }),
+		email: new PrivateWatchlistEmailAlerts(env.DB, env.HISTORY, { key, origin, binding }),
+		webhook: new PrivateWatchlistWebhookAlerts(env.DB, env.HISTORY, { key, origin, ...receiver })
+	};
+	const channels = event.url.searchParams.getAll('digestChannel');
+	const [channel] = channels;
+	const validChannel =
+		channels.length <= 1 && (channel === undefined || Object.hasOwn(alerts, channel));
+	const digestChannel =
+		validChannel && channel !== undefined ? (channel as keyof typeof alerts) : 'mock';
+	const digestCursors = event.url.searchParams.getAll('digestCursor');
+	const [mock, discord, telegram, email, webhook, digest] = await Promise.all([
+		mockOverview(alerts.mock, cursor),
+		deliveryOverview((cursor) => alerts.discord.overview(cursor), discordCursors),
+		deliveryOverview((cursor) => alerts.telegram.overview(cursor), telegramCursors),
+		deliveryOverview((cursor) => alerts.email.overview(cursor), emailCursors),
+		deliveryOverview((cursor) => alerts.webhook.overview(cursor), webhookCursors),
+		validChannel
+			? deliveryOverview(async (cursor) => {
+					const { items, nextCursor } = await alerts[digestChannel].digestOverview(cursor);
+					return {
+						items: items.map((item) => ({
+							id: item.id,
+							slotDay: item.slotDay,
+							memberCount: item.memberCount,
+							status: item.status,
+							reason: item.reason,
+							attempts: item.attempts,
+							availableAt: item.availableAt,
+							deliveredAt: item.deliveredAt,
+							remoteMessageId: item.remoteMessageId
+						})),
+						nextCursor
+					};
+				}, digestCursors)
+			: { journal: null, error: 'invalid_cursor' as const }
 	]);
 	return {
 		...mock,
@@ -230,6 +265,10 @@ export const load: PageServerLoad = async (event) => {
 		webhookCursor: webhookCursors[0] ?? null,
 		webhookReceiverReady: receiver.binding !== undefined && receiver.target !== undefined,
 		webhookOperatorTarget: receiver.target ?? null,
+		digestChannel,
+		digestCursor: validChannel ? (digestCursors[0] ?? null) : null,
+		digest: digest.journal,
+		digestLoadError: digest.error,
 		deliveryVaultReady: key !== null,
 		deliveryHttpsReady: origin !== null,
 		deliveryFresh: freshPasskey(event),
@@ -241,11 +280,13 @@ export const actions = {
 	settings: async (event) => {
 		const alerts = alertsForAction(event);
 		const form = await event.request.formData().catch(() => null);
+		const cadence = deliveryCadence(form);
 		const enabled = form?.getAll('enabled') ?? [];
 		const limits = form?.getAll('dailyLimit') ?? [];
 		const [limit] = limits;
 		if (
 			!form ||
+			cadence === null ||
 			enabled.length > 1 ||
 			(enabled.length === 1 && enabled[0] !== 'true') ||
 			limits.length > 1 ||
@@ -259,7 +300,8 @@ export const actions = {
 		try {
 			await alerts.setEnabled(
 				enabled.length === 1,
-				limit === undefined ? undefined : Number(limit)
+				limit === undefined ? undefined : Number(limit),
+				cadence
 			);
 			return { settingsNotice: 'saved' } as const;
 		} catch (cause) {

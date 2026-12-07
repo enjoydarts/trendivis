@@ -1,8 +1,10 @@
-import type { PrivateWatchlistAlertPayload } from './private-watchlist-alert-store.ts';
+import {
+	watchlistNotificationContext,
+	type PrivateWatchlistNotification
+} from './private-watchlist-digest-envelope.ts';
 import {
 	boundedLiveAlertJson,
 	isLiveAlertOrigin,
-	liveAlertContext,
 	liveAlertRateLimit,
 	liveAlertRejection,
 	postLiveAlert,
@@ -54,14 +56,14 @@ export async function sendDiscordAlert({
 	fetchImpl = fetch
 }: {
 	webhookUrl: string;
-	payload: PrivateWatchlistAlertPayload;
+	payload: PrivateWatchlistNotification;
 	origin: string;
 	fetchImpl?: typeof fetch;
 }): Promise<DiscordDeliveryResult> {
 	if (!isDiscordWebhookUrl(webhookUrl) || !isLiveAlertOrigin(origin)) return { kind: 'failed' };
-	let embed: ReturnType<typeof liveAlertContext>;
+	let embed: ReturnType<typeof watchlistNotificationContext>;
 	try {
-		embed = liveAlertContext(payload, origin);
+		embed = watchlistNotificationContext(payload, origin);
 	} catch {
 		return { kind: 'failed' };
 	}

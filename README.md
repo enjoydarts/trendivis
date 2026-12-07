@@ -67,6 +67,8 @@ The owner-only **Mock alert journal** records which newly published, non-conflic
 
 The same journal provides opt-in Discord, Telegram, Cloudflare email, and signed Webhook delivery on an HTTPS installation. Verify with a passkey to save the destination in the encrypted vault, then confirm sharing and enable the channel. Each channel records confirmed, deferred, and uncertain attempts. [Discord setup](docs/self-hosting.md#deliver-private-watchlist-alerts-to-discord) · [Telegram setup](docs/self-hosting.md#deliver-private-watchlist-alerts-to-telegram) · [Email setup](docs/self-hosting.md#deliver-private-watchlist-alerts-by-email) · [Signed Webhook setup](docs/self-hosting.md#deliver-private-watchlist-alerts-by-signed-webhook)
 
+Each channel can send eligible signals immediately or collect them into a daily digest. The digest counts its signals and includes up to five highlights with links to the original protected rankings. Review grouped messages and receipts in **Daily digest history**. [Daily digest setup](docs/self-hosting.md#schedule-daily-digests)
+
 An optional Cloudflare Worker prepares and queues the watchlist after a completed, indexed Japan scan and confirmed TOPIX history are available. The trusted Python runner can pick up the queued run. [Scheduled watchlist setup](docs/self-hosting.md#prepare-the-private-watchlist-on-a-schedule)
 
 ## Self-hosting and contributions

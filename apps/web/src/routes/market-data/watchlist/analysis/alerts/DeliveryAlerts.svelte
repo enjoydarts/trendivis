@@ -6,6 +6,7 @@
 	import { passkeyErrorMessage, passkeyMessages, signInWithPasskey } from '$lib/passkey-ui';
 	import { localDateTime, messages, number } from '$lib/ui';
 	import {
+		digestAlertMessages,
 		discordAlertMessages,
 		emailAlertDetails,
 		emailAlertMessages,
@@ -38,11 +39,13 @@
 		webhook: { name: 'target', limit: 64 }
 	} as const;
 	let t = $derived(channelMessages[provider][locale]);
+	let digestText = $derived(digestAlertMessages[locale]);
 	let mock = $derived(watchlistAlertMessages[locale]);
 	let ui = $derived(messages[locale]);
 	let passkeys = $derived(passkeyMessages[locale]);
 	let journal = $derived(data[provider]);
 	let policy = $derived(journal?.policy);
+	let selectedCadence = $derived(policy?.cadence ?? 'immediate');
 	let cursor = $derived(data[`${provider}Cursor`]);
 	let loadError = $derived(data[`${provider}LoadError`]);
 	let settingsError = $derived(form?.[`${provider}SettingsError`]);
@@ -60,6 +63,8 @@
 			const value = name === provider ? cursor : data[`${name}Cursor`];
 			if (value !== null) query.set(`${name}Cursor`, value);
 		}
+		if (data.digestChannel !== 'mock') query.set('digestChannel', data.digestChannel);
+		if (data.digestCursor !== null) query.set('digestCursor', data.digestCursor);
 		return query;
 	}
 
@@ -265,8 +270,20 @@
 									required
 								/>
 							</label>
+							<label class="field">
+								{digestText.cadence}
+								<select
+									name="cadence"
+									bind:value={selectedCadence}
+									aria-describedby={`${provider}-digest-schedule`}
+								>
+									<option value="immediate">{digestText.immediate}</option>
+									<option value="daily_digest">{digestText.daily}</option>
+								</select>
+							</label>
 							<button class="button" type="submit">{t.savePolicy}</button>
 						</div>
+						<p id={`${provider}-digest-schedule`} class="small muted">{digestText.schedule}</p>
 					</form>
 				{:else}
 					<p class="small muted">{t.verify}</p>
@@ -345,6 +362,11 @@
 												? t.delivered
 												: mock.status[retrying ? 'retrying' : item.status]}</strong
 									>
+									{#if typeof item.digestId === 'number'}
+										<div class="small muted">
+											{digestText.grouped(number(item.digestId, locale))}
+										</div>
+									{/if}
 									{#if retrying}
 										<div class="small muted">{mock.retryAt} {@render stamp(item.availableAt)}</div>
 									{:else if item.deliveredAt}
@@ -426,7 +448,8 @@
 	.check input {
 		flex: 0 0 auto;
 	}
-	.field input {
+	.field input,
+	.field select {
 		width: 100%;
 		min-width: 0;
 		min-height: 44px;

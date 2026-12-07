@@ -25,7 +25,9 @@ before(async () => {
 		'020_analysis_source',
 		'021_analysis_scope',
 		'027_private_watchlist_outcomes',
-		'044_private_watchlist_discord'
+		'049_private_watchlist_digests',
+		'044_private_watchlist_discord',
+		'051_private_watchlist_discord_digest'
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${migration}.sql`, import.meta.url),
@@ -55,7 +57,8 @@ beforeEach(async () => {
 		db.prepare('DELETE FROM private_watchlist_discord_alerts'),
 		db.prepare('DELETE FROM private_watchlist_signals'),
 		db.prepare(`UPDATE private_watchlist_discord_policy SET enabled=0,sharing_allowed=0,activated_at=NULL,
-			revision=0,webhook_version=0,daily_limit=10,format_version=NULL,nonce=NULL,ciphertext=NULL,rate_limited_until=NULL`)
+			revision=0,webhook_version=0,daily_limit=10,cadence='immediate',format_version=NULL,nonce=NULL,
+			ciphertext=NULL,rate_limited_until=NULL`)
 	]);
 });
 after(async () => runtime.dispose());
@@ -92,6 +95,7 @@ test('requires the exact fresh persisted passkey and keeps the webhook encrypted
 		enabled: false,
 		sharingAllowed: false,
 		dailyLimit: 10,
+		cadence: 'immediate',
 		activatedAt: null,
 		rateLimitedUntil: null,
 		credentialVersion: 1
@@ -99,6 +103,10 @@ test('requires the exact fresh persisted passkey and keeps the webhook encrypted
 	assert.equal(await config.active(), null);
 	await config.configure(enabled, fresh, 1);
 	assert.deepEqual(await config.active(), { webhookUrl: target, revision: 2, webhookVersion: 1 });
+	await assert.rejects(config.configure({ ...enabled, cadence: 'daily_digest' }, old, 1), denied);
+	await config.configure({ ...enabled, cadence: 'daily_digest' }, fresh, 1);
+	await config.configure({ ...enabled, dailyLimit: 5 }, fresh, 1);
+	assert.equal((await config.status()).cadence, 'daily_digest');
 	assert.doesNotMatch(JSON.stringify(await config.status()), /private_fixture_token/);
 	await db.prepare('DELETE FROM passkey_sessions WHERE token_hash = ?').bind(fresh.tokenHash).run();
 	await assert.rejects(config.removeWebhook(fresh), denied);
@@ -138,6 +146,7 @@ test('activation requires consent and a configured vault; pause preserves the ra
 		enabled: false,
 		sharingAllowed: false,
 		dailyLimit: 12,
+		cadence: 'immediate',
 		activatedAt: null,
 		rateLimitedUntil: null,
 		credentialVersion: 2

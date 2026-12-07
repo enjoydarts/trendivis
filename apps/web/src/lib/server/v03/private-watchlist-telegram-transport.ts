@@ -1,8 +1,10 @@
-import type { PrivateWatchlistAlertPayload } from './private-watchlist-alert-store.ts';
+import {
+	watchlistNotificationContext,
+	type PrivateWatchlistNotification
+} from './private-watchlist-digest-envelope.ts';
 import {
 	boundedLiveAlertJson,
 	isLiveAlertOrigin,
-	liveAlertContext,
 	liveAlertRateLimit,
 	liveAlertRejection,
 	postLiveAlert,
@@ -73,15 +75,15 @@ export async function sendTelegramAlert({
 }: {
 	botToken: string;
 	chatId: string;
-	payload: PrivateWatchlistAlertPayload;
+	payload: PrivateWatchlistNotification;
 	origin: string;
 	fetchImpl?: typeof fetch;
 }): Promise<TelegramDeliveryResult> {
 	if (!isTelegramBotToken(botToken) || !isTelegramChatId(chatId) || !isLiveAlertOrigin(origin))
 		return { kind: 'failed' };
-	let context: ReturnType<typeof liveAlertContext>;
+	let context: ReturnType<typeof watchlistNotificationContext>;
 	try {
-		context = liveAlertContext(payload, origin);
+		context = watchlistNotificationContext(payload, origin);
 	} catch {
 		return { kind: 'failed' };
 	}

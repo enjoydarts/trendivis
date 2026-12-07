@@ -1,25 +1,32 @@
-import type { AnalysisBucket } from './artifacts.ts';
+import { sha256, type AnalysisBucket } from './artifacts.ts';
 import {
 	PRIVATE_ALERT_DESTINATION,
 	PRIVATE_ALERT_FRESHNESS_MS,
 	PrivateWatchlistAlertStore,
-	type PrivateWatchlistAlert
+	type PrivateWatchlistAlert,
+	type PrivateWatchlistAlertCadence
 } from './private-watchlist-alert-store.ts';
+import {
+	digestCursor,
+	privateAlertCurrentRanking,
+	privateAlertDeliveryHours,
+	privateAlertShifted,
+	PrivateWatchlistDigestDispatch
+} from './private-watchlist-digest-dispatch.ts';
+import {
+	watchlistDigestContext,
+	type PrivateWatchlistDigestPayload
+} from './private-watchlist-digest-envelope.ts';
+import type { LiveAlertDeliveryResult } from './private-watchlist-live-transport.ts';
 import { AnalysisRequestError } from './workspace.ts';
+
+export { privateAlertCurrentRanking, privateAlertDeliveryHours, privateAlertShifted };
 
 const minute = 60_000;
 const leaseTime = 2 * minute;
 const retryDelays = [minute, 5 * minute];
 const attemptLimit = retryDelays.length + 1;
 const utcSql = '%Y-%m-%dT%H:%M:%fZ';
-
-export function privateAlertShifted(clock: string, milliseconds: number) {
-	return `strftime('${utcSql}', ${clock}, '${milliseconds / 1000} seconds')`;
-}
-
-export function privateAlertDeliveryHours(clock: string) {
-	return `CAST(strftime('%H', ${clock}, '+9 hours') AS INTEGER) BETWEEN 7 AND 21`;
-}
 
 type AlertPayload = NonNullable<PrivateWatchlistAlert['payload']>;
 interface MockDiscordMessage {
@@ -41,16 +48,9 @@ interface DeliveryClaim {
 	payload_json: string;
 }
 
-export const privateAlertCurrentRanking = `EXISTS (
-	SELECT 1 FROM analysis_publications AS publication
-	JOIN analysis_runs AS run ON run.sequence = publication.run_sequence
-	WHERE publication.source = 'private' AND publication.scope = 'watchlist' AND publication.market = 'JP'
-	  AND run.run_key = alert.first_run_key AND run.status = 'complete' AND run.published_at = alert.first_published_at
-)`;
-
 const activePolicy = `EXISTS (
 	SELECT 1 FROM private_watchlist_alert_policy AS policy
-	WHERE policy.id = 1 AND policy.enabled = 1 AND alert.first_published_at > policy.activated_at
+	WHERE policy.id = 1 AND policy.enabled = 1 AND policy.cadence = 'immediate' AND alert.first_published_at > policy.activated_at
 )`;
 
 function cursorId(cursor?: string | null): number | undefined {
@@ -101,6 +101,7 @@ function mockMessage(payload: AlertPayload): MockDiscordMessage {
 export class PrivateWatchlistAlerts {
 	private readonly db: D1Database;
 	private readonly store: PrivateWatchlistAlertStore;
+	private readonly digests: PrivateWatchlistDigestDispatch;
 	private readonly now: () => number;
 	private readonly databaseClock: boolean;
 	private readonly sendMock?: (message: MockDiscordMessage) => Promise<void>;
@@ -114,6 +115,7 @@ export class PrivateWatchlistAlerts {
 		this.now = options.now ?? Date.now;
 		this.databaseClock = options.now === undefined || options.now === Date.now;
 		this.store = new PrivateWatchlistAlertStore(db, bucket, { now: options.now });
+		this.digests = new PrivateWatchlistDigestDispatch(db, PRIVATE_ALERT_DESTINATION, this.now);
 		this.sendMock = options.sendMock;
 	}
 
@@ -123,24 +125,71 @@ export class PrivateWatchlistAlerts {
 		return {
 			enabled: policy.enabled,
 			dailyLimit: policy.dailyLimit,
+			cadence: policy.cadence,
 			items: history.items,
 			nextCursor: history.nextBeforeId === null ? null : btoa(`alerts:${history.nextBeforeId}`)
 		};
 	}
 
-	setEnabled(enabled: boolean, dailyLimit?: number) {
-		return this.store.setEnabled(enabled, dailyLimit);
+	async digestOverview(cursor?: string | null) {
+		const { items, nextBeforeId } = await this.store.listDigests(
+			digestCursor(PRIVATE_ALERT_DESTINATION, cursor)
+		);
+		return {
+			items,
+			nextCursor:
+				nextBeforeId === null ? null : btoa(`digest:${PRIVATE_ALERT_DESTINATION}:${nextBeforeId}`)
+		};
+	}
+
+	setEnabled(enabled: boolean, dailyLimit?: number, cadence?: PrivateWatchlistAlertCadence) {
+		return this.store.setEnabled(enabled, dailyLimit, cadence);
 	}
 
 	async advance(): Promise<boolean> {
+		const reconciled = await this.digests.reconcile();
 		let admitted = false;
 		let dispatched = false;
 		try {
 			admitted = await this.store.admitNext();
 		} finally {
-			dispatched = await this.dispatchOne();
+			const policy = await this.store.policy();
+			dispatched =
+				policy.cadence === 'daily_digest'
+					? await this.digests.advance(
+							{ revision: policy.revision, credentialVersion: 0 },
+							(payload) => this.sendDigest(payload)
+						)
+					: await this.dispatchOne();
 		}
-		return admitted || dispatched;
+		return reconciled || admitted || dispatched;
+	}
+
+	private async sendDigest(
+		payload: PrivateWatchlistDigestPayload
+	): Promise<LiveAlertDeliveryResult> {
+		const preview = watchlistDigestContext(payload);
+		if (!preview) return { kind: 'failed' };
+		const message: MockDiscordMessage = {
+			allowed_mentions: { parse: [] },
+			embeds: [
+				{
+					...preview,
+					footer: { text: 'Trendivis research preview · Technical signals only · Mock delivery' }
+				}
+			]
+		};
+		try {
+			await this.sendMock?.(message);
+			return {
+				kind: 'delivered',
+				messageId: await sha256(new TextEncoder().encode(JSON.stringify(message)))
+			};
+		} catch (cause) {
+			if (cause instanceof MockAlertDeliveryFailure)
+				return cause.retryable ? { kind: 'limited', retryAfterMs: 0 } : { kind: 'failed' };
+			return { kind: 'uncertain' };
+		}
 	}
 
 	private transitionTime(boundTime: string) {
@@ -156,7 +205,7 @@ export class PrivateWatchlistAlerts {
 			this.db
 				.prepare(
 					`UPDATE private_watchlist_alerts SET status = 'suppressed', reason = 'stale', lease_token = NULL, lease_expires_at = NULL
-				WHERE id IN (SELECT alert.id FROM private_watchlist_alerts AS alert WHERE destination = ?1
+				WHERE id IN (SELECT alert.id FROM private_watchlist_alerts AS alert WHERE destination = ?1 AND digest_day IS NULL AND digest_id IS NULL
 				  AND status IN ('pending', 'leased') AND (first_published_at <= ${freshAfter} OR NOT ${privateAlertCurrentRanking})
 				  ORDER BY id LIMIT 25)`
 				)
@@ -164,7 +213,7 @@ export class PrivateWatchlistAlerts {
 			this.db
 				.prepare(
 					`UPDATE private_watchlist_alerts SET status = 'failed', reason = 'lease_expired', lease_token = NULL, lease_expires_at = NULL
-				WHERE id IN (SELECT id FROM private_watchlist_alerts WHERE destination = ?1 AND status = 'leased'
+				WHERE id IN (SELECT id FROM private_watchlist_alerts WHERE destination = ?1 AND digest_day IS NULL AND digest_id IS NULL AND status = 'leased'
 				  AND lease_expires_at <= ${clock} AND attempts >= ?3 ORDER BY id LIMIT 25)`
 				)
 				.bind(PRIVATE_ALERT_DESTINATION, now, attemptLimit)
@@ -175,7 +224,7 @@ export class PrivateWatchlistAlerts {
 			.prepare(
 				`UPDATE private_watchlist_alerts SET status = 'leased', reason = NULL, attempts = attempts + 1,
 			  lease_token = ?1, lease_expires_at = ${privateAlertShifted(clock, leaseTime)} WHERE id = (
-				SELECT alert.id FROM private_watchlist_alerts AS alert WHERE destination = ?3 AND attempts < ?4
+				SELECT alert.id FROM private_watchlist_alerts AS alert WHERE destination = ?3 AND digest_day IS NULL AND digest_id IS NULL AND attempts < ?4
 				  AND ((status = 'pending' AND available_at <= ${clock}) OR (status = 'leased' AND lease_expires_at <= ${clock}))
 				  AND first_published_at > ${freshAfter} AND ${privateAlertDeliveryHours(clock)} AND ${privateAlertCurrentRanking} AND ${activePolicy}
 				ORDER BY available_at, id LIMIT 1

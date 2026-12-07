@@ -1,4 +1,4 @@
-import type { PrivateWatchlistAlertPayload } from './private-watchlist-alert-store.ts';
+import type { PrivateWatchlistNotification } from './private-watchlist-digest-envelope.ts';
 import {
 	boundedLiveAlertJson,
 	liveAlertRateLimit,
@@ -34,7 +34,7 @@ export async function sendWebhookAlert({
 	target: string;
 	secret: string;
 	eventId: string;
-	payload: PrivateWatchlistAlertPayload;
+	payload: PrivateWatchlistNotification;
 	now: number;
 	binding: WatchlistWebhookBinding;
 }): Promise<LiveAlertDeliveryResult> {

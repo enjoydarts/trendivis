@@ -285,3 +285,47 @@ test('requires publication before the next signed second and keeps fractional pu
 	);
 	assert.equal((await receive(valid.body, signed(valid.body, event))).status, 200);
 });
+
+test('stores canonical signed digest bytes once and binds the event hash to the digest date', async () => {
+	const slotDay = '2026-10-30';
+	const options = {
+		issuer,
+		target,
+		secret,
+		eventId: 'digest:' + slotDay,
+		now,
+		payload: {
+			kind: 'daily_digest' as const,
+			slotDay,
+			count: 2,
+			highlights: [
+				{ ...payload, session: '2026-10-29' },
+				{ ...payload, symbol: '44520', rank: 2 }
+			]
+		}
+	};
+	const wire = await buildWatchlistWebhook(options);
+	assert.ok(wire);
+	const event = wire.headers.get('Trendivis-Webhook-Event')!;
+	const misdated = wire.body.replace(slotDay, '2026-11-01');
+	assert.equal((await receive(misdated, signed(misdated, event))).status, 401);
+	const wrongCount = wire.body.replace('"count":2', '"count":3');
+	assert.equal((await receive(wrongCount, signed(wrongCount, event))).status, 401);
+	const changedHighlight = wire.body.replace('"rank":2', '"rank":3');
+	assert.notEqual(changedHighlight, wire.body);
+	for (const duplicate of await Promise.all([
+		receive(wire.body, wire.headers),
+		receive(wire.body, wire.headers)
+	])) {
+		assert.equal(duplicate.status, 200);
+		assert.deepEqual(await duplicate.json(), { receipt: wire.receipt });
+	}
+	assert.equal((await receive(changedHighlight, signed(changedHighlight, event))).status, 409);
+	const { results } = await db
+		.prepare(
+			'SELECT receipt,body_json FROM watchlist_webhook_receipts WHERE issuer = ? AND event_id = ?'
+		)
+		.bind(issuer, event)
+		.all();
+	assert.deepEqual(results, [{ receipt: wire.receipt, body_json: wire.body }]);
+});

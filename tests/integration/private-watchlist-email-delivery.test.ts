@@ -54,7 +54,9 @@ async function fixture(t: TestContext) {
 		'025_watchlist_chunk_results',
 		'027_private_watchlist_outcomes',
 		'028_private_watchlist_evaluations',
+		'049_private_watchlist_digests',
 		'029_private_watchlist_alerts',
+		'050_private_watchlist_mock_digest',
 		'032_watchlist_rank_values',
 		'033_watchlist_ranked_parts',
 		'035_watchlist_ranking_index',
@@ -63,7 +65,9 @@ async function fixture(t: TestContext) {
 		'039_private_watchlist_cohorts',
 		'043_private_watchlist_holdouts',
 		'044_private_watchlist_discord',
-		'047_private_watchlist_email_alerts'
+		'051_private_watchlist_discord_digest',
+		'047_private_watchlist_email_alerts',
+		'053_private_watchlist_email_digest'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${name}.sql`, import.meta.url), 'utf8');
 		await db.batch(

@@ -28,8 +28,11 @@ before(async () => {
 		'020_analysis_source',
 		'021_analysis_scope',
 		'027_private_watchlist_outcomes',
+		'049_private_watchlist_digests',
 		'044_private_watchlist_discord',
-		'045_private_watchlist_telegram'
+		'051_private_watchlist_discord_digest',
+		'045_private_watchlist_telegram',
+		'052_private_watchlist_telegram_digest'
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${migration}.sql`, import.meta.url),

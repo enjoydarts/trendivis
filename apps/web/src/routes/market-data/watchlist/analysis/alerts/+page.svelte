@@ -5,15 +5,18 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import { localDateTime, messages, number } from '$lib/ui';
 	import DeliveryAlerts from './DeliveryAlerts.svelte';
-	import { watchlistAlertMessages } from './messages';
+	import DigestHistory from './DigestHistory.svelte';
+	import { digestAlertMessages, watchlistAlertMessages } from './messages';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
 	let locale = $derived(data.locale);
 	let t = $derived(watchlistAlertMessages[locale]);
+	let digestText = $derived(digestAlertMessages[locale]);
 	let a = $derived(analysisMessages[locale]);
 	let ui = $derived(messages[locale]);
 	let journal = $derived(data.journal);
+	let selectedCadence = $derived(journal?.cadence ?? 'immediate');
 	const route = '/market-data/watchlist/analysis/alerts';
 	const timeZone = 'Asia/Tokyo';
 
@@ -24,6 +27,8 @@
 		if (data.telegramCursor !== null) query.set('telegramCursor', data.telegramCursor);
 		if (data.emailCursor !== null) query.set('emailCursor', data.emailCursor);
 		if (data.webhookCursor !== null) query.set('webhookCursor', data.webhookCursor);
+		if (data.digestChannel !== 'mock') query.set('digestChannel', data.digestChannel);
+		if (data.digestCursor !== null) query.set('digestCursor', data.digestCursor);
 		return query;
 	}
 
@@ -61,6 +66,7 @@
 		<h1>{t.title}</h1>
 		<p>{t.description}</p>
 	</div>
+	<a class="text-link" href="#digest-history">{digestText.history}</a>
 </div>
 
 {#snippet stamp(date: string)}
@@ -108,8 +114,20 @@
 							value={journal.dailyLimit}
 						/>
 					</label>
+					<label class="field">
+						{digestText.cadence}
+						<select
+							name="cadence"
+							bind:value={selectedCadence}
+							aria-describedby="mock-digest-schedule"
+						>
+							<option value="immediate">{digestText.immediate}</option>
+							<option value="daily_digest">{digestText.daily}</option>
+						</select>
+					</label>
 					<button class="button" type="submit">{t.save}</button>
 				</form>
+				<p id="mock-digest-schedule" class="small muted">{digestText.schedule}</p>
 			</div>
 		</section>
 
@@ -168,6 +186,11 @@
 									<td>{@render stamp(item.firstPublishedAt)}</td>
 									<td>
 										<strong>{t.status[retrying ? 'retrying' : item.status]}</strong>
+										{#if typeof item.digestId === 'number'}
+											<div class="small muted">
+												{digestText.grouped(number(item.digestId, locale))}
+											</div>
+										{/if}
 										{#if retrying}
 											<div class="small muted">{t.retryAt} {@render stamp(item.availableAt)}</div>
 										{:else if item.deliveredAt !== null}
@@ -203,6 +226,7 @@
 <DeliveryAlerts provider="telegram" {data} {form} />
 <DeliveryAlerts provider="email" {data} {form} />
 <DeliveryAlerts provider="webhook" {data} {form} />
+<DigestHistory {data} />
 
 <style>
 	.controls {
@@ -228,7 +252,8 @@
 		display: grid;
 		gap: 4px;
 	}
-	.field input {
+	.field input,
+	.field select {
 		width: 9ch;
 		min-height: 38px;
 		padding: 4px 8px;

@@ -2,14 +2,16 @@ import {
 	PRIVATE_ALERT_FRESHNESS_MS,
 	PrivateWatchlistAlertStore,
 	privateAlertLocations,
-	type PrivateLiveAlertDestination,
-	type PrivateWatchlistAlertPayload
+	type PrivateLiveAlertDestination
 } from './private-watchlist-alert-store.ts';
 import {
+	digestCursor,
 	privateAlertCurrentRanking,
 	privateAlertDeliveryHours,
-	privateAlertShifted
-} from './private-watchlist-alerts.ts';
+	privateAlertShifted,
+	PrivateWatchlistDigestDispatch
+} from './private-watchlist-digest-dispatch.ts';
+import type { PrivateWatchlistNotification } from './private-watchlist-digest-envelope.ts';
 import type { LiveAlertPolicyStatus } from './private-watchlist-live-configuration.ts';
 import {
 	isLiveAlertOrigin,
@@ -45,7 +47,7 @@ interface Configuration<Credentials> {
 
 type Send<Credentials> = (
 	credentials: Credentials,
-	payload: PrivateWatchlistAlertPayload,
+	payload: PrivateWatchlistNotification,
 	origin: string,
 	fetchImpl: typeof fetch | undefined,
 	attempt: { eventId: string; now: number }
@@ -71,6 +73,7 @@ export class PrivateWatchlistLiveAlerts<
 	private readonly send: Send<Credentials>;
 	private readonly options: PrivateLiveAlertOptions;
 	private readonly store: PrivateWatchlistAlertStore<Destination>;
+	private readonly digests: PrivateWatchlistDigestDispatch;
 	private readonly location;
 	private readonly now: () => number;
 
@@ -90,6 +93,7 @@ export class PrivateWatchlistLiveAlerts<
 		this.store = new PrivateWatchlistAlertStore(db, bucket, { destination, now: options.now });
 		this.location = privateAlertLocations[destination];
 		this.now = options.now ?? Date.now;
+		this.digests = new PrivateWatchlistDigestDispatch(db, destination, this.now);
 	}
 
 	private cursorId(cursor?: string | null) {
@@ -117,7 +121,7 @@ export class PrivateWatchlistLiveAlerts<
 
 	private activePolicy(fence: string, clock?: string) {
 		return `EXISTS (SELECT 1 FROM ${this.location.policy} AS policy
-			WHERE policy.id = 1 AND ${fence} AND ${this.location.gate}
+			WHERE policy.id = 1 AND ${fence} AND ${this.location.gate} AND policy.cadence = 'immediate'
 			AND alert.first_published_at > policy.activated_at
 			${clock ? `AND (policy.rate_limited_until IS NULL OR policy.rate_limited_until <= ${clock})` : ''})`;
 	}
@@ -151,10 +155,21 @@ export class PrivateWatchlistLiveAlerts<
 		};
 	}
 
+	async digestOverview(cursor?: string | null) {
+		const { items, nextBeforeId } = await this.store.listDigests(
+			digestCursor(this.destination, cursor)
+		);
+		return {
+			items,
+			nextCursor: nextBeforeId === null ? null : btoa(`digest:${this.destination}:${nextBeforeId}`)
+		};
+	}
+
 	async advance(): Promise<boolean> {
+		const reconciledDigest = await this.digests.reconcile();
 		const origin = this.options.origin?.origin;
-		if (!isLiveAlertOrigin(origin) || !this.options.key) return false;
-		const reconciled = await this.reconcile();
+		if (!isLiveAlertOrigin(origin) || !this.options.key) return reconciledDigest;
+		const reconciled = (await this.reconcile()) || reconciledDigest;
 		if (this.options.transportReady === false) return reconciled;
 		const active = await this.configuration.active();
 		if (!active) return reconciled;
@@ -163,7 +178,13 @@ export class PrivateWatchlistLiveAlerts<
 		try {
 			admitted = await this.store.admitNext();
 		} finally {
-			dispatched = await this.dispatch(active, origin);
+			const policy = await this.store.policy();
+			dispatched =
+				policy.cadence === 'daily_digest'
+					? await this.digests.advance(active, (payload, attempt) =>
+							this.send(active.credentials, payload, origin, this.options.fetchImpl, attempt)
+						)
+					: await this.dispatch(active, origin);
 		}
 		return reconciled || admitted || dispatched;
 	}
@@ -179,7 +200,7 @@ export class PrivateWatchlistLiveAlerts<
 				status = CASE WHEN sending_at IS NULL THEN 'pending' ELSE 'uncertain' END,
 				reason = CASE WHEN sending_at IS NULL THEN 'lease_expired' ELSE 'delivery_uncertain' END,
 				lease_token = NULL, lease_expires_at = NULL, sending_at = NULL
-				WHERE id IN (SELECT id FROM ${table} WHERE status = 'leased' AND lease_expires_at <= ${clock}
+				WHERE id IN (SELECT id FROM ${table} WHERE status = 'leased' AND digest_day IS NULL AND digest_id IS NULL AND lease_expires_at <= ${clock}
 					ORDER BY lease_expires_at, id LIMIT 25)`
 				)
 				.bind(now),
@@ -188,7 +209,7 @@ export class PrivateWatchlistLiveAlerts<
 					`UPDATE ${table} SET status = 'suppressed', reason = 'stale',
 				lease_token = NULL, lease_expires_at = NULL
 				WHERE id IN (SELECT alert.id FROM ${table} AS alert WHERE status IN ('pending', 'leased')
-					AND sending_at IS NULL AND (first_published_at <= ${privateAlertShifted(clock, -PRIVATE_ALERT_FRESHNESS_MS)}
+					AND digest_day IS NULL AND digest_id IS NULL AND sending_at IS NULL AND (first_published_at <= ${privateAlertShifted(clock, -PRIVATE_ALERT_FRESHNESS_MS)}
 						OR NOT ${privateAlertCurrentRanking}) ORDER BY id LIMIT 25)`
 				)
 				.bind(now)
@@ -203,19 +224,21 @@ export class PrivateWatchlistLiveAlerts<
 		const ready = `AND alert.attempts < ${attemptLimit}
 			AND alert.first_published_at > ${privateAlertShifted(clock, -PRIVATE_ALERT_FRESHNESS_MS)}
 			AND ${privateAlertDeliveryHours(clock)} AND ${privateAlertCurrentRanking} AND ${this.activePolicy('policy.revision = ?3', clock)}
-			AND NOT EXISTS (SELECT 1 FROM ${table} AS running WHERE running.status = 'leased' AND running.sending_at IS NOT NULL)`;
+			AND NOT EXISTS (SELECT 1 FROM ${table} AS running WHERE running.status = 'leased' AND running.sending_at IS NOT NULL)
+			AND NOT EXISTS (SELECT 1 FROM private_watchlist_digest_batches AS batch
+				WHERE batch.destination = '${this.destination}' AND batch.status = 'leased' AND batch.sending_at IS NOT NULL)`;
 		const claim = await this.db
 			.prepare(
 				`UPDATE ${table} SET status = 'leased', reason = NULL,
 			lease_token = ?1, lease_expires_at = ${privateAlertShifted(clock, leaseTime)} WHERE id = (
-				SELECT alert.id FROM ${table} AS alert WHERE alert.status = 'pending' AND alert.available_at <= ${clock}
+				SELECT alert.id FROM ${table} AS alert WHERE alert.status = 'pending' AND alert.digest_day IS NULL AND alert.digest_id IS NULL AND alert.available_at <= ${clock}
 				${ready} ORDER BY alert.available_at, alert.id LIMIT 1
 			) RETURNING id, event_id, payload_json`
 			)
 			.bind(token, this.timestamp(), active.revision)
 			.first<Claim>();
 		if (!claim) return false;
-		const payload = JSON.parse(claim.payload_json) as PrivateWatchlistAlertPayload;
+		const payload = JSON.parse(claim.payload_json) as PrivateWatchlistNotification;
 
 		// The durable sending marker is the last database operation before the external request.
 		const attempt = await this.db

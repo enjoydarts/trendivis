@@ -1,8 +1,10 @@
 import { sha256 } from './artifacts.ts';
-import type { PrivateWatchlistAlertPayload } from './private-watchlist-alert-store.ts';
+import {
+	watchlistNotificationContext,
+	type PrivateWatchlistNotification
+} from './private-watchlist-digest-envelope.ts';
 import {
 	isLiveAlertOrigin,
-	liveAlertContext,
 	type LiveAlertDeliveryResult
 } from './private-watchlist-live-transport.ts';
 
@@ -95,7 +97,7 @@ export async function sendEmailAlert({
 }: {
 	from: string;
 	to: string;
-	payload: PrivateWatchlistAlertPayload;
+	payload: PrivateWatchlistNotification;
 	origin: string;
 	binding: WatchlistEmailBinding;
 }): Promise<EmailDeliveryResult> {
@@ -106,9 +108,9 @@ export async function sendEmailAlert({
 		!isWatchlistEmailBinding(binding)
 	)
 		return { kind: 'failed' };
-	let context: ReturnType<typeof liveAlertContext>;
+	let context: ReturnType<typeof watchlistNotificationContext>;
 	try {
-		context = liveAlertContext(payload, origin);
+		context = watchlistNotificationContext(payload, origin);
 	} catch {
 		return { kind: 'failed' };
 	}

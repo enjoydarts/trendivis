@@ -821,6 +821,21 @@ async function seedImportedHistory(configPath: string, directory: string) {
 	});
 	try {
 		await seedScheduledHistory(proxy.env);
+		const digestAcceptedAt = `${lastSession}T12:05:00.000Z`;
+		await proxy.env.DB.prepare(
+			`INSERT INTO private_watchlist_digest_batches
+				(destination,slot_day,credential_version,activated_at,payload_json,member_count,status,
+					created_at,available_at,attempts,delivered_at,remote_message_id)
+				VALUES ('discord',?,1,?,'{}',3,'delivered',?,?,1,?,'synthetic-digest-receipt')`
+		)
+			.bind(
+				lastSession,
+				`${lastSession}T01:00:00.000Z`,
+				digestAcceptedAt,
+				digestAcceptedAt,
+				digestAcceptedAt
+			)
+			.run();
 		const store = new MarketImportStore(proxy.env.DB, proxy.env.HISTORY);
 		const stock: Instrument = {
 			id: importedSymbol,
@@ -1821,12 +1836,18 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		const journal = page.getByRole('region', { name: 'Alert history' });
 		const enable = settings.getByRole('checkbox', { name: 'Enable mock delivery' });
 		const limit = settings.getByLabel('Daily delivery limit');
+		const cadence = settings.getByLabel('Delivery cadence');
 		const save = settings.getByRole('button', { name: 'Save mock delivery settings' });
 		const advance = journal.getByRole('button', { name: 'Advance mock processing' });
+		const digests = page.getByRole('region', { name: 'Daily digest history' });
 		await expect(enable).not.toBeChecked();
 		await expect(limit).toHaveValue('10');
+		await expect(cadence).toHaveValue('immediate');
 		await expect(advance).toHaveCount(0);
 		await expect(journal.getByText('No alerts have been recorded yet.')).toBeVisible();
+		await expect(
+			digests.getByText('No daily digests have been recorded for this channel.')
+		).toBeVisible();
 
 		const anonymous = await request.newContext();
 		try {
@@ -1846,6 +1867,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 
 		await enable.check();
 		await limit.fill('12');
+		await cadence.selectOption('daily_digest');
 		await save.click();
 		await expect(settings.getByRole('status')).toHaveText('Mock delivery settings saved.');
 		await expect(advance).toBeVisible();
@@ -1856,6 +1878,14 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await journal.getByRole('link', { name: 'Refresh history' }).click();
 		await expect(enable).toBeChecked();
 		await expect(limit).toHaveValue('12');
+		await expect(cadence).toHaveValue('daily_digest');
+		await digests.getByLabel('Digest channel').selectOption('discord');
+		await digests.getByRole('button', { name: 'Show digests' }).click();
+		const digestTable = digests.getByRole('table', { name: 'Daily digest history' });
+		await expect(digestTable.getByRole('row', { name: /Accepted by Discord/ })).toContainText(
+			'synthetic-digest-receipt'
+		);
+		await expect(digestTable.getByRole('cell', { name: '3', exact: true })).toBeVisible();
 		await page.goto(origin + alerts + '?cursor=invalid');
 		await expect(page.getByRole('alert')).toHaveText(
 			'This history page is unavailable. Open the newest alerts.'
@@ -1864,6 +1894,10 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(page).toHaveURL(origin + alerts);
 		await page.getByRole('button', { name: '日本語' }).click();
 		await expect(page.getByRole('heading', { name: 'ウォッチリスト通知履歴' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: '日次ダイジェスト履歴' })).toBeVisible();
+		await expect(
+			page.getByRole('region', { name: '模擬配信設定' }).getByLabel('配信頻度')
+		).toHaveValue('daily_digest');
 		await page.getByRole('button', { name: 'English' }).click();
 		await enable.uncheck();
 		await save.click();

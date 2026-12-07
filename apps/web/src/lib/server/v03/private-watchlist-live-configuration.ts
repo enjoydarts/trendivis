@@ -2,8 +2,10 @@ import { MARKET_VAULT_FRESH_DURATION_MS, MARKET_VAULT_FRESH_SESSION_SQL } from '
 import type { PasskeySession } from '../passkeys.ts';
 import {
 	PRIVATE_ALERT_DAILY_LIMIT_MAX,
+	isPrivateWatchlistAlertCadence,
 	privateAlertLocations,
-	type PrivateLiveAlertDestination
+	type PrivateLiveAlertDestination,
+	type PrivateWatchlistAlertCadence
 } from './private-watchlist-alert-store.ts';
 
 const formatVersion = 1;
@@ -14,13 +16,19 @@ const credentialPresent = `format_version = ${formatVersion} AND length(nonce) =
 type LiveAlertConfigurationFailure =
 	'fresh_passkey_required' | 'policy_invalid' | 'stale_destination' | 'vault_unavailable';
 
-export type LiveAlertPolicy = { enabled: boolean; sharingAllowed: boolean; dailyLimit: number };
+export type LiveAlertPolicy = {
+	enabled: boolean;
+	sharingAllowed: boolean;
+	dailyLimit: number;
+	cadence?: PrivateWatchlistAlertCadence;
+};
 
 export interface LiveAlertPolicyStatus {
 	configured: boolean;
 	enabled: boolean;
 	sharingAllowed: boolean;
 	dailyLimit: number;
+	cadence: PrivateWatchlistAlertCadence;
 	activatedAt: string | null;
 	rateLimitedUntil: string | null;
 	credentialVersion: number;
@@ -82,7 +90,7 @@ export class LiveAlertConfiguration {
 			const row = await this.db
 				.prepare(
 					`SELECT (${credentialPresent}) AS configured, enabled, sharing_allowed AS sharingAllowed,
-					daily_limit AS dailyLimit, activated_at AS activatedAt, rate_limited_until AS rateLimitedUntil,
+					daily_limit AS dailyLimit, cadence, activated_at AS activatedAt, rate_limited_until AS rateLimitedUntil,
 					${this.location.credentialVersion} AS credentialVersion
 					${checkTarget ? `, ${targetColumn} = ? AS targetMatches` : ''}
 				FROM ${this.location.policy} WHERE id = 1`
@@ -95,6 +103,7 @@ export class LiveAlertConfiguration {
 				enabled: Boolean(row.enabled),
 				sharingAllowed: Boolean(row.sharingAllowed),
 				dailyLimit: row.dailyLimit,
+				cadence: row.cadence,
 				activatedAt: row.activatedAt,
 				rateLimitedUntil: row.rateLimitedUntil,
 				credentialVersion: row.credentialVersion,
@@ -181,7 +190,7 @@ export class LiveAlertConfiguration {
 	}
 
 	async configure(
-		{ enabled, sharingAllowed, dailyLimit }: LiveAlertPolicy,
+		{ enabled, sharingAllowed, dailyLimit, cadence }: LiveAlertPolicy,
 		session: PasskeySession,
 		expectedCredentialVersion: number
 	): Promise<void> {
@@ -193,25 +202,32 @@ export class LiveAlertConfiguration {
 			(enabled && !sharingAllowed) ||
 			!Number.isSafeInteger(dailyLimit) ||
 			dailyLimit < 1 ||
-			dailyLimit > PRIVATE_ALERT_DAILY_LIMIT_MAX
+			dailyLimit > PRIVATE_ALERT_DAILY_LIMIT_MAX ||
+			(cadence !== undefined && !isPrivateWatchlistAlertCadence(cadence))
 		)
 			throw this.error('policy_invalid');
 		if (enabled && !this.key) throw this.error('vault_unavailable');
 		const appClock = '?';
 		const activation =
 			this.now === Date.now ? `max(${appClock}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))` : appClock;
+		const afterPrevious = "strftime('%Y-%m-%dT%H:%M:%fZ', activated_at, '+0.001 seconds')";
 		await this.mutate(
-			`activated_at = CASE WHEN enabled = 0 AND ? = 1 THEN ${activation} ELSE activated_at END,
-				enabled = ?, sharing_allowed = ?, daily_limit = ?`,
+			`activated_at = CASE
+				WHEN ? = 1 AND (enabled = 0 OR cadence <> coalesce(?, cadence))
+				THEN max(${activation}, coalesce(${afterPrevious}, ''))
+				ELSE activated_at END,
+				enabled = ?, sharing_allowed = ?, daily_limit = ?, cadence = coalesce(?, cadence)`,
 			[
 				Number(enabled),
+				cadence ?? null,
 				new Date(this.now()).toISOString(),
 				Number(enabled),
 				Number(sharingAllowed),
-				dailyLimit
+				dailyLimit,
+				cadence ?? null
 			],
 			session,
-			!enabled,
+			!enabled || cadence !== undefined,
 			{ expectedCredentialVersion, requireCredential: enabled }
 		);
 	}
@@ -243,8 +259,10 @@ export class LiveAlertConfiguration {
 					this.db.prepare(
 						`UPDATE ${outbox} SET status = 'suppressed', reason = 'disabled',
 						lease_token = NULL, lease_expires_at = NULL
-					WHERE changes() = 1 AND status IN ('pending', 'leased') AND sending_at IS NULL
-						AND EXISTS (SELECT 1 FROM ${policy} WHERE id = 1 AND enabled = 0)`
+					WHERE changes() = 1 AND status IN ('pending', 'leased')
+						AND sending_at IS NULL AND digest_id IS NULL
+						AND EXISTS (SELECT 1 FROM ${policy} AS policy WHERE policy.id = 1
+							AND (policy.enabled = 0 OR (digest_day IS NOT NULL) <> (policy.cadence = 'daily_digest')))`
 					)
 				);
 			}

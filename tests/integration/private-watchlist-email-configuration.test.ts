@@ -25,7 +25,9 @@ before(async () => {
 		'020_analysis_source',
 		'021_analysis_scope',
 		'027_private_watchlist_outcomes',
-		'047_private_watchlist_email_alerts'
+		'049_private_watchlist_digests',
+		'047_private_watchlist_email_alerts',
+		'053_private_watchlist_email_digest'
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${migration}.sql`, import.meta.url),

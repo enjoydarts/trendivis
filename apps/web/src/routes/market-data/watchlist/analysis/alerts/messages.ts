@@ -2,8 +2,7 @@ export const watchlistAlertMessages = {
 	en: {
 		title: 'Watchlist alert journal',
 		back: 'Watchlist analysis',
-		description:
-			'Review alert eligibility and mock delivery for published Japanese watchlist signals.',
+		description: 'Review alert eligibility and delivery for published Japanese watchlist signals.',
 		settings: 'Mock delivery settings',
 		enable: 'Enable mock delivery',
 		enabled: 'Mock delivery enabled',
@@ -51,7 +50,8 @@ export const watchlistAlertMessages = {
 		unknownReason: 'This alert has an unavailable reason.',
 		errors: {
 			invalid_cursor: 'This history page is unavailable. Open the newest alerts.',
-			invalid_settings: 'Enter a whole-number daily limit between 1 and 50.',
+			invalid_settings:
+				'Choose a delivery cadence and enter a whole-number daily limit between 1 and 50.',
 			unavailable: 'Alert history or settings are temporarily unavailable. Try again later.'
 		},
 		notices: {
@@ -63,7 +63,7 @@ export const watchlistAlertMessages = {
 	ja: {
 		title: 'ウォッチリスト通知履歴',
 		back: 'ウォッチリスト分析',
-		description: '日本銘柄のウォッチリストで公開されたシグナルの通知判定と模擬配信を確認します。',
+		description: '日本銘柄のウォッチリストで公開されたシグナルの通知判定と配信を確認します。',
 		settings: '模擬配信設定',
 		enable: '模擬配信を有効にする',
 		enabled: '模擬配信は有効です',
@@ -111,7 +111,7 @@ export const watchlistAlertMessages = {
 		unknownReason: 'この通知の理由を確認できません。',
 		errors: {
 			invalid_cursor: 'このページを表示できません。最新の通知を開いてください。',
-			invalid_settings: '1日の上限は1から50までの整数で指定してください。',
+			invalid_settings: '配信頻度を選択し、1日の上限を1〜50の整数で指定してください。',
 			unavailable: '通知履歴または設定を一時的に利用できません。時間をおいて再試行してください。'
 		},
 		notices: {
@@ -169,7 +169,7 @@ const discordEn = {
 		destination_invalid: 'Enter a valid Discord webhook URL.',
 		stale_destination: 'The destination changed. Reload this page and review the sharing settings.',
 		policy_invalid:
-			'Use a whole-number daily limit from 1 to 50. Enabling delivery requires a saved webhook and sharing permission.',
+			'Choose a delivery cadence and use a whole-number daily limit from 1 to 50. Enabling delivery requires a saved webhook and sharing permission.',
 		vault_unavailable: 'The Discord credential vault is temporarily unavailable.',
 		delivery_unavailable: 'Discord delivery is paused or unavailable on this installation.',
 		invalid_cursor: 'This Discord history page is unavailable. Open the newest Discord alerts.',
@@ -232,7 +232,7 @@ const discordJa: typeof discordEn = {
 		stale_destination:
 			'配信先が変更されました。このページを再読み込みし、共有設定を確認してください。',
 		policy_invalid:
-			'1日あたりの上限は1〜50の整数で入力してください。配信を有効にするには、Webhook の保存と共有の許可が必要です。',
+			'配信頻度を選択し、1日あたりの上限は1〜50の整数で入力してください。配信を有効にするには、Webhook の保存と共有の許可が必要です。',
 		vault_unavailable: 'Discord の認証情報を一時的に利用できません。',
 		delivery_unavailable: 'Discord 配信は停止中か、この環境では利用できません。',
 		invalid_cursor: 'この Discord 配信履歴は表示できません。最新の Discord 通知を開いてください。',
@@ -297,7 +297,7 @@ const telegramEn: typeof discordEn = {
 		destination_invalid: 'Enter a valid bot token and numeric Telegram chat ID.',
 		stale_destination: 'The destination changed. Reload this page and review the sharing settings.',
 		policy_invalid:
-			'Use a whole-number daily limit from 1 to 50. Enabling delivery requires a saved destination and sharing permission.',
+			'Choose a delivery cadence and use a whole-number daily limit from 1 to 50. Enabling delivery requires a saved destination and sharing permission.',
 		vault_unavailable: 'The Telegram credential vault is temporarily unavailable.',
 		delivery_unavailable: 'Telegram delivery is paused or unavailable on this installation.',
 		invalid_cursor: 'This Telegram history page is unavailable. Open the newest Telegram alerts.',
@@ -361,7 +361,7 @@ const telegramJa: typeof discordEn = {
 		stale_destination:
 			'配信先が変更されました。このページを再読み込みし、共有設定を確認してください。',
 		policy_invalid:
-			'1日あたりの上限は1〜50の整数で入力してください。配信を有効にするには、配信先の保存と共有の許可が必要です。',
+			'配信頻度を選択し、1日あたりの上限は1〜50の整数で入力してください。配信を有効にするには、配信先の保存と共有の許可が必要です。',
 		vault_unavailable: 'Telegram の認証情報を一時的に利用できません。',
 		delivery_unavailable: 'Telegram 配信は停止中か、この環境では利用できません。',
 		invalid_cursor:
@@ -428,7 +428,7 @@ const emailEn: typeof discordEn = {
 		stale_destination: 'The destination changed. Review and save the delivery settings again.',
 		destination_invalid: 'Enter valid sender and recipient email addresses.',
 		policy_invalid:
-			'Use a whole-number daily limit from 1 to 50. Enabling delivery requires a saved destination and sharing permission.',
+			'Choose a delivery cadence and use a whole-number daily limit from 1 to 50. Enabling delivery requires a saved destination and sharing permission.',
 		vault_unavailable: 'The email credential vault is temporarily unavailable.',
 		delivery_unavailable: 'Email delivery is paused or unavailable on this installation.',
 		invalid_cursor: 'This email history page is unavailable. Open the newest email alerts.',
@@ -491,7 +491,7 @@ const emailJa: typeof discordEn = {
 		stale_destination: '配信先が変更されました。メール配信設定を見直し、もう一度保存してください。',
 		destination_invalid: '有効な送信元と宛先のメールアドレスを入力してください。',
 		policy_invalid:
-			'1日あたりの上限は1〜50の整数で入力してください。配信を有効にするには、配信先の保存と共有の許可が必要です。',
+			'配信頻度を選択し、1日あたりの上限は1〜50の整数で入力してください。配信を有効にするには、配信先の保存と共有の許可が必要です。',
 		vault_unavailable: 'メールの認証情報を一時的に利用できません。',
 		delivery_unavailable: 'メール配信は停止中か、この環境では利用できません。',
 		invalid_cursor: 'このメール配信履歴は表示できません。最新のメール通知を開いてください。',
@@ -568,7 +568,7 @@ const webhookEn: typeof discordEn = {
 		stale_destination: 'The destination changed. Reload this page and review the sharing settings.',
 		destination_invalid: 'Enter the configured webhook target and a valid 32-byte signing key.',
 		policy_invalid:
-			'Use a whole-number daily limit from 1 to 50. Enabling delivery requires a saved destination and sharing permission.',
+			'Choose a delivery cadence and use a whole-number daily limit from 1 to 50. Enabling delivery requires a saved destination and sharing permission.',
 		vault_unavailable: 'The webhook credential vault is temporarily unavailable.',
 		delivery_unavailable: 'Webhook delivery is paused or unavailable on this installation.',
 		invalid_cursor: 'This webhook history page is unavailable. Open the newest webhook alerts.',
@@ -632,7 +632,7 @@ const webhookJa: typeof discordEn = {
 			'配信先が変更されました。このページを再読み込みして共有設定を見直してください。',
 		destination_invalid: '設定済みの Webhook の対象名と有効な32バイトの署名鍵を入力してください。',
 		policy_invalid:
-			'1日あたりの上限は1〜50の整数で入力してください。配信を有効にするには、配信先の保存と共有の許可が必要です。',
+			'配信頻度を選択し、1日あたりの上限は1〜50の整数で入力してください。配信を有効にするには、配信先の保存と共有の許可が必要です。',
 		vault_unavailable: 'Webhook の認証情報を一時的に利用できません。',
 		delivery_unavailable: 'Webhook 配信は停止中か、この環境では利用できません。',
 		invalid_cursor: 'この Webhook 配信履歴は表示できません。最新の Webhook 通知を開いてください。',
@@ -668,3 +668,127 @@ export const webhookAlertDetails = {
 		acceptanceHelp: '非公開の受領記録は、設定済みの受信側が通知を受け付けたことを示します。'
 	}
 };
+
+const digestEn = {
+	cadence: 'Delivery cadence',
+	immediate: 'Immediate',
+	daily: 'Daily digest',
+	schedule: 'Daily digests are sent between 21:00 and 22:00 JST.',
+	history: 'Daily digest history',
+	table: 'Digest batches',
+	channel: 'Digest channel',
+	channels: {
+		mock: 'Mock',
+		discord: 'Discord',
+		telegram: 'Telegram',
+		email: 'Email',
+		webhook: 'Webhook'
+	},
+	show: 'Show digests',
+	pages: 'Daily digest history pages',
+	newest: 'Newest digests',
+	older: 'Older digests',
+	empty: 'No daily digests have been recorded for this channel.',
+	emptyPage: 'No older daily digests.',
+	day: 'Delivery date (JST)',
+	id: (id: string) => `Digest #${id}`,
+	grouped: (id: string) => `Included in digest #${id}`,
+	members: 'Signals',
+	acceptedAt: 'Accepted at (JST)',
+	mockDeliveredAt: 'Mock delivery (JST)',
+	receipt: 'Receipt reference',
+	status: {
+		pending: 'Ready',
+		retrying: 'Retrying',
+		leased: 'Processing',
+		failed: 'Failed',
+		uncertain: 'Acceptance uncertain',
+		suppressed: 'Suppressed',
+		expired: 'Expired',
+		canceled: 'Canceled'
+	},
+	delivered: {
+		mock: 'Mock delivered',
+		discord: 'Accepted by Discord',
+		telegram: 'Accepted by Telegram',
+		email: 'Accepted by Cloudflare',
+		webhook: 'Accepted by receiver'
+	},
+	reasons: {
+		disabled: 'Delivery was paused before the digest could be sent.',
+		delivery_retry: 'Delivery encountered a temporary failure.',
+		delivery_failed: 'Delivery failed.',
+		delivery_uncertain: 'Acceptance could not be confirmed.',
+		lease_expired: 'The processing attempt expired.',
+		stale: 'The delivery window ended.'
+	},
+	unknownStatus: 'Status unavailable',
+	unknownReason: 'Reason unavailable',
+	errors: {
+		invalid_cursor: 'This digest history page is unavailable. Open the newest digests.',
+		unavailable: 'Daily digest history is temporarily unavailable.'
+	}
+};
+
+const digestJa: typeof digestEn = {
+	cadence: '配信頻度',
+	immediate: '即時配信',
+	daily: '日次ダイジェスト',
+	schedule: '日次ダイジェストは日本時間の21時から22時までに配信します。',
+	history: '日次ダイジェスト履歴',
+	table: 'ダイジェスト一覧',
+	channel: 'ダイジェストの通知先',
+	channels: {
+		mock: '模擬配信',
+		discord: 'Discord',
+		telegram: 'Telegram',
+		email: 'メール',
+		webhook: 'Webhook'
+	},
+	show: 'ダイジェストを表示',
+	pages: '日次ダイジェスト履歴のページ',
+	newest: '最新のダイジェスト',
+	older: '過去のダイジェスト',
+	empty: 'この通知先の日次ダイジェストはまだ記録されていません。',
+	emptyPage: 'これより前のダイジェストはありません。',
+	day: '配信日（日本時間）',
+	id: (id: string) => `ダイジェスト #${id}`,
+	grouped: (id: string) => `ダイジェスト #${id} に収録`,
+	members: 'シグナル数',
+	acceptedAt: '受付日時（日本時間）',
+	mockDeliveredAt: '模擬配信日時（日本時間）',
+	receipt: '受領記録',
+	status: {
+		pending: '配信待ち',
+		retrying: '再試行待ち',
+		leased: '処理中',
+		failed: '配信失敗',
+		uncertain: '受け付けを確認できない',
+		suppressed: '配信見送り',
+		expired: '期限切れ',
+		canceled: 'キャンセル済み'
+	},
+	delivered: {
+		mock: '模擬配信済み',
+		discord: 'Discord が受け付け済み',
+		telegram: 'Telegram が受け付け済み',
+		email: 'Cloudflare が受け付け済み',
+		webhook: '受信側が受け付け済み'
+	},
+	reasons: {
+		disabled: 'ダイジェストを送信する前に配信が停止されました。',
+		delivery_retry: '配信で一時的なエラーが発生しました。',
+		delivery_failed: '配信に失敗しました。',
+		delivery_uncertain: '受け付けを確認できませんでした。',
+		lease_expired: '処理の制限時間を超えました。',
+		stale: '配信時間が終了しました。'
+	},
+	unknownStatus: '状態を確認できません',
+	unknownReason: '理由を確認できません',
+	errors: {
+		invalid_cursor: 'この履歴は表示できません。最新のダイジェストを開いてください。',
+		unavailable: '日次ダイジェスト履歴を一時的に利用できません。'
+	}
+};
+
+export const digestAlertMessages = { en: digestEn, ja: digestJa };

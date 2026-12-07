@@ -121,13 +121,24 @@ async function createFixture(
 					'043_private_watchlist_holdouts'
 				]
 			: []),
-		...(alertTables ? ['029_private_watchlist_alerts', '030_private_watchlist_mock_receipts'] : []),
+		...(alertTables || liveAlertTables ? ['049_private_watchlist_digests'] : []),
+		...(alertTables
+			? [
+					'029_private_watchlist_alerts',
+					'050_private_watchlist_mock_digest',
+					'030_private_watchlist_mock_receipts'
+				]
+			: []),
 		...(liveAlertTables
 			? [
 					'044_private_watchlist_discord',
+					'051_private_watchlist_discord_digest',
 					'045_private_watchlist_telegram',
+					'052_private_watchlist_telegram_digest',
 					'047_private_watchlist_email_alerts',
-					'048_private_watchlist_webhook_alerts'
+					'053_private_watchlist_email_digest',
+					'048_private_watchlist_webhook_alerts',
+					'054_private_watchlist_webhook_digest'
 				]
 			: [])
 	]) {
