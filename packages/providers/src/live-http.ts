@@ -24,6 +24,7 @@ export class ProviderError extends Error {
 
 const responseLimit = 16 * 1024 * 1024;
 const requestTimeout = 15_000;
+const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 
 export function isProviderSession(value: unknown): value is string {
 	if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(value) || value.startsWith('0000-')) {
@@ -79,9 +80,20 @@ export function marketDataRequest(
 			response = await fetchImpl(url, {
 				method: 'GET',
 				headers,
-				redirect: 'error',
+				// Keep authenticated requests on the configured origin on older Workers runtimes.
+				redirect: 'manual',
 				signal: AbortSignal.timeout(requestTimeout)
 			});
+			if (
+				response.redirected ||
+				response.status === 0 ||
+				response.type === 'opaque' ||
+				response.type === 'opaqueredirect' ||
+				redirectStatuses.has(response.status)
+			) {
+				void response.body?.cancel().catch(() => undefined);
+				throw new Error('Unexpected provider response');
+			}
 		} catch {
 			throw new ProviderError(
 				provider,

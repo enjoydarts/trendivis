@@ -31,7 +31,7 @@ test('posts approved plain-text alerts to the exact Telegram chat and validates 
 		assert.equal(String(url), `https://api.telegram.org/bot${botToken}/sendMessage`);
 		assert.equal(options?.method, 'POST');
 		assert.equal(options?.credentials, 'omit');
-		assert.equal(options?.redirect, 'error');
+		assert.equal(options?.redirect, 'manual');
 		assert.ok(options?.signal);
 		const body = JSON.parse(String(options?.body));
 		assert.equal(body.chat_id, Number(chatId));

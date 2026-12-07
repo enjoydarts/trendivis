@@ -56,7 +56,7 @@ test('reads a bounded EODHD split history and converts new/old ratios to price f
 		to
 	});
 	assert.equal(init?.method, 'GET');
-	assert.equal(init?.redirect, 'error');
+	assert.equal(init?.redirect, 'manual');
 });
 
 test('preserves a successful empty window for a US ETF', async () => {

@@ -65,7 +65,7 @@ function mockProvider(priceResponse: () => Response = () => Response.json(prices
 					const requestUrl = new URL(url instanceof Request ? url.url : url);
 					calls.push(requestUrl);
 					assert.equal(requestUrl.origin, 'https://eodhd.com');
-					assert.equal(init?.redirect, 'error');
+					assert.equal(init?.redirect, 'manual');
 					assert.equal(requestUrl.searchParams.get('api_token'), mockKey);
 					return requestUrl.pathname.startsWith('/api/exchange-symbol-list/')
 						? Response.json(listing)

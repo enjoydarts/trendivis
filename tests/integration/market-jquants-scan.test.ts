@@ -203,7 +203,7 @@ test('persists one private dated J-Quants page per step and recovers its cursor 
 		assert.equal(url.searchParams.get('date'), job.sessionDate);
 		assert.equal(url.searchParams.get('code'), null);
 		assert.equal(apiKey, mockKey);
-		assert.equal(redirect, 'error');
+		assert.equal(redirect, 'manual');
 	}
 	const masterParts = await store.listParts(scope, 'master');
 	const priceParts = await store.listParts(scope, 'prices');

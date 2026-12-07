@@ -3,6 +3,8 @@ import test from 'node:test';
 import type { PrivateWatchlistAlertPayload } from '../../apps/web/src/lib/server/v03/private-watchlist-alert-store.ts';
 import { sendDiscordAlert } from '../../apps/web/src/lib/server/v03/private-watchlist-discord-transport.ts';
 
+import { postLiveAlert } from '../../apps/web/src/lib/server/v03/private-watchlist-live-transport.ts';
+
 const webhookUrl = 'https://discord.com/api/v10/webhooks/123456789012345678/fixture_token';
 const origin = 'https://trendivis.example';
 const payload: PrivateWatchlistAlertPayload = {
@@ -28,7 +30,7 @@ test('only sends selected context, disables Discord mentions, and pins the authe
 	const result = await send(async (url, init) => {
 		assert.equal(String(url), webhookUrl + '?wait=true');
 		assert.equal(init?.method, 'POST');
-		assert.equal(init?.redirect, 'error');
+		assert.equal(init?.redirect, 'manual');
 		assert.ok(init?.signal);
 		const message = JSON.parse(String(init?.body));
 		assert.deepEqual(message.allowed_mentions, { parse: [] });
@@ -110,6 +112,52 @@ test('distinguishes definite rejection, bounded rate limiting, and uncertain acc
 				})
 		),
 		{ kind: 'limited', retryAfterMs: 90_000_000 }
+	);
+});
+
+test('redirects and opaque responses never reach receipt or rate limit classification', async () => {
+	const responses = Array.from({ length: 100 }, (_, i) => new Response(null, { status: 300 + i }));
+	for (const variant of [
+		{ status: 200, redirected: true },
+		{ status: 429, redirected: true },
+		{ status: 0, type: 'opaque' },
+		{ status: 0, type: 'opaqueredirect' }
+	]) {
+		const response = new Response(null);
+		for (const [property, value] of Object.entries(variant)) {
+			Object.defineProperty(response, property, { value });
+		}
+		responses.push(response);
+	}
+	const redirectModes: Array<RequestRedirect | undefined> = [];
+	let headerReads = 0;
+	let classifications = 0;
+	for (const response of responses) {
+		Object.defineProperty(response, 'headers', {
+			get() {
+				headerReads++;
+				return new Headers({ location: 'https://redirect.invalid/private' });
+			}
+		});
+		const result = await postLiveAlert(
+			new URL('https://discord.com'),
+			{},
+			async (_url, options) => {
+				redirectModes.push(options?.redirect);
+				return response;
+			},
+			async () => {
+				classifications++;
+				return { kind: 'delivered', messageId: 'must-not-be-classified' };
+			}
+		);
+		assert.deepEqual(result, { kind: 'uncertain' });
+	}
+	assert.equal(classifications, 0);
+	assert.equal(headerReads, 0);
+	assert.deepEqual(
+		redirectModes,
+		responses.map(() => 'manual')
 	);
 });
 

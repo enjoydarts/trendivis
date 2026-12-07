@@ -175,7 +175,7 @@ test('one budgeted call persists split metadata and returns a sanitized summary'
 		assert.equal(url.searchParams.get('from'), window.from);
 		assert.equal(url.searchParams.get('to'), window.to);
 		assert.equal(init?.method, 'GET');
-		assert.equal(init?.redirect, 'error');
+		assert.equal(init?.redirect, 'manual');
 		return Response.json([{ ...providerEvent, close: 666, token: apiKey }]);
 	});
 	assert.equal(response.status, 200);

@@ -169,20 +169,27 @@ export async function postLiveAlert(
 		try {
 			const response = await fetchImpl(url, {
 				method: 'POST',
-				redirect: 'error',
+				// Manual mode blocks redirect hops on older Workers compatibility dates.
+				redirect: 'manual',
 				credentials: 'omit',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify(message),
 				signal: controller.signal
 			});
-			if (!response.redirected && response.status === 429) {
-				// Headers establish the rejection even if reading its response body times out.
-				fallback = liveAlertRateLimit(response, undefined);
-			}
 			try {
-				return response.redirected
-					? { kind: 'uncertain' }
-					: await classify(response, controller.signal);
+				if (
+					response.redirected ||
+					response.status === 0 ||
+					response.type === 'opaque' ||
+					response.type === 'opaqueredirect' ||
+					(response.status >= 300 && response.status < 400)
+				)
+					return { kind: 'uncertain' };
+				if (response.status === 429) {
+					// Headers establish the rejection even if reading its response body times out.
+					fallback = liveAlertRateLimit(response, undefined);
+				}
+				return await classify(response, controller.signal);
 			} finally {
 				if (!response.bodyUsed) void response.body?.cancel().catch(() => undefined);
 			}
