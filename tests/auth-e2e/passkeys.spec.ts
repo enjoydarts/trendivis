@@ -50,6 +50,7 @@ const connectionApi = '/api/v1/market-connection';
 const importApi = '/api/v1/market-import';
 const csvApi = '/api/v1/market-csv';
 const csvPath = '/market-data/csv';
+const backfillPath = '/market-data/backfill';
 const splitApi = '/api/v1/market-splits';
 const importedSymbol = 'eodhd:US:AAPL';
 const scheduledSymbol = '706A0';
@@ -1025,7 +1026,8 @@ test.beforeAll(async () => {
 	const local = ['--config', configPath, '--local', '--persist-to', state];
 	execFileSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'DB', ...local], {
 		...options,
-		timeout: 60_000
+		timeout: 60_000,
+		maxBuffer: 4 * 1024 * 1024
 	});
 	importedHistory = await seedImportedHistory(configPath, state);
 	const child = spawn(
@@ -1040,6 +1042,8 @@ test.beforeAll(async () => {
 			String(port),
 			'--var',
 			'FIXTURE_MODE:enabled',
+			'--var',
+			'MARKET_BACKFILL_MODE:fixture',
 			'--var',
 			'AUTH_ORIGIN:' + origin,
 			'--var',
@@ -1158,6 +1162,13 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	expect(csvSignIn.origin).toBe(origin);
 	expect(csvSignIn.pathname).toBe('/login');
 	expect(csvSignIn.searchParams.get('returnTo')).toBe(csvPath);
+	const anonymousBackfill = await page.request.get(origin + backfillPath, { maxRedirects: 0 });
+	expect(anonymousBackfill.status()).toBe(303);
+	expect(anonymousBackfill.headers()['cache-control']).toContain('no-store');
+	const backfillSignIn = new URL(anonymousBackfill.headers().location, origin);
+	expect(backfillSignIn.origin).toBe(origin);
+	expect(backfillSignIn.pathname).toBe('/login');
+	expect(backfillSignIn.searchParams.get('returnTo')).toBe(backfillPath);
 	const anonymousSplit = await page.request.post(origin + splitApi, {
 		headers: { origin },
 		data: {}
@@ -1410,6 +1421,37 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		).toBeVisible();
 		const chart = await page.request.get(page.url());
 		expect(chart.headers()['cache-control']).toContain('no-store');
+	});
+
+	await test.step('preview, start and pause a historical Japan backfill', async () => {
+		await page.goto(origin + '/market-data');
+		await page.getByRole('link', { name: 'Historical backfill', exact: true }).click();
+		await expect(page).toHaveURL(origin + backfillPath);
+		await expect(page.getByRole('heading', { name: 'Historical backfill' })).toBeVisible();
+		await expect(page.getByText('Fixture plans use synthetic market data.')).toBeVisible();
+		await page.getByRole('combobox', { name: /^J-Quants profile/ }).selectOption('free');
+		await page.getByLabel('Start date', { exact: true }).fill('2026-04-01');
+		await page.getByLabel('End date', { exact: true }).fill('2026-04-02');
+		await page.getByRole('button', { name: 'Preview backfill' }).click();
+		const preview = page.getByRole('region', { name: 'Backfill preview' });
+		await expect(preview.getByRole('definition').filter({ hasText: /^2$/ })).toBeVisible();
+		await preview.getByText('Trading dates in this preview').click();
+		await expect(preview.getByRole('listitem')).toHaveText(['2026-04-01', '2026-04-02']);
+
+		await preview.getByRole('button', { name: 'Create paused plan' }).click();
+		const progress = page.getByRole('region', { name: 'Backfill progress' });
+		await expect(progress.getByText('Paused', { exact: true })).toBeVisible();
+		const run = new URL(page.url()).searchParams.get('run');
+		expect(run).toBeTruthy();
+		const dates = progress.getByRole('table', { name: 'Backfill dates' });
+		await expect(dates.getByRole('rowheader')).toHaveText(['2026-04-01', '2026-04-02']);
+		await progress.getByRole('button', { name: 'Start backfill' }).click();
+		await expect(progress.getByText('Running', { exact: true })).toBeVisible();
+		await progress.getByRole('button', { name: 'Pause backfill' }).click();
+		await expect(progress.getByText('Paused', { exact: true })).toBeVisible();
+		await expect(page).toHaveURL((url) => url.searchParams.get('run') === run);
+		await expect(progress.getByRole('button', { name: 'Continue backfill' })).toBeVisible();
+		await expect(dates.getByRole('cell', { name: 'Pending', exact: true })).toHaveCount(2);
 	});
 
 	await test.step('manage US stocks and indices in the owner watchlist', async () => {

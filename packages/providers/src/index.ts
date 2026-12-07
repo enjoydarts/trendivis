@@ -295,3 +295,13 @@ export {
 	type OwnerCsvRow,
 	type ParsedCsvPrices
 } from './owner-csv.ts';
+export {
+	JQUANTS_BACKFILL_CALENDAR_LIMITS,
+	JquantsBackfillCalendarError,
+	jquantsBackfillEligibleRange,
+	parseJquantsBackfillCalendarCsv,
+	validateJquantsBackfillRange,
+	type JquantsBackfillCalendarEvidence,
+	type JquantsBackfillDateRange,
+	type JquantsBackfillProfile
+} from './jquants-backfill-calendar.ts';

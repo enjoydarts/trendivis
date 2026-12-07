@@ -2,7 +2,8 @@ import type { marketPreviewRequest } from '@trendivis/providers';
 import { apiError } from './api.ts';
 import type { MarketBudget } from './market-budget.ts';
 
-export type MarketRequestBudget = Pick<MarketBudget, 'reserve' | 'settle'>;
+export type MarketRequestBudget = Pick<MarketBudget, 'reserve' | 'settle'> &
+	Partial<Pick<MarketBudget, 'takeRequestSlot'>>;
 
 function unavailable() {
 	return apiError(503, 'market_budget_unavailable', 'Provider call budget storage is unavailable');
@@ -34,12 +35,27 @@ export async function runBudgetedMarketRequest<T>(
 
 	let calls = 0;
 	let blocked = false;
-	const meteredFetch: typeof fetch = (input, init) => {
+	let pacingBlocked = false;
+	let pacingUnavailable = false;
+	const meteredFetch: typeof fetch = async (input, init) => {
 		if (calls >= reservation.cap || now().toISOString().slice(0, 10) !== reservation.day) {
 			blocked = true;
 			throw new Error('The provider call has no active reservation');
 		}
+		// Reserve locally before awaiting the shared gate so parallel calls cannot exceed the request cap.
 		calls++;
+		let slot = true;
+		try {
+			slot = (await budget.takeRequestSlot?.(request.provider, now())) ?? true;
+		} catch {
+			pacingUnavailable = true;
+		}
+		if (!slot || pacingUnavailable || now().toISOString().slice(0, 10) !== reservation.day) {
+			calls--;
+			pacingBlocked ||= !slot;
+			blocked ||= !pacingUnavailable && slot;
+			throw new Error('No provider request slot is available');
+		}
 		return fetchImpl(input, init);
 	};
 	let result: { data: T } | { error: unknown };
@@ -56,7 +72,12 @@ export async function runBudgetedMarketRequest<T>(
 			settlementFailed = true;
 		}
 	}
-	if (settlementFailed) return unavailable();
+	if (settlementFailed || pacingUnavailable) return unavailable();
+	if (pacingBlocked) {
+		const response = exhausted();
+		response.headers.set('retry-after', '60');
+		return response;
+	}
 	if (blocked) return exhausted();
 	if ('error' in result) throw result.error;
 	return result.data;

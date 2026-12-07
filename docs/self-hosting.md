@@ -75,6 +75,16 @@ After upgrading an installation with previously completed scans, open **Market d
 
 When stored history is spread over too many R2 objects for an analysis input, open the symbol detail and consolidate its saved bars by month. This rewrites the read index and preserves the original objects and their observation records. It uses no provider requests.
 
+## Backfill Japanese daily prices
+
+Open **Market data → Historical backfill** as the signed-in owner. Choose your J-Quants plan and a date range to preview the eligible sessions and see which already have a daily scan. Provide a J-Quants trading calendar CSV when the built-in calendar does not cover the range. Use a calendar export that includes every date, including holidays. Create a paused plan and start it separately. You can pause and continue from the saved position.
+
+A fixture plan uses synthetic page checkpoints. To exercise one locally, set `MARKET_BACKFILL_MODE=fixture` for both the web app and the market scan Worker, then start the Worker with `wrangler.market-scan.jsonc`. With the Wrangler scheduled test trigger, pass the backfill cron expression `*/5 * * * *` as the `cron` query parameter. The historical queue will only run after the latest JP daily scan is settled when fixture daily scanning is also enabled. Leave the daily scan mode disabled to test only the historical lane.
+
+For a live installation, configure `MARKET_BACKFILL_MODE=live` on both the web app and the market scan Worker after confirming API access and saving a J-Quants daily and monthly request budget. Use a separate `JQUANTS_BACKFILL` producer and consumer queue. If you change the queue name, set `MARKET_BACKFILL_QUEUE_NAME` on the market scan Worker to match. Keep that binding configured when pausing the historical lane so the daily consumer continues to distinguish historical jobs. Free plans can backfill delayed history with the live daily J-Quants lane disabled. Both modes are disabled by default in the market scan Worker configuration.
+
+When JP daily scanning is enabled in the same mode, the historical lane waits for the current daily scan and protects part of the shared request budget. The web app and Worker share a conservative limit of five J-Quants requests per minute when both use live historical mode. A historical job reuses any saved pages for the same exchange session. Its observations become available at the actual capture time. [J-Quants plan coverage](https://jpx-jquants.com/en/spec/data-spec) · [Wrangler scheduled testing](https://developers.cloudflare.com/workers/configuration/cron-triggers/#test-cron-triggers-locally)
+
 ## Prepare the private watchlist on a schedule
 
 The optional watchlist analysis Worker uses its own Cron trigger and Queue. It checks every five minutes for a completed, indexed J-Quants scan for the latest ready JP trading session. The schedule waits for confirmed TOPIX already in private storage. It then fixes the watchlist and data cutoff, prepares one stored input at a time, and queues the private analysis. Its progress appears in **Market data → Watchlist → Private watchlist analysis**. The Worker uses the same private D1 and R2 bindings as the app. Its preparation uses stored data and has no provider credentials.

@@ -306,3 +306,16 @@ for (const [status, errorCode, retryable] of [
 		assert.deepEqual([day.committed, day.reserved], [1, 0]);
 	});
 }
+
+test('preserves a provider Retry-After without saving or advancing the price page', async () => {
+	const { options } = mockProvider(
+		() => new Response(null, { status: 429, headers: { 'Retry-After': '180' } })
+	);
+	assert.deepEqual(await runJQuantsScanStep(job, master, leaseToken, options), {
+		status: 'failure',
+		errorCode: 'rate_limited',
+		retryable: true,
+		retryAfterMs: 180_000
+	});
+	assert.deepEqual(await store.listParts(scope, 'master'), []);
+});

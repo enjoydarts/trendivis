@@ -30,7 +30,8 @@ before(async () => {
 		'017_market_budget_policy.sql',
 		'018_market_jquants_symbol_index.sql',
 		'019_market_combined_history.sql',
-		'041_market_capture_witnesses.sql'
+		'041_market_capture_witnesses.sql',
+		'059_market_jquants_backfill.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8');
 		const statements =

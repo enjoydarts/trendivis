@@ -25,14 +25,36 @@ interface JQuantsScanOptions {
 
 type JQuantsScanBlocked =
 	| { status: 'deferred'; availableAt: number }
-	| { status: 'failure'; errorCode: MarketDailyScanErrorCode; retryable: boolean };
+	| {
+			status: 'failure';
+			errorCode: MarketDailyScanErrorCode;
+			retryable: boolean;
+			retryAfterMs?: number;
+	  };
 
 export type JQuantsScanResult = { status: 'success'; cursor: string | null } | JQuantsScanBlocked;
 
 const request = { provider: 'jquants', maxCalls: 1 } as const;
 
-function failure(errorCode: MarketDailyScanErrorCode, retryable = false): JQuantsScanBlocked {
-	return { status: 'failure', errorCode, retryable };
+function failure(
+	errorCode: MarketDailyScanErrorCode,
+	retryable = false,
+	retryAfterMs?: number
+): JQuantsScanBlocked {
+	return {
+		status: 'failure',
+		errorCode,
+		retryable,
+		...(retryAfterMs === undefined ? {} : { retryAfterMs })
+	};
+}
+
+function retryDelay(header: string | null | undefined, now: Date): number | undefined {
+	if (!header) return undefined;
+	const delay = /^\d+$/.test(header) ? Number(header) * 1_000 : Date.parse(header) - now.getTime();
+	return Number.isSafeInteger(delay) && delay >= 0 && Number.isSafeInteger(now.getTime() + delay)
+		? delay
+		: undefined;
 }
 
 function validUsage(period: MarketBudgetStatus['day'], now: number) {
@@ -167,7 +189,9 @@ export async function runJQuantsScanStep(
 			return (
 				(await budgetBlock(budget, observed)) ?? {
 					status: 'deferred',
-					availableAt: observed.getTime() + 1_000
+					availableAt:
+						observed.getTime() +
+						Math.max(1_000, retryDelay(result.headers.get('retry-after'), observed) ?? 0)
 				}
 			);
 		}
@@ -175,9 +199,12 @@ export async function runJQuantsScanStep(
 	} catch (error) {
 		if (!(error instanceof ProviderError)) return failure('unexpected');
 		const status = error.status ?? 0;
+		const retryable =
+			error.code === 'transport_error' || status === 429 || (status >= 500 && status < 600);
 		return failure(
 			error.code,
-			error.code === 'transport_error' || status === 429 || (status >= 500 && status < 600)
+			retryable,
+			retryable ? retryDelay(error.retryAfter, now()) : undefined
 		);
 	}
 

@@ -12,13 +12,21 @@ export class ProviderError extends Error {
 	readonly provider: ProviderName;
 	readonly code: ProviderErrorCode;
 	readonly status?: number;
+	readonly retryAfter?: string;
 
-	constructor(provider: ProviderName, code: ProviderErrorCode, message: string, status?: number) {
+	constructor(
+		provider: ProviderName,
+		code: ProviderErrorCode,
+		message: string,
+		status?: number,
+		retryAfter?: string
+	) {
 		super(message);
 		this.name = 'ProviderError';
 		this.provider = provider;
 		this.code = code;
 		this.status = status;
+		this.retryAfter = retryAfter;
 	}
 }
 
@@ -112,10 +120,17 @@ export function marketDataRequest(
 					provider,
 					'rate_limited',
 					'Provider request rate limit reached',
-					status
+					status,
+					response.headers.get('retry-after') ?? undefined
 				);
 			}
-			throw new ProviderError(provider, 'http_error', 'Provider returned an error', status);
+			throw new ProviderError(
+				provider,
+				'http_error',
+				'Provider returned an error',
+				status,
+				response.headers.get('retry-after') ?? undefined
+			);
 		}
 		try {
 			return await boundedJson(response);

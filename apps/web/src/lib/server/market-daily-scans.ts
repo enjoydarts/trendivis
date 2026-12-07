@@ -59,6 +59,7 @@ interface MarketDailyScanListOptions {
 	mode?: MarketDailyScanMode;
 	provider?: MarketDailyScanSession['provider'];
 	limit?: number;
+	excludeBackfillOwned?: boolean;
 }
 
 const jobFields =
@@ -148,16 +149,37 @@ export class MarketDailyScanStore {
 		return this.selectJob(jobId).first<MarketDailyScanJob>();
 	}
 
+	findSession(session: MarketDailyScanSession, mode: MarketDailyScanMode) {
+		return this.db
+			.prepare(
+				`SELECT ${jobFields} FROM market_daily_scans
+			WHERE provider = ? AND exchange = ? AND session_date = ? AND mode = ?`
+			)
+			.bind(session.provider, session.exchange, session.sessionDate, mode)
+			.first<MarketDailyScanJob>();
+	}
+
+	async backfillOwns(jobId: string): Promise<boolean> {
+		return Boolean(
+			await this.db
+				.prepare('SELECT 1 FROM market_jquants_backfill_jobs WHERE job_id = ?')
+				.bind(jobId)
+				.first()
+		);
+	}
+
 	async listReady({
 		mode = 'live',
 		provider,
-		limit = 100
+		limit = 100,
+		excludeBackfillOwned = false
 	}: MarketDailyScanListOptions = {}): Promise<MarketDailyScanJob[]> {
 		if (!positiveInteger(limit)) throw new Error('Invalid ready daily scan limit');
 		const { results } = await this.db
 			.prepare(
 				`SELECT ${jobFields} FROM market_daily_scans WHERE ${claimable}
 				 AND (? IS NULL OR provider = ?)
+				 ${excludeBackfillOwned ? 'AND NOT EXISTS (SELECT 1 FROM market_jquants_backfill_jobs WHERE job_id = market_daily_scans.id)' : ''}
 				 ORDER BY available_at, id LIMIT ?`
 			)
 			.bind(mode, this.now(), provider ?? null, provider ?? null, limit)

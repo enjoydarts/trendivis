@@ -6,8 +6,12 @@
 	"send_metrics": false,
 	"workers_dev": false,
 	"preview_urls": false,
-	"vars": { "MARKET_SCAN_MODE": "disabled" },
-	"triggers": { "crons": ["0 16 * * *"] },
+	"vars": {
+		"MARKET_SCAN_MODE": "disabled",
+		"MARKET_BACKFILL_MODE": "disabled",
+		"MARKET_BACKFILL_QUEUE_NAME": "trendivis-jquants-backfill-local"
+	},
+	"triggers": { "crons": ["0 16 * * *", "*/5 * * * *"] },
 	"observability": { "enabled": true, "traces": { "enabled": true } },
 	"d1_databases": [
 		{
@@ -20,9 +24,18 @@
 	],
 	"r2_buckets": [{ "binding": "HISTORY", "bucket_name": "trendivis-fixtures", "remote": false }],
 	"queues": {
-		"producers": [{ "binding": "DAILY_SCANS", "queue": "trendivis-daily-scans-local" }],
+		"producers": [
+			{ "binding": "DAILY_SCANS", "queue": "trendivis-daily-scans-local" },
+			{ "binding": "JQUANTS_BACKFILL", "queue": "trendivis-jquants-backfill-local" }
+		],
 		"consumers": [
-			{ "queue": "trendivis-daily-scans-local", "max_batch_size": 1, "max_batch_timeout": 1 }
+			{ "queue": "trendivis-daily-scans-local", "max_batch_size": 1, "max_batch_timeout": 1 },
+			{
+				"queue": "trendivis-jquants-backfill-local",
+				"max_batch_size": 1,
+				"max_batch_timeout": 1,
+				"max_concurrency": 1
+			}
 		]
 	}
 }

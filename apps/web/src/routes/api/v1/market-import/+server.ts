@@ -1,4 +1,4 @@
-import { MarketBudget, marketBudgetLimits } from '$lib/server/market-budget.ts';
+import { jquantsPacingLimit, MarketBudget, marketBudgetLimits } from '$lib/server/market-budget.ts';
 import { MarketCaptureWitnesses } from '$lib/server/market-capture-witnesses.ts';
 import { postMarketImport } from '$lib/server/market-import.ts';
 import { MarketImportStore } from '$lib/server/market-import-store.ts';
@@ -33,6 +33,10 @@ export const POST: RequestHandler = async ({ request, locals, platform }) => {
 					}
 				}
 			: null;
-	const budget = env?.DB ? new MarketBudget(env.DB, marketBudgetLimits(env)) : null;
+	const budget = env?.DB
+		? new MarketBudget(env.DB, marketBudgetLimits(env), {
+				jquantsRequestsPerMinute: jquantsPacingLimit(env.MARKET_BACKFILL_MODE)
+			})
+		: null;
 	return postMarketImport(request, { authOrigin, passkeySession, vault, store, budget });
 };

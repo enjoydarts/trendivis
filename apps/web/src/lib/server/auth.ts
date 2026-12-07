@@ -130,8 +130,34 @@ export function privateCsvPageTarget(value: string | null): PrivateCsvPageTarget
 	return null;
 }
 
+const backfillPage = '/market-data/backfill';
+
+export function isPrivateBackfillOwnerPath(method: string, url: URL) {
+	return url.pathname === backfillPage && ['GET', 'HEAD', 'POST'].includes(method);
+}
+
+function privateBackfillPageTarget(
+	value: string | null
+): `${typeof backfillPage}${'' | `?${string}`}` | null {
+	if (!value?.startsWith('/') || value.startsWith('//') || value.includes('\\')) return null;
+	const base = 'https://trendivis.invalid';
+	try {
+		const target = new URL(value, base);
+		if (target.origin === base && target.pathname === backfillPage) {
+			return `${backfillPage}${target.search}` as `${typeof backfillPage}${'' | `?${string}`}`;
+		}
+	} catch {
+		return null;
+	}
+	return null;
+}
+
 export function privateOwnerPageTarget(value: string | null) {
-	return privateAnalysisPageTarget(value) ?? privateCsvPageTarget(value);
+	return (
+		privateAnalysisPageTarget(value) ??
+		privateCsvPageTarget(value) ??
+		privateBackfillPageTarget(value)
+	);
 }
 
 export function isPrivateAnalysisWorkerPath(pathname: string) {

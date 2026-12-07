@@ -1,28 +1,27 @@
-import {
-	MarketBudget,
-	marketBudgetLimits,
-	type MarketBudgetConfig
-} from './lib/server/market-budget.ts';
 import { MarketCaptureWitnesses } from './lib/server/market-capture-witnesses.ts';
 import { MarketDailyScanStore } from './lib/server/market-daily-scans.ts';
-import { runEodhdScanStep } from './lib/server/market-eodhd-scan.ts';
-import { MarketImportStore } from './lib/server/market-import-store.ts';
-import { MarketJQuantsPageStore } from './lib/server/market-jquants-page-store.ts';
-import { runJQuantsScanStep } from './lib/server/market-jquants-scan.ts';
+import {
+	advanceJQuantsBackfill,
+	jquantsBackfillCron,
+	marketBackfillMode,
+	scheduleJQuantsBackfill,
+	type JQuantsBackfillMessage
+} from './lib/server/market-jquants-backfill-runner.ts';
 import { scheduledScanDate } from './lib/server/market-scan-schedule.ts';
-import { loadMarketVaultKey, MarketVault } from './lib/server/market-vault.ts';
+import { advanceMarketScanStep, type MarketScanStepEnv } from './lib/server/market-scan-step.ts';
 
 interface DailyScanMessage {
 	jobId: string;
 }
 
-type DailyScanEnv = Pick<Cloudflare.Env, 'DB'> &
-	MarketBudgetConfig & {
-		MARKET_SCAN_MODE: string;
-		DAILY_SCANS: Queue<DailyScanMessage>;
-		HISTORY?: R2Bucket;
-		MARKET_DATA_VAULT_KEY?: string;
-	};
+type ScanMessage = DailyScanMessage | JQuantsBackfillMessage;
+
+interface DailyScanEnv extends MarketScanStepEnv {
+	MARKET_SCAN_MODE: string;
+	DAILY_SCANS: Queue<DailyScanMessage>;
+	JQUANTS_BACKFILL?: Queue<JQuantsBackfillMessage>;
+	MARKET_BACKFILL_QUEUE_NAME?: string;
+}
 
 const usMarket = { exchange: 'US', provider: 'eodhd' } as const;
 const jpMarket = { exchange: 'JP', provider: 'jquants' } as const;
@@ -38,7 +37,7 @@ function scanConfig(setting: string) {
 	return null;
 }
 
-function retryAt(message: Message<DailyScanMessage>, availableAt: number) {
+function retryAt(message: Message<ScanMessage>, availableAt: number) {
 	const seconds = Math.ceil((availableAt - Date.now()) / 1000);
 	if (seconds > 43_200) {
 		// Future Cron runs requeue persisted work when a distant reset is reached.
@@ -50,6 +49,10 @@ function retryAt(message: Message<DailyScanMessage>, availableAt: number) {
 
 const worker = {
 	async scheduled(controller, env) {
+		if (controller.cron === jquantsBackfillCron) {
+			await scheduleJQuantsBackfill(env, controller.scheduledTime);
+			return;
+		}
 		const config = scanConfig(env.MARKET_SCAN_MODE);
 		if (!config) return;
 		const { mode, marketList } = config;
@@ -61,7 +64,7 @@ const worker = {
 			})
 		);
 		const provider = marketList.length === 1 ? marketList[0].provider : undefined;
-		const jobs = await store.listReady({ mode, provider });
+		const jobs = await store.listReady({ mode, provider, excludeBackfillOwned: true });
 		if (jobs.length)
 			await env.DAILY_SCANS.sendBatch(jobs.map(({ id }) => ({ body: { jobId: id } })));
 		if (mode === 'live' && marketList.some(({ provider }) => provider === 'jquants')) {
@@ -77,21 +80,44 @@ const worker = {
 	},
 	async queue(batch, env) {
 		const config = scanConfig(env.MARKET_SCAN_MODE);
-		if (!config) {
-			batch.ackAll();
-			return;
-		}
-		const { mode, marketList } = config;
 		const store = new MarketDailyScanStore(env.DB);
+		const isBackfillQueue =
+			batch.queue === (env.MARKET_BACKFILL_QUEUE_NAME ?? 'trendivis-jquants-backfill-local');
 		for (const message of batch.messages) {
 			try {
-				const jobId = message.body?.jobId;
-				if (typeof jobId !== 'string' || !jobIdPattern.test(jobId)) {
+				const body = message.body;
+				if (!body || typeof body !== 'object' || Array.isArray(body)) {
 					message.ack();
 					continue;
 				}
+				if ('runId' in body) {
+					const backfillMode = marketBackfillMode(env.MARKET_BACKFILL_MODE);
+					if (
+						isBackfillQueue &&
+						typeof body.runId === 'string' &&
+						jobIdPattern.test(body.runId) &&
+						backfillMode
+					) {
+						const prioritizeDaily =
+							config?.mode === backfillMode &&
+							config.marketList.some(({ provider }) => provider === 'jquants');
+						await advanceJQuantsBackfill(body.runId, env, prioritizeDaily);
+					}
+					message.ack();
+					continue;
+				}
+				const jobId = body.jobId;
+				if (isBackfillQueue || !config || typeof jobId !== 'string' || !jobIdPattern.test(jobId)) {
+					message.ack();
+					continue;
+				}
+				const { mode, marketList } = config;
 				const job = await store.get(jobId);
-				if (job?.mode !== mode || !marketList.some(({ provider }) => provider === job.provider)) {
+				if (
+					job?.mode !== mode ||
+					!marketList.some(({ provider }) => provider === job.provider) ||
+					(await store.backfillOwns(jobId))
+				) {
 					message.ack();
 					continue;
 				}
@@ -111,56 +137,13 @@ const worker = {
 					}
 					continue;
 				}
-				const { leaseToken } = lease;
-				const step = await store.next(jobId, leaseToken);
-				if (!step) {
-					message.ack();
-					continue;
-				}
-				let progress;
-				if (mode === 'fixture') {
-					// Synthetic pages exercise checkpoints without fetching or publishing market data.
-					const nextCursor =
-						lease.job.provider === 'jquants' && !step.cursor ? 'fixture-page-2' : null;
-					progress = await store.checkpoint(jobId, leaseToken, step, nextCursor);
-				} else {
-					const key = await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY);
-					const budget = new MarketBudget(env.DB, marketBudgetLimits(env), { requirePolicy: true });
-					if (!env.HISTORY || !key || !(await budget.policy(job.provider))) {
-						progress = await store.fail(jobId, leaseToken, step, 'not_configured', {
-							retryable: false
-						});
-					} else {
-						const vault = new MarketVault(env.DB, key);
-						const outcome =
-							job.provider === 'jquants'
-								? await runJQuantsScanStep(lease.job, step, leaseToken, {
-										store: new MarketJQuantsPageStore(env.DB, env.HISTORY),
-										vault,
-										budget
-									})
-								: await runEodhdScanStep(lease.job, step, {
-										store: new MarketImportStore(env.DB, env.HISTORY),
-										vault,
-										budget
-									});
-						if (outcome.status === 'success') {
-							progress = await store.checkpoint(jobId, leaseToken, step, outcome.cursor);
-						} else if (outcome.status === 'deferred') {
-							progress = await store.waitForBudget(jobId, leaseToken, step, outcome.availableAt);
-						} else {
-							progress = await store.fail(jobId, leaseToken, step, outcome.errorCode, {
-								retryable: outcome.retryable
-							});
-						}
-					}
-				}
+				const { job: progress } = await advanceMarketScanStep(store, lease, env);
 				if (progress?.status === 'complete' && witnesses) await witnesses.attestScan(jobId);
 				if (progress?.status === 'retry') {
 					retryAt(message, progress.availableAt);
 					continue;
 				}
-				if (progress?.status === 'active' && (await store.release(jobId, leaseToken))) {
+				if (progress?.status === 'active' && (await store.release(jobId, lease.leaseToken))) {
 					await env.DAILY_SCANS.send({ jobId });
 				}
 				message.ack();
@@ -169,6 +152,6 @@ const worker = {
 			}
 		}
 	}
-} satisfies ExportedHandler<DailyScanEnv, DailyScanMessage>;
+} satisfies ExportedHandler<DailyScanEnv, ScanMessage>;
 
 export default worker;

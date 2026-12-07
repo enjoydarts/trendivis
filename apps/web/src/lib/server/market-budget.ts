@@ -12,6 +12,11 @@ export interface MarketBudgetPolicy {
 	monthly: number;
 }
 
+export function jquantsPacingLimit(backfillMode: string | undefined) {
+	return backfillMode === 'live' ? 5 : undefined;
+}
+const noHeadroom = { daily: 0, monthly: 0 };
+
 type MarketBudgetLimits = Record<MarketVaultProvider, MarketBudgetPolicy>;
 
 export interface MarketBudgetReservation {
@@ -103,19 +108,67 @@ export class MarketBudget {
 	readonly db: D1Database;
 	readonly limits: MarketBudgetLimits;
 	private readonly requirePolicy: boolean;
+	private readonly jquantsHeadroom: MarketBudgetPolicy;
+	private readonly jquantsRequestsPerMinute?: number;
 
 	constructor(
 		db: D1Database,
 		limits = marketBudgetLimits(),
-		{ requirePolicy = false }: { requirePolicy?: boolean } = {}
+		{
+			requirePolicy = false,
+			jquantsHeadroom = noHeadroom,
+			jquantsRequestsPerMinute
+		}: {
+			requirePolicy?: boolean;
+			jquantsHeadroom?: MarketBudgetPolicy;
+			jquantsRequestsPerMinute?: number;
+		} = {}
 	) {
+		if (
+			!validLimit(jquantsHeadroom.daily) ||
+			!validLimit(jquantsHeadroom.monthly) ||
+			(jquantsRequestsPerMinute !== undefined && !validLimit(jquantsRequestsPerMinute))
+		) {
+			throw new RangeError('Invalid J-Quants call limits');
+		}
 		this.db = db;
 		this.limits = limits;
 		this.requirePolicy = requirePolicy;
+		this.jquantsHeadroom = jquantsHeadroom;
+		this.jquantsRequestsPerMinute = jquantsRequestsPerMinute;
 	}
 
 	private fallbackLimits(provider: MarketVaultProvider): MarketBudgetPolicy {
 		return this.requirePolicy ? { daily: 0, monthly: 0 } : this.limits[provider];
+	}
+
+	private headroom(provider: MarketVaultProvider) {
+		return provider === 'jquants' ? this.jquantsHeadroom : noHeadroom;
+	}
+
+	async takeRequestSlot(provider: MarketVaultProvider, now: Date): Promise<boolean> {
+		const limit = this.jquantsRequestsPerMinute;
+		if (provider !== 'jquants' || limit === undefined) return true;
+		const time = now.getTime();
+		if (!Number.isSafeInteger(time) || time < 0) throw new RangeError('Invalid request time');
+		const boundary = time - 60_000;
+		const [, inserted] = await this.db.batch([
+			this.db
+				.prepare(
+					`DELETE FROM market_jquants_request_slots WHERE id IN (
+				SELECT id FROM market_jquants_request_slots WHERE acquired_at <= ? ORDER BY acquired_at LIMIT 128
+			)`
+				)
+				.bind(boundary),
+			this.db
+				.prepare(
+					`INSERT INTO market_jquants_request_slots(acquired_at)
+				SELECT ?1 WHERE (SELECT count(*) FROM market_jquants_request_slots WHERE acquired_at > ?2) < ?3
+			`
+				)
+				.bind(time, boundary, limit)
+		]);
+		return inserted.meta.changes === 1;
 	}
 
 	async policy(provider: MarketVaultProvider): Promise<MarketBudgetPolicy | null> {
@@ -153,6 +206,7 @@ export class MarketBudget {
 			throw new RangeError('Invalid call reservation');
 		const fallback = this.fallbackLimits(provider);
 		const { day, month } = utcPeriods(now);
+		const headroom = this.headroom(provider);
 		const id = crypto.randomUUID();
 		// D1 reads the policy, checks usage, and charges the reservation in one write statement.
 		const row = await this.db
@@ -165,11 +219,21 @@ export class MarketBudget {
 				     FROM market_budget_reservations WHERE provider = ?2 AND utc_month = ?4
 				 )
 				 LEFT JOIN market_budget_policies AS policy ON policy.provider = ?2
-				 WHERE day_used <= COALESCE(policy.daily_limit, ?6) - ?5
-				   AND month_used <= COALESCE(policy.monthly_limit, ?7) - ?5
+				 WHERE day_used <= COALESCE(policy.daily_limit, ?6) - ?5 - ?8
+				   AND month_used <= COALESCE(policy.monthly_limit, ?7) - ?5 - ?9
 				 RETURNING id`
 			)
-			.bind(id, provider, day, month, calls, fallback.daily, fallback.monthly)
+			.bind(
+				id,
+				provider,
+				day,
+				month,
+				calls,
+				fallback.daily,
+				fallback.monthly,
+				headroom.daily,
+				headroom.monthly
+			)
 			.first<{ id: string }>();
 		return row ? { id, provider, cap: calls, day, month } : null;
 	}
@@ -193,11 +257,12 @@ export class MarketBudget {
 	async status(provider: MarketVaultProvider, now = new Date()): Promise<MarketBudgetStatus> {
 		const { day, month, dayResetsAt, monthResetsAt } = utcPeriods(now);
 		const fallback = this.fallbackLimits(provider);
+		const headroom = this.headroom(provider);
 		const usage = await this.db
 			.prepare(
 				`SELECT usage.*,
-				        COALESCE(policy.daily_limit, ?4) AS daily,
-				        COALESCE(policy.monthly_limit, ?5) AS monthly
+				        MAX(0, COALESCE(policy.daily_limit, ?4) - ?6) AS daily,
+				        MAX(0, COALESCE(policy.monthly_limit, ?5) - ?7) AS monthly
 				 FROM (
 				     SELECT COALESCE(SUM(CASE WHEN utc_day = ?1 THEN actual_calls END), 0) AS day_committed,
 				            COALESCE(SUM(CASE WHEN utc_day = ?1 AND actual_calls IS NULL THEN reserved_calls END), 0) AS day_reserved,
@@ -207,7 +272,15 @@ export class MarketBudget {
 				 ) AS usage
 				 LEFT JOIN market_budget_policies AS policy ON policy.provider = ?2`
 			)
-			.bind(day, provider, month, fallback.daily, fallback.monthly)
+			.bind(
+				day,
+				provider,
+				month,
+				fallback.daily,
+				fallback.monthly,
+				headroom.daily,
+				headroom.monthly
+			)
 			.first<Usage>();
 		if (!usage) throw new Error('Could not read provider call usage');
 		return {
