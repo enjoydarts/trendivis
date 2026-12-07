@@ -29,6 +29,7 @@ export interface PrivateLiveAlertOptions {
 	origin: URL | null;
 	now?: () => number;
 	fetchImpl?: typeof fetch;
+	transportReady?: boolean;
 }
 
 interface Active<Credentials> {
@@ -104,11 +105,10 @@ export class PrivateWatchlistLiveAlerts<
 		} catch {
 			// Match the same invalid-cursor error for invalid Base64.
 		}
-		const channel = this.destination === 'discord' ? 'Discord' : 'Telegram';
 		throw new AnalysisRequestError(
 			400,
 			'alert_cursor',
-			`Invalid ${channel} delivery history cursor`
+			`Invalid ${this.location.label} delivery history cursor`
 		);
 	}
 
@@ -135,6 +135,7 @@ export class PrivateWatchlistLiveAlerts<
 		const canAdvance =
 			isLiveAlertOrigin(this.options.origin?.origin) &&
 			this.options.key !== null &&
+			this.options.transportReady !== false &&
 			policy.enabled &&
 			policy.sharingAllowed &&
 			policy.configured;
@@ -150,6 +151,7 @@ export class PrivateWatchlistLiveAlerts<
 		const origin = this.options.origin?.origin;
 		if (!isLiveAlertOrigin(origin) || !this.options.key) return false;
 		const reconciled = await this.reconcile();
+		if (this.options.transportReady === false) return reconciled;
 		const active = await this.configuration.active();
 		if (!active) return reconciled;
 		let admitted = false;

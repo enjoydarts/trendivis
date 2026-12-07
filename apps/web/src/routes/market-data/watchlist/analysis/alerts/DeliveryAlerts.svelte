@@ -7,6 +7,8 @@
 	import { localDateTime, messages, number } from '$lib/ui';
 	import {
 		discordAlertMessages,
+		emailAlertDetails,
+		emailAlertMessages,
 		telegramAlertMessages,
 		telegramChatIdLabel,
 		watchlistAlertMessages
@@ -18,10 +20,20 @@
 		form,
 		provider
 	}: Pick<PageProps, 'data' | 'form'> & {
-		provider: 'discord' | 'telegram';
+		provider: 'discord' | 'telegram' | 'email';
 	} = $props();
 	let locale = $derived(data.locale);
-	let t = $derived((provider === 'discord' ? discordAlertMessages : telegramAlertMessages)[locale]);
+	const channelMessages = {
+		discord: discordAlertMessages,
+		telegram: telegramAlertMessages,
+		email: emailAlertMessages
+	};
+	const credentialFields = {
+		discord: { name: 'webhookUrl', limit: 512 },
+		telegram: { name: 'botToken', limit: 145 },
+		email: { name: 'from', limit: 254 }
+	} as const;
+	let t = $derived(channelMessages[provider][locale]);
 	let mock = $derived(watchlistAlertMessages[locale]);
 	let ui = $derived(messages[locale]);
 	let passkeys = $derived(passkeyMessages[locale]);
@@ -40,7 +52,7 @@
 	function historyQuery(cursor: string | null) {
 		const query = new URLSearchParams();
 		if (data.cursor !== null) query.set('cursor', data.cursor);
-		for (const name of ['discord', 'telegram'] as const) {
+		for (const name of ['discord', 'telegram', 'email'] as const) {
 			const value = name === provider ? cursor : data[`${name}Cursor`];
 			if (value !== null) query.set(`${name}Cursor`, value);
 		}
@@ -98,6 +110,9 @@
 		</div>
 		<div class="panel-body controls">
 			{#if !data.deliveryHttpsReady}<p class="small muted">{t.httpsRequired}</p>{/if}
+			{#if provider === 'email' && !data.emailBindingReady}
+				<p class="small muted">{emailAlertDetails[locale].bindingRequired}</p>
+			{/if}
 			{#if settingsError}
 				<p class="negative" role="alert">{t.errors[settingsError]}</p>
 			{:else if settingsNotice}
@@ -128,8 +143,10 @@
 								{t.credential}
 								<input
 									type="password"
-									name={provider === 'discord' ? 'webhookUrl' : 'botToken'}
-									maxlength={provider === 'discord' ? 512 : 145}
+									name={credentialFields[provider].name}
+									maxlength={credentialFields[provider].limit}
+									inputmode={provider === 'email' ? 'email' : undefined}
+									autocapitalize={provider === 'email' ? 'none' : undefined}
 									autocomplete="off"
 									spellcheck="false"
 									aria-describedby={`${provider}-credential-help`}
@@ -143,6 +160,21 @@
 										type="password"
 										name="chatId"
 										maxlength="17"
+										autocomplete="off"
+										spellcheck="false"
+										aria-describedby={`${provider}-credential-help`}
+										required
+									/>
+								</label>
+							{:else if provider === 'email'}
+								<label class="field">
+									{emailAlertDetails[locale].recipient}
+									<input
+										type="password"
+										name="to"
+										maxlength="254"
+										inputmode="email"
+										autocapitalize="none"
 										autocomplete="off"
 										spellcheck="false"
 										aria-describedby={`${provider}-credential-help`}
@@ -232,6 +264,9 @@
 				{/if}
 			</div>
 		</div>
+		{#if provider === 'email'}
+			<p class="panel-body small muted">{emailAlertDetails[locale].acceptanceHelp}</p>
+		{/if}
 		{#if journalError}
 			<p class="panel-body negative" role="alert">{t.errors[journalError]}</p>
 		{:else if journalNotice}
@@ -279,7 +314,7 @@
 										<div class="small muted">{t.deliveredAt} {@render stamp(item.deliveredAt)}</div>
 										{#if item.remoteMessageId}<div class="small muted">
 												{t.messageId}
-												{item.remoteMessageId}
+												<span class="message-id">{item.remoteMessageId}</span>
 											</div>{/if}
 									{/if}
 								</td>
@@ -366,6 +401,9 @@
 	}
 	.daily input {
 		width: 9ch;
+	}
+	.message-id {
+		overflow-wrap: anywhere;
 	}
 	.table-wrap table {
 		min-width: 43rem;

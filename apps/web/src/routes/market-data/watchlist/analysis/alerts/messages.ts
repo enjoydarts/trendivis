@@ -379,3 +379,143 @@ const telegramJa: typeof discordEn = {
 
 export const telegramAlertMessages = { en: telegramEn, ja: telegramJa };
 export const telegramChatIdLabel = { en: 'Telegram chat ID', ja: 'Telegram チャット ID' };
+
+const emailEn: typeof discordEn = {
+	settings: 'Email delivery settings',
+	history: 'Email delivery history',
+	credential: 'Sender email address',
+	credentialHelp:
+		'Use a sender permitted by the Cloudflare binding and its single verified recipient. Trendivis encrypts both addresses before saving.',
+	configured: 'Email destination saved',
+	unconfigured: 'No email destination saved',
+	saveDestination: 'Save email destination',
+	replaceDestination: 'Replace email destination',
+	removeDestination: 'Remove email destination',
+	pausedOnChange: 'Replacing or removing the destination pauses email delivery.',
+	enable: 'Enable email delivery',
+	sharing: 'Allow sending selected signal details by email',
+	sharingDetails:
+		'The verified recipient receives the symbol, market, strategy, signal direction and timestamps, score, grade, rank, watchlist coverage totals, up to three score components, and a link to the saved ranking.',
+	dailyLimit: 'Daily email delivery limit',
+	savePolicy: 'Save email delivery settings',
+	enabled: 'Email delivery enabled',
+	paused: 'Email delivery paused',
+	verify: 'Verify with a passkey to change email settings.',
+	httpsRequired: 'Live email delivery requires an HTTPS installation outside localhost.',
+	advance: 'Advance email delivery',
+	refresh: 'Refresh email history',
+	newest: 'Newest email alerts',
+	older: 'Older email alerts',
+	pages: 'Email history pages',
+	empty: 'No email delivery attempts have been recorded yet.',
+	emptyPage: 'No older email alerts.',
+	uncertain: 'Acceptance uncertain',
+	uncertainHelp:
+		'Cloudflare may have accepted this email. Automatic retries stop when acceptance cannot be confirmed.',
+	delivered: 'Accepted by Cloudflare',
+	deliveredAt: 'Cloudflare acceptance (JST)',
+	rateLimitedUntil: 'Email rate limit until (JST)',
+	activatedAt: 'Email delivery enabled at (JST)',
+	messageId: 'Message fingerprint',
+	reasons: {
+		daily_limit: 'The daily email delivery limit was reached.',
+		disabled: 'Email delivery was paused.',
+		delivery_retry: 'Email delivery encountered a temporary failure.',
+		delivery_failed: 'Email delivery failed.'
+	},
+	errors: {
+		fresh_passkey_required: 'Verify with your passkey and try again.',
+		stale_destination: 'The destination changed. Review and save the delivery settings again.',
+		destination_invalid: 'Enter valid sender and recipient email addresses.',
+		policy_invalid:
+			'Use a whole-number daily limit from 1 to 50. Enabling delivery requires a saved destination and sharing permission.',
+		vault_unavailable: 'The email credential vault is temporarily unavailable.',
+		delivery_unavailable: 'Email delivery is paused or unavailable on this installation.',
+		invalid_cursor: 'This email history page is unavailable. Open the newest email alerts.',
+		unavailable: 'Email delivery settings or history are temporarily unavailable.'
+	},
+	notices: {
+		destination_saved: 'Email destination saved.',
+		destination_removed: 'Email destination removed.',
+		policy_saved: 'Email delivery settings saved.',
+		advanced: 'Email delivery history updated.',
+		idle: 'No email alert was processed.'
+	}
+};
+
+const emailJa: typeof discordEn = {
+	settings: 'メール配信設定',
+	history: 'メール配信履歴',
+	credential: '送信元メールアドレス',
+	credentialHelp:
+		'Cloudflare バインディングで許可された送信元と、確認済みの単一の宛先を指定してください。両方のアドレスは暗号化して保存します。',
+	configured: 'メールの配信先を保存済み',
+	unconfigured: 'メールの配信先は未保存',
+	saveDestination: 'メールの配信先を保存',
+	replaceDestination: 'メールの配信先を置き換える',
+	removeDestination: 'メールの配信先を削除',
+	pausedOnChange: '配信先を置き換えたり削除したりすると、メール配信が一時停止します。',
+	enable: 'メール配信を有効にする',
+	sharing: '選択されたシグナルの情報をメールで送信することを許可する',
+	sharingDetails:
+		'確認済みの宛先に、銘柄コード、市場、戦略、シグナルの方向と日時、スコア、評価、順位、対象銘柄の集計、最大3項目のスコア内訳、保存済みランキングへのリンクを送信します。',
+	dailyLimit: 'メールの1日あたりの配信上限',
+	savePolicy: 'メール配信設定を保存',
+	enabled: 'メール配信は有効です',
+	paused: 'メール配信は停止中です',
+	verify: 'メール設定を変更するには、パスキーで本人確認を行ってください。',
+	httpsRequired: 'メールの実配信には、localhost 以外の HTTPS 環境が必要です。',
+	advance: 'メール配信を進める',
+	refresh: 'メール配信履歴を更新',
+	newest: '最新のメール通知',
+	older: '過去のメール通知',
+	pages: 'メール配信履歴のページ',
+	empty: 'メールの配信試行はまだ記録されていません。',
+	emptyPage: 'これより前のメール通知はありません。',
+	uncertain: '受け付けを確認できない',
+	uncertainHelp:
+		'Cloudflare がメールを受け付けている可能性があります。確認できない場合、自動再試行は停止します。',
+	delivered: 'Cloudflare が受け付け済み',
+	deliveredAt: 'Cloudflare 受付日時（日本時間）',
+	rateLimitedUntil: 'メールの送信制限解除時刻（日本時間）',
+	activatedAt: 'メール配信を有効にした日時（日本時間）',
+	messageId: 'メッセージのフィンガープリント',
+	reasons: {
+		daily_limit: 'メールの1日あたりの配信上限に達しました。',
+		disabled: 'メール配信が停止されました。',
+		delivery_retry: 'メール配信で一時的なエラーが発生しました。',
+		delivery_failed: 'メール配信に失敗しました。'
+	},
+	errors: {
+		fresh_passkey_required: 'パスキーで本人確認してから、もう一度お試しください。',
+		stale_destination: '配信先が変更されました。メール配信設定を見直し、もう一度保存してください。',
+		destination_invalid: '有効な送信元と宛先のメールアドレスを入力してください。',
+		policy_invalid:
+			'1日あたりの上限は1〜50の整数で入力してください。配信を有効にするには、配信先の保存と共有の許可が必要です。',
+		vault_unavailable: 'メールの認証情報を一時的に利用できません。',
+		delivery_unavailable: 'メール配信は停止中か、この環境では利用できません。',
+		invalid_cursor: 'このメール配信履歴は表示できません。最新のメール通知を開いてください。',
+		unavailable: 'メールの配信設定または履歴を一時的に利用できません。'
+	},
+	notices: {
+		destination_saved: 'メールの配信先を保存しました。',
+		destination_removed: 'メールの配信先を削除しました。',
+		policy_saved: 'メール配信設定を保存しました。',
+		advanced: 'メール配信履歴を更新しました。',
+		idle: '処理されたメール通知はありません。'
+	}
+};
+
+export const emailAlertMessages = { en: emailEn, ja: emailJa };
+export const emailAlertDetails = {
+	en: {
+		recipient: 'Recipient email address',
+		bindingRequired: 'Email delivery requires the Cloudflare WATCHLIST_EMAIL binding.',
+		acceptanceHelp: 'The history records Cloudflare acceptance. Inbox delivery is unverified.'
+	},
+	ja: {
+		recipient: '宛先メールアドレス',
+		bindingRequired: 'メール配信には Cloudflare の WATCHLIST_EMAIL バインディングが必要です。',
+		acceptanceHelp: '履歴には Cloudflare の受け付けを記録します。受信箱への到着は未確認です。'
+	}
+};

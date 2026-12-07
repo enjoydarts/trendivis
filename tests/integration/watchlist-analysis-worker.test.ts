@@ -122,7 +122,13 @@ async function createFixture(
 				]
 			: []),
 		...(alertTables ? ['029_private_watchlist_alerts', '030_private_watchlist_mock_receipts'] : []),
-		...(liveAlertTables ? ['044_private_watchlist_discord', '045_private_watchlist_telegram'] : [])
+		...(liveAlertTables
+			? [
+					'044_private_watchlist_discord',
+					'045_private_watchlist_telegram',
+					'047_private_watchlist_email_alerts'
+				]
+			: [])
 	]) {
 		const sql = await readFile(
 			new URL(`../../migrations/${filename}.sql`, import.meta.url),
@@ -210,7 +216,10 @@ async function createFixture(
 		async schedule(
 			at = firstCron,
 			overrides: Partial<
-				Pick<WorkerEnv, 'AUTH_ORIGIN' | 'MARKET_DATA_VAULT_KEY' | 'WATCHLIST_ALERTS_MODE'>
+				Pick<
+					WorkerEnv,
+					'AUTH_ORIGIN' | 'MARKET_DATA_VAULT_KEY' | 'WATCHLIST_ALERTS_MODE' | 'WATCHLIST_EMAIL'
+				>
 			> = {}
 		) {
 			now = Date.parse(at);
@@ -427,7 +436,7 @@ test('an alert storage failure is logged while Cron continues preparation and ou
 	);
 });
 
-test('automatic Telegram recovery requires alert mode, a public HTTPS origin and the vault key', async (t) => {
+test('Cron recovers started sends even when the email binding was removed or Discord storage fails', async (t) => {
 	const fixture = await createFixture(t, 'disabled', { alertTables: true, liveAlertTables: true });
 	const { db } = fixture;
 	const options = {
@@ -435,8 +444,8 @@ test('automatic Telegram recovery requires alert mode, a public HTTPS origin and
 		MARKET_DATA_VAULT_KEY: btoa('1'.repeat(32))
 	};
 	await saveCapturedSignals(db, ['recovery']);
-	// These expired sends were already marked started. Recovery needs no credentials or transport.
-	for (const destination of ['discord', 'telegram'] as const) {
+	// An expired send with a durable start marker can only be reconciled as uncertain.
+	for (const destination of ['discord', 'telegram', 'email'] as const) {
 		await db
 			.prepare(
 				`INSERT INTO private_watchlist_${destination}_alerts
@@ -449,32 +458,54 @@ test('automatic Telegram recovery requires alert mode, a public HTTPS origin and
 			.bind(destination, 'a'.repeat(64), observation, stock.id, session)
 			.run();
 	}
-	const status = () =>
+	const telegramStatus = () =>
 		db.prepare('SELECT status FROM private_watchlist_telegram_alerts').first('status');
-	await fixture.schedule(firstCron, options);
-	assert.equal(await status(), 'leased');
+	const emailStatus = () =>
+		db.prepare('SELECT status FROM private_watchlist_email_alerts').first('status');
+	let sends = 0;
+	const binding = {
+		async send() {
+			sends++;
+			return { messageId: '<unexpected@alerts.invalid>' };
+		}
+	};
+	await fixture.schedule(firstCron, { ...options, WATCHLIST_EMAIL: binding });
+	assert.equal(await telegramStatus(), 'leased');
+	assert.equal(await emailStatus(), 'leased');
 	await fixture.schedule(firstCron, {
 		...options,
 		AUTH_ORIGIN: 'http://localhost:5173',
+		WATCHLIST_EMAIL: binding,
 		WATCHLIST_ALERTS_MODE: 'enabled'
 	});
-	assert.equal(await status(), 'leased');
+	assert.equal(await telegramStatus(), 'leased');
+	assert.equal(await emailStatus(), 'leased');
 	await fixture.schedule(firstCron, {
 		...options,
 		MARKET_DATA_VAULT_KEY: 'invalid',
+		WATCHLIST_EMAIL: binding,
 		WATCHLIST_ALERTS_MODE: 'enabled'
 	});
-	assert.equal(await status(), 'leased');
+	assert.equal(await telegramStatus(), 'leased');
+	assert.equal(await emailStatus(), 'leased');
 
-	// A Discord storage failure must not block Telegram maintenance.
+	// A Discord storage failure must not block Telegram or email maintenance.
 	await db.prepare('DROP TABLE private_watchlist_discord_alerts').run();
 	const warning = t.mock.method(console, 'warn', () => {});
 	await fixture.schedule(firstCron, { ...options, WATCHLIST_ALERTS_MODE: 'enabled' });
-	assert.equal(await status(), 'uncertain');
+	assert.equal(await telegramStatus(), 'uncertain');
+	assert.equal(await emailStatus(), 'uncertain');
 	assert.deepEqual(
 		warning.mock.calls.map(({ arguments: args }) => args),
 		[[{ event: 'watchlist_discord_schedule_failed' }]]
 	);
+	await fixture.schedule(firstCron, {
+		...options,
+		WATCHLIST_ALERTS_MODE: 'enabled',
+		WATCHLIST_EMAIL: binding
+	});
+	assert.equal(await emailStatus(), 'uncertain');
+	assert.equal(sends, 0);
 });
 
 test('disabled watchlist handlers leave an eligible JP scan and its storage alone', async (t) => {

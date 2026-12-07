@@ -4,6 +4,7 @@ import { loadMarketVaultKey } from './lib/server/market-vault.ts';
 import { PrivateWatchlistAlerts } from './lib/server/v03/private-watchlist-alerts.ts';
 import { PrivateWatchlistAvailability } from './lib/server/v03/private-watchlist-availability.ts';
 import { PrivateWatchlistDiscordAlerts } from './lib/server/v03/private-watchlist-discord-alerts.ts';
+import { PrivateWatchlistEmailAlerts } from './lib/server/v03/private-watchlist-email-alerts.ts';
 import { isLiveAlertOrigin } from './lib/server/v03/private-watchlist-live-transport.ts';
 import { PrivateWatchlistOutcomes } from './lib/server/v03/private-watchlist-outcomes.ts';
 import { PrivateWatchlistTelegramAlerts } from './lib/server/v03/private-watchlist-telegram-alerts.ts';
@@ -17,6 +18,7 @@ type WatchlistAnalysisEnv = Pick<Cloudflare.Env, 'DB' | 'HISTORY'> & {
 	WATCHLIST_ANALYSIS_MODE?: string;
 	WATCHLIST_OUTCOMES_MODE?: string;
 	WATCHLIST_ALERTS_MODE?: string;
+	WATCHLIST_EMAIL?: SendEmail;
 	AUTH_ORIGIN?: string;
 	MARKET_DATA_VAULT_KEY?: string;
 	WATCHLIST_ANALYSIS_JOBS: Queue<WatchlistAnalysisMessage>;
@@ -66,14 +68,20 @@ export function createWatchlistAnalysisWorker(options: { now?: () => number } = 
 					? loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY).then(async (key) => {
 							if (!key) return;
 							const settings = { key, origin, now };
-							const [discord, telegram] = await Promise.allSettled([
+							const [discord, telegram, email] = await Promise.allSettled([
 								new PrivateWatchlistDiscordAlerts(env.DB, env.HISTORY, settings).advance(),
-								new PrivateWatchlistTelegramAlerts(env.DB, env.HISTORY, settings).advance()
+								new PrivateWatchlistTelegramAlerts(env.DB, env.HISTORY, settings).advance(),
+								new PrivateWatchlistEmailAlerts(env.DB, env.HISTORY, {
+									...settings,
+									binding: env.WATCHLIST_EMAIL
+								}).advance()
 							]);
 							if (discord.status === 'rejected')
 								console.warn({ event: 'watchlist_discord_schedule_failed' });
 							if (telegram.status === 'rejected')
 								console.warn({ event: 'watchlist_telegram_schedule_failed' });
+							if (email.status === 'rejected')
+								console.warn({ event: 'watchlist_email_schedule_failed' });
 						})
 					: undefined;
 			try {

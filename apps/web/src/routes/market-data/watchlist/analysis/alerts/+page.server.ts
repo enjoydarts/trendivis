@@ -10,6 +10,12 @@ import {
 } from '$lib/server/v03/private-watchlist-discord-configuration.ts';
 import { PrivateWatchlistDiscordAlerts } from '$lib/server/v03/private-watchlist-discord-alerts.ts';
 import {
+	EmailAlertConfiguration,
+	EmailAlertConfigurationError
+} from '$lib/server/v03/private-watchlist-email-configuration.ts';
+import { PrivateWatchlistEmailAlerts } from '$lib/server/v03/private-watchlist-email-alerts.ts';
+import { isWatchlistEmailBinding } from '$lib/server/v03/private-watchlist-email-transport.ts';
+import {
 	TelegramAlertConfiguration,
 	TelegramAlertConfigurationError
 } from '$lib/server/v03/private-watchlist-telegram-configuration.ts';
@@ -45,7 +51,8 @@ function freshPasskey(event: Pick<RequestEvent, 'locals'>) {
 function settingsFailure(cause: unknown) {
 	if (
 		cause instanceof DiscordAlertConfigurationError ||
-		cause instanceof TelegramAlertConfigurationError
+		cause instanceof TelegramAlertConfigurationError ||
+		cause instanceof EmailAlertConfigurationError
 	) {
 		switch (cause.code) {
 			case 'fresh_passkey_required':
@@ -54,9 +61,11 @@ function settingsFailure(cause: unknown) {
 				return { status: 409, code: 'stale_destination' } as const;
 			case 'discord_webhook_invalid':
 			case 'telegram_destination_invalid':
+			case 'email_destination_invalid':
 				return { status: 400, code: 'destination_invalid' } as const;
 			case 'discord_policy_invalid':
 			case 'telegram_policy_invalid':
+			case 'email_policy_invalid':
 				return { status: 400, code: 'policy_invalid' } as const;
 		}
 	}
@@ -71,6 +80,16 @@ function discordSettingsFailure(cause: unknown) {
 function telegramSettingsFailure(cause: unknown) {
 	const { status, code } = settingsFailure(cause);
 	return fail(status, { telegramSettingsError: code });
+}
+
+function emailSettingsFailure(cause: unknown) {
+	const { status, code } = settingsFailure(cause);
+	return fail(status, { emailSettingsError: code });
+}
+
+function emailBinding(env: Cloudflare.Env) {
+	const binding = (env as Cloudflare.Env & { WATCHLIST_EMAIL?: SendEmail }).WATCHLIST_EMAIL;
+	return isWatchlistEmailBinding(binding) ? binding : undefined;
 }
 
 async function deliveryPolicy(request: Request) {
@@ -140,9 +159,11 @@ export const load: PageServerLoad = async (event) => {
 	const cursor = event.url.searchParams.get('cursor');
 	const discordCursors = event.url.searchParams.getAll('discordCursor');
 	const telegramCursors = event.url.searchParams.getAll('telegramCursor');
+	const emailCursors = event.url.searchParams.getAll('emailCursor');
+	const binding = emailBinding(env);
 	const origin = deliveryOrigin(event.locals.authOrigin);
 	const key = await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY);
-	const [mock, discord, telegram] = await Promise.all([
+	const [mock, discord, telegram, email] = await Promise.all([
 		mockOverview(new PrivateWatchlistAlerts(env.DB, env.HISTORY), cursor),
 		deliveryOverview(
 			new PrivateWatchlistDiscordAlerts(env.DB, env.HISTORY, { key, origin }),
@@ -151,6 +172,10 @@ export const load: PageServerLoad = async (event) => {
 		deliveryOverview(
 			new PrivateWatchlistTelegramAlerts(env.DB, env.HISTORY, { key, origin }),
 			telegramCursors
+		),
+		deliveryOverview(
+			new PrivateWatchlistEmailAlerts(env.DB, env.HISTORY, { key, origin, binding }),
+			emailCursors
 		)
 	]);
 	return {
@@ -162,6 +187,10 @@ export const load: PageServerLoad = async (event) => {
 		telegram: telegram.journal,
 		telegramLoadError: telegram.error,
 		telegramCursor: telegramCursors[0] ?? null,
+		email: email.journal,
+		emailLoadError: email.error,
+		emailCursor: emailCursors[0] ?? null,
+		emailBindingReady: binding !== undefined,
 		deliveryVaultReady: key !== null,
 		deliveryHttpsReady: origin !== null,
 		deliveryFresh: freshPasskey(event),
@@ -338,6 +367,76 @@ export const actions = {
 			return { telegramJournalNotice: (await alerts.advance()) ? 'advanced' : 'idle' } as const;
 		} catch {
 			return fail(503, { telegramJournalError: 'unavailable' } as const);
+		}
+	},
+	emailSave: async (event) => {
+		const { env, session } = ownerMutation(event);
+		if (!freshPasskey(event))
+			return fail(401, { emailSettingsError: 'fresh_passkey_required' } as const);
+		const form = await event.request.formData().catch(() => null);
+		const senders = form?.getAll('from') ?? [];
+		const recipients = form?.getAll('to') ?? [];
+		const [from] = senders;
+		const [to] = recipients;
+		if (
+			senders.length !== 1 ||
+			recipients.length !== 1 ||
+			typeof from !== 'string' ||
+			typeof to !== 'string'
+		)
+			return fail(400, { emailSettingsError: 'destination_invalid' } as const);
+		try {
+			const key = await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY);
+			await new EmailAlertConfiguration(env.DB, key).saveDestination({ from, to }, session);
+			return { emailSettingsNotice: 'destination_saved' } as const;
+		} catch (cause) {
+			return emailSettingsFailure(cause);
+		}
+	},
+	emailRemove: async (event) => {
+		const { env, session } = ownerMutation(event);
+		if (!freshPasskey(event))
+			return fail(401, { emailSettingsError: 'fresh_passkey_required' } as const);
+		try {
+			const key = await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY);
+			await new EmailAlertConfiguration(env.DB, key).removeDestination(session);
+			return { emailSettingsNotice: 'destination_removed' } as const;
+		} catch (cause) {
+			return emailSettingsFailure(cause);
+		}
+	},
+	emailPolicy: async (event) => {
+		const { env, session } = ownerMutation(event);
+		if (!freshPasskey(event))
+			return fail(401, { emailSettingsError: 'fresh_passkey_required' } as const);
+		const settings = await deliveryPolicy(event.request);
+		if (!settings) return fail(400, { emailSettingsError: 'policy_invalid' } as const);
+		try {
+			const key = await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY);
+			await new EmailAlertConfiguration(env.DB, key).configure(
+				settings.policy,
+				session,
+				settings.credentialVersion
+			);
+			return { emailSettingsNotice: 'policy_saved' } as const;
+		} catch (cause) {
+			return emailSettingsFailure(cause);
+		}
+	},
+	emailAdvance: async (event) => {
+		const { env } = ownerMutation(event);
+		const origin = deliveryOrigin(event.locals.authOrigin);
+		const binding = emailBinding(env);
+		if (!origin || !binding)
+			return fail(409, { emailJournalError: 'delivery_unavailable' } as const);
+		try {
+			const key = await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY);
+			const alerts = new PrivateWatchlistEmailAlerts(env.DB, env.HISTORY, { key, origin, binding });
+			if (!(await alerts.overview()).canAdvance)
+				return fail(409, { emailJournalError: 'delivery_unavailable' } as const);
+			return { emailJournalNotice: (await alerts.advance()) ? 'advanced' : 'idle' } as const;
+		} catch {
+			return fail(503, { emailJournalError: 'unavailable' } as const);
 		}
 	}
 } satisfies Actions;

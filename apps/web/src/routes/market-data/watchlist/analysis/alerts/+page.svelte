@@ -22,6 +22,7 @@
 		if (cursor !== null) query.set('cursor', cursor);
 		if (data.discordCursor !== null) query.set('discordCursor', data.discordCursor);
 		if (data.telegramCursor !== null) query.set('telegramCursor', data.telegramCursor);
+		if (data.emailCursor !== null) query.set('emailCursor', data.emailCursor);
 		return query;
 	}
 
@@ -199,6 +200,7 @@
 
 <DeliveryAlerts provider="discord" {data} {form} />
 <DeliveryAlerts provider="telegram" {data} {form} />
+<DeliveryAlerts provider="email" {data} {form} />
 
 <style>
 	.controls {

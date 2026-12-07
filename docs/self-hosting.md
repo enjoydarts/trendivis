@@ -116,6 +116,28 @@ The journal records a confirmed Telegram message ID only when Telegram acknowled
 
 Keep automatic traces disabled on Workers that send Discord or Telegram notifications. Fetch spans can include the full HTTPS request URL, and both providers put credentials in its path. [Cloudflare Worker trace attributes](https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/#fetch)
 
+### Deliver private watchlist alerts by email
+
+Set up a sender domain and verify the owner’s destination in Cloudflare Email Service. Cloudflare restricts Workers Free to verified destinations. For a self-hosted installation, add this binding with your verified addresses to the web Worker's Wrangler configuration for manual delivery and to the watchlist analysis Worker's configuration for scheduled delivery. [Cloudflare setup](https://developers.cloudflare.com/email-service/get-started/send-emails/) · [Binding restrictions](https://developers.cloudflare.com/email-service/configuration/send-bindings/)
+
+```jsonc
+"send_email": [
+  {
+    "name": "WATCHLIST_EMAIL",
+    "destination_address": "owner@example.com",
+    "allowed_sender_addresses": ["alerts@example.org"]
+  }
+]
+```
+
+Use the same `DB`, `HISTORY`, `MARKET_DATA_VAULT_KEY`, and HTTPS `AUTH_ORIGIN` as the web app. For scheduled delivery, set `WATCHLIST_ALERTS_MODE` to `enabled` on the watchlist analysis Worker. The checked-in configuration leaves the binding optional and scheduling disabled. With scheduled processing enabled, the Worker can still reconcile expired attempts after the email binding has been removed.
+
+In **Private watchlist analysis → Watchlist alert journal → Email delivery settings**, verify with a passkey and save the sender and recipient configured in the binding. Trendivis encrypts the addresses together. Review the selected signal fields, grant sharing permission, set the daily limit, and enable email delivery. Replacing either address pauses delivery and clears sharing permission. Each email contains the selected fields and a link to the original protected ranking. Email has its own limit, cooldown, quiet hours, and history.
+
+**Accepted by Cloudflare** means Email Service returned an acknowledgment. The owner journal keeps a SHA-256 reference for that acknowledgment. Check Cloudflare Email Service for mailbox delivery and bounces. Definite rate limits delay attempts. An uncertain delivery stays in the journal for review. [Cloudflare email lifecycle](https://developers.cloudflare.com/email-service/concepts/email-lifecycle/)
+
+Localhost HTTP supports saving and reviewing settings. Trendivis requires a configured HTTPS installation and a send binding to advance email delivery. Use synthetic addresses and Wrangler's local simulation when testing an email binding. [Cloudflare local email simulation](https://developers.cloudflare.com/email-service/observability/local-development/sending/)
+
 ## Maintain the installation
 
 - Open **Data connections** after signing in to add a J-Quants or EODHD key. The vault key encrypts these saved provider keys. Keep a secure backup of the vault key separate from D1. If that vault key is lost or replaced, re-enter the provider keys after configuring a new vault key.

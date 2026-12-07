@@ -15,7 +15,7 @@ export const PRIVATE_ALERT_FRESHNESS_MS = dayMs;
 export const PRIVATE_ALERT_DESTINATION = 'discord_mock' as const;
 export const PRIVATE_ALERT_DAILY_LIMIT_MAX = 50;
 
-export type PrivateLiveAlertDestination = 'discord' | 'telegram';
+export type PrivateLiveAlertDestination = 'discord' | 'telegram' | 'email';
 export type PrivateAlertDestination =
 	typeof PRIVATE_ALERT_DESTINATION | PrivateLiveAlertDestination;
 type MockStatus = 'pending' | 'suppressed' | 'leased' | 'delivered' | 'failed';
@@ -44,6 +44,7 @@ export const privateAlertLocations = {
 		remoteColumn: ''
 	},
 	discord: {
+		label: 'Discord',
 		policy: 'private_watchlist_discord_policy',
 		outbox: 'private_watchlist_discord_alerts',
 		gate: livePolicyGate,
@@ -51,8 +52,17 @@ export const privateAlertLocations = {
 		credentialVersion: 'webhook_version'
 	},
 	telegram: {
+		label: 'Telegram',
 		policy: 'private_watchlist_telegram_policy',
 		outbox: 'private_watchlist_telegram_alerts',
+		gate: livePolicyGate,
+		remoteColumn: ', remote_message_id',
+		credentialVersion: 'credential_version'
+	},
+	email: {
+		label: 'Email',
+		policy: 'private_watchlist_email_policy',
+		outbox: 'private_watchlist_email_alerts',
 		gate: livePolicyGate,
 		remoteColumn: ', remote_message_id',
 		credentialVersion: 'credential_version'

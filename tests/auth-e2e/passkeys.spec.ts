@@ -2071,6 +2071,92 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		).toBeVisible();
 		await page.getByRole('button', { name: 'English' }).click();
 	});
+	await test.step('keeps email addresses write-only and requires a binding to send', async () => {
+		const url = origin + '/market-data/watchlist/analysis/alerts';
+		await page.goto(url);
+		const settings = page.getByRole('region', { name: 'Email delivery settings', exact: true });
+		const history = page.getByRole('region', { name: 'Email delivery history', exact: true });
+		const from = 'synthetic-sender@trendivis-test.invalid';
+		const to = 'synthetic-recipient@trendivis-test.invalid';
+		const sender = settings.getByLabel('Sender email address', { exact: true });
+		const recipient = settings.getByLabel('Recipient email address', { exact: true });
+		const denied = await page.request.post(`${url}?/emailSave`, {
+			headers: { origin: 'https://untrusted.invalid', accept: 'text/html' },
+			form: { from, to },
+			maxRedirects: 0
+		});
+		expect(denied.status()).toBe(403);
+		await expect(sender).toHaveAttribute('type', 'password');
+		await expect(recipient).toHaveAttribute('type', 'password');
+		await sender.fill(from);
+		await recipient.fill(to);
+		await settings.getByRole('button', { name: 'Save email destination', exact: true }).click();
+		await expect(settings.getByRole('status')).toHaveText('Email destination saved.');
+		await expect(sender).toHaveValue('');
+		await expect(recipient).toHaveValue('');
+		const response = await page.reload();
+		expect(response?.headers()['cache-control']).toContain('no-store');
+		const content = await page.content();
+		expect(content).not.toContain(from);
+		expect(content).not.toContain(to);
+		const enabled = settings.getByRole('checkbox', { name: 'Enable email delivery', exact: true });
+		const consent = settings.getByRole('checkbox', {
+			name: 'Allow sending selected signal details by email',
+			exact: true
+		});
+		await expect(enabled).not.toBeChecked();
+		await expect(consent).not.toBeChecked();
+		await consent.check();
+		await enabled.check();
+		await settings
+			.getByRole('spinbutton', { name: 'Daily email delivery limit', exact: true })
+			.fill('4');
+		await settings
+			.getByRole('button', { name: 'Save email delivery settings', exact: true })
+			.click();
+		await expect(settings.getByRole('status')).toHaveText('Email delivery settings saved.');
+		await expect(
+			page.getByText('Email delivery requires the Cloudflare WATCHLIST_EMAIL binding.', {
+				exact: true
+			})
+		).toBeVisible();
+		await expect(
+			history.getByText('No email delivery attempts have been recorded yet.', { exact: true })
+		).toBeVisible();
+		await expect(
+			history.getByRole('button', { name: 'Advance email delivery', exact: true })
+		).toHaveCount(0);
+		const advance = await page.request.post(`${url}?/emailAdvance`, {
+			headers: { origin, accept: 'text/html' },
+			form: { advance: 'true' },
+			maxRedirects: 0
+		});
+		expect(advance.status()).toBe(409);
+		const oldGeneration = await settings.locator('input[name=credentialVersion]').inputValue();
+		await sender.fill(from);
+		await recipient.fill('synthetic-replacement@trendivis-test.invalid');
+		await settings.getByRole('button', { name: 'Replace email destination', exact: true }).click();
+		await expect(settings.getByRole('status')).toHaveText('Email destination saved.');
+		await expect(enabled).not.toBeChecked();
+		await expect(consent).not.toBeChecked();
+		const stale = await page.request.post(`${url}?/emailPolicy`, {
+			headers: { origin, accept: 'text/html' },
+			form: {
+				enabled: 'true',
+				sharingAllowed: 'true',
+				dailyLimit: '4',
+				credentialVersion: oldGeneration
+			},
+			maxRedirects: 0
+		});
+		expect(stale.status()).toBe(409);
+		await settings.getByRole('button', { name: 'Remove email destination', exact: true }).click();
+		await expect(settings.getByRole('status')).toHaveText('Email destination removed.');
+		await page.getByRole('button', { name: '日本語' }).click();
+		await expect(page.getByRole('region', { name: 'メール配信設定', exact: true })).toBeVisible();
+		await expect(page.getByRole('region', { name: 'メール配信履歴', exact: true })).toBeVisible();
+		await page.getByRole('button', { name: 'English' }).click();
+	});
 	await test.step('confirms full split coverage and queues a stored US stock with SOX', async () => {
 		const path = `/market-data/${usAnalysisStock.id}`;
 		const url = `${origin}${path}/analysis`;
