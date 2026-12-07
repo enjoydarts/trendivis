@@ -573,10 +573,28 @@ async function seedComparison({ DB, HISTORY }: { DB: D1Database; HISTORY: R2Buck
 	const inputRevision = `sha256:${'2'.repeat(64)}`;
 	const version = 'browser-comparison';
 	const observations = [
-		{ instrumentId: 'jquants:96010', score: 90, availableAt: session + 'T08:00:00.000Z', gain: 1 },
-		{ instrumentId: 'jquants:96020', score: 85, availableAt: entry + 'T00:00:00.000Z', gain: 20 },
-		{ instrumentId: 'jquants:96030', score: 75, availableAt: null, gain: null }
-	];
+		{
+			instrumentId: 'jquants:96010',
+			strategyId: 'breakout_20',
+			score: 90,
+			availableAt: session + 'T08:00:00.000Z',
+			gain: 1
+		},
+		{
+			instrumentId: 'jquants:96020',
+			strategyId: 'breakout_20',
+			score: 85,
+			availableAt: entry + 'T00:00:00.000Z',
+			gain: 20
+		},
+		{
+			instrumentId: 'jquants:96030',
+			strategyId: 'momentum',
+			score: 75,
+			availableAt: null,
+			gain: null
+		}
+	] as const;
 	const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 	const statements = [
 		DB.prepare(
@@ -595,7 +613,7 @@ async function seedComparison({ DB, HISTORY }: { DB: D1Database; HISTORY: R2Buck
 			publishedAt
 		)
 	];
-	for (const { instrumentId, score, availableAt, gain } of observations) {
+	for (const { instrumentId, strategyId, score, availableAt, gain } of observations) {
 		const eventId = `browser-comparison:${instrumentId}`;
 		const event = {
 			event_id: eventId,
@@ -605,7 +623,7 @@ async function seedComparison({ DB, HISTORY }: { DB: D1Database; HISTORY: R2Buck
 			event_date: session,
 			observed_date: session,
 			observed_at: inputCutoffAt,
-			strategy_id: 'breakout_20',
+			strategy_id: strategyId,
 			strategy_version: version,
 			engine_version: version,
 			data_revision: inputRevision,
@@ -647,7 +665,7 @@ async function seedComparison({ DB, HISTORY }: { DB: D1Database; HISTORY: R2Buck
 					id: `signal:${eventId}`,
 					kind: 'signal',
 					eventId,
-					strategyId: 'breakout_20',
+					strategyId,
 					direction: 'bull',
 					observedAt: inputCutoffAt
 				}
@@ -661,7 +679,7 @@ async function seedComparison({ DB, HISTORY }: { DB: D1Database; HISTORY: R2Buck
 			entryDate: entry,
 			exitDate: entry,
 			directionalReturnPct: gain,
-			benchmarkExcessPct: null,
+			benchmarkExcessPct: gain,
 			closeToClosePct: null,
 			mfePct: null,
 			maePct: null
@@ -1730,7 +1748,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		expect(crossOrigin.status()).toBe(403);
 		expect((await page.request.get(origin + reportPath)).status()).toBe(404);
 
-		await page.getByLabel('First publication from', { exact: true }).fill(date);
+		await page.getByLabel('First publication from', { exact: true }).fill('2026-07-31');
 		await page.getByLabel('First publication to', { exact: true }).fill(date);
 		await page.getByLabel('Results as of (JST)', { exact: true }).fill(asOf);
 		await page.getByLabel('Score threshold', { exact: true }).fill('80');
@@ -1754,6 +1772,49 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(mockColumn).toBeVisible();
 		const firstHorizon = report.getByRole('row', { name: /^1 trading session/ });
 		await expect(firstHorizon.getByRole('cell').nth(2)).toContainText('+0.85%');
+		const performance = page.getByRole('region', { name: 'Performance', exact: true });
+		const distribution = performance.getByRole('table', {
+			name: 'Net return distribution',
+			exact: true
+		});
+		await expect(
+			distribution.getByRole('row', {
+				name: /Trigger \+ score \+ timely supportive offline mock review/
+			})
+		).toContainText('+0.85%');
+		const monthly = performance.getByRole('table', { name: 'Monthly results (JST)', exact: true });
+		await expect(monthly.getByRole('row', { name: /2026-07.*No matching events/ })).toBeVisible();
+		const reviewedMonth = monthly.getByRole('row', {
+			name: /timely supportive offline mock review/
+		});
+		const meterWidths = await reviewedMonth
+			.locator('.monthly-meter')
+			.evaluateAll((meters) => meters.map((meter) => meter.getBoundingClientRect().width));
+		expect(meterWidths).toHaveLength(2);
+		expect(meterWidths[0]).toBeGreaterThan(0);
+		expect(meterWidths[0]).toBe(meterWidths[1]);
+		const rule = performance.getByLabel('Rule', { exact: true });
+		const holding = performance.getByLabel('Holding period', { exact: true });
+		await rule.selectOption('momentum');
+		await holding.selectOption('60');
+		await performance.getByRole('button', { name: 'Apply filters', exact: true }).click();
+		await expect(page).toHaveURL(
+			(url) =>
+				url.searchParams.get('report') === new URL(saved).searchParams.get('report') &&
+				url.searchParams.get('performanceRule') === 'momentum' &&
+				url.searchParams.get('performanceHorizon') === '60'
+		);
+		await expect(rule).toHaveValue('momentum');
+		await expect(holding).toHaveValue('60');
+		await expect(distribution.getByRole('row', { name: /^All triggers/ })).toBeVisible();
+		await expect(distribution.getByText('+0.85%', { exact: true })).toHaveCount(0);
+		const invalidRule = new URL(saved);
+		invalidRule.searchParams.set('performanceRule', 'relative_strength');
+		const fallback = await page.goto(invalidRule.href);
+		expect(fallback?.headers()['cache-control']).toContain('no-store');
+		await expect(performance.getByRole('alert')).toBeVisible();
+		await expect(holding).toHaveValue('1');
+		await page.goto(saved);
 		const coverage = page.getByRole('region', { name: 'Offline mock review coverage' });
 		await expect(coverage.getByText('Late', { exact: true }).locator('..')).toHaveText(/Late\s*1/);
 		for (const label of [
@@ -1771,6 +1832,11 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(firstHorizon.getByRole('cell').nth(2)).toContainText('+0.85%');
 		await page.getByRole('button', { name: '日本語' }).click();
 		await expect(page.getByRole('heading', { name: 'シグナル比較' })).toBeVisible();
+		await expect(
+			page
+				.getByRole('region', { name: 'パフォーマンス', exact: true })
+				.getByRole('table', { name: '費用控除後のリターン分布', exact: true })
+		).toBeVisible();
 		await expect(
 			page.getByRole('table', { name: '比較結果' }).getByRole('columnheader', {
 				name: /AI（オフライン模擬）/

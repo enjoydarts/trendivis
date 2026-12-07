@@ -107,6 +107,12 @@ For each cohort at 1, 5, 20, and 60 trading sessions, the report counts complete
 
 Reports use the stored evaluation only when it was available by the selected cutoff. The saved link pins the settings and source evidence, and retains the same numbers when later results arrive. Reduce the date range or select a direction if the filter matches more than 5,000 events. The comparison reads local storage and makes no provider or AI requests.
 
+### Performance by rule
+
+In a saved **Signal comparison**, use **Performance** to choose a rule and a holding period. The three groups use the same saved signal roster, evaluation cutoff, score threshold and costs as the comparison. The reviewed group uses the saved supportive offline mock evidence with verified pre-entry timing. Older sources without that evidence show the reviewed group as unavailable.
+
+The return distribution displays the median and 25th–75th percentile range alongside sample size and outcome coverage. Monthly results group signals by their original first-publication month in Japan time. Each month reports mean net return and directional TOPIX excess with the sample count for each measure. Empty measures appear as gaps. The monthly values summarize signals, including signals with overlapping holding periods.
+
 ### Chronological holdout for saved comparisons
 
 Open a saved Signal comparison and use **Chronological holdout**. Select the first trading dates for validation and test, or use the defaults, and choose a gap in trading sessions. The split inherits the saved publication range, direction, score threshold, costs, and outcome cutoff. It uses the earliest executable open recorded for each signal and checks that the publication was witnessed before that open. Older evidence without a witness is counted under unverified publications. An outcome with a missing or late witness stays pending at the applicable cutoff.

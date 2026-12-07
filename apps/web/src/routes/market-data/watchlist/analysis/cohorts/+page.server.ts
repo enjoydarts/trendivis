@@ -2,6 +2,7 @@ import { error, fail, redirect } from '@sveltejs/kit';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
 import { PrivateWatchlistCohorts } from '$lib/server/v03/private-watchlist-cohorts.ts';
 import { PrivateWatchlistHoldouts } from '$lib/server/v03/private-watchlist-holdouts.ts';
+import { PrivateWatchlistPerformance } from '$lib/server/v03/private-watchlist-performance.ts';
 import { PrivateWatchlistWalkForward } from '$lib/server/v03/private-watchlist-walk-forward.ts';
 import { AnalysisRequestError } from '$lib/server/v03/workspace.ts';
 import { holdoutMessages, walkForwardMessages } from './messages.ts';
@@ -150,6 +151,37 @@ function walkForwardFailure(cause: unknown, messages: (typeof walkForwardMessage
 	return fail(503, { walkForwardCode: 'unavailable' } as const);
 }
 
+async function loadPerformance(
+	store: PrivateWatchlistPerformance,
+	reportId: string,
+	params: URLSearchParams
+) {
+	const rules = params.getAll('performanceRule');
+	const periods = params.getAll('performanceHorizon');
+	const [strategy] = rules;
+	const [period = '1'] = periods;
+	const horizon = ([1, 5, 20, 60] as const).find((value) => String(value) === period);
+	const valid =
+		rules.length <= 1 &&
+		periods.length <= 1 &&
+		(strategy?.length ?? 0) <= 64 &&
+		horizon !== undefined;
+	if (valid) {
+		try {
+			const performance = await store.get(reportId, { strategy: strategy || undefined, horizon });
+			return { performance, performanceError: performance ? null : ('unavailable' as const) };
+		} catch (cause) {
+			if (!(cause instanceof AnalysisRequestError) || cause.code !== 'invalid_performance_filter')
+				return { performance: null, performanceError: 'unavailable' as const };
+		}
+	}
+	const performance = await store.get(reportId).catch(() => null);
+	return {
+		performance,
+		performanceError: performance ? ('invalid_filter' as const) : ('unavailable' as const)
+	};
+}
+
 export const load: PageServerLoad = async (event) => {
 	const { env } = requireMarketData(event);
 	const messages = holdoutMessages[event.locals.locale];
@@ -176,6 +208,13 @@ export const load: PageServerLoad = async (event) => {
 	);
 	if (id && !report) error(404, 'Comparison report not found');
 	const holdouts = new PrivateWatchlistHoldouts(env.DB, env.HISTORY);
+	const performanceLoad = report
+		? loadPerformance(
+				new PrivateWatchlistPerformance(env.DB, env.HISTORY),
+				report.id,
+				event.url.searchParams
+			)
+		: { performance: null, performanceError: null };
 	const [holdout, savedHoldouts] = await Promise.all([
 		id && holdoutId ? holdouts.get(id, holdoutId) : null,
 		id ? holdouts.list(id, holdoutBefore) : null
@@ -238,7 +277,8 @@ export const load: PageServerLoad = async (event) => {
 		holdoutBefore,
 		walkForward,
 		walkForwardId,
-		walkForwardUnavailable
+		walkForwardUnavailable,
+		...(await performanceLoad)
 	};
 };
 

@@ -3,6 +3,7 @@
 	import Icon from '$lib/components/Icon.svelte';
 	import { number, percent } from '$lib/ui';
 	import HoldoutResults from './HoldoutResults.svelte';
+	import PerformanceDashboard from './PerformanceDashboard.svelte';
 	import WalkForwardResults from './WalkForwardResults.svelte';
 	import { cohortMessages, holdoutMessages, walkForwardMessages } from './messages';
 	import type { PageProps } from './$types';
@@ -296,6 +297,10 @@
 			<p class="panel-body muted">{t.emptyResults}</p>
 		{/if}
 	</section>
+
+	{#if report}
+		<PerformanceDashboard {data} />
+	{/if}
 
 	{#if report}
 		<section class="panel" id="holdout" aria-labelledby="holdout-title">

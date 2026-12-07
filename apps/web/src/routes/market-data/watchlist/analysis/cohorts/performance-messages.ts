@@ -1,0 +1,93 @@
+const en = {
+	title: 'Performance',
+	rule: 'Rule',
+	allRules: 'All rules',
+	horizon: 'Holding period',
+	apply: 'Apply filters',
+	description:
+		'Results use the saved comparison’s population, cutoff, score threshold, and trading costs.',
+	distribution: 'Net return distribution',
+	distributionLegend: 'The line spans the 25th to 75th percentile. The dot marks the median.',
+	quartileLow: '25th percentile',
+	median: 'Median',
+	quartileHigh: '75th percentile',
+	mean: 'Mean net return',
+	topixExcess: 'Mean net TOPIX excess',
+	topixCount: 'TOPIX samples',
+	events: 'Events',
+	completed: 'Completed',
+	pending: 'Pending',
+	missing: 'Missing',
+	censored: 'Censored',
+	unfilled: 'Unfilled',
+	coverage: 'Coverage',
+	monthly: 'Monthly results (JST)',
+	month: 'First publication month',
+	monthlyBasis:
+		'Each month groups events by first publication in Japan time. The table shows sample counts for each measure.',
+	monthCount: 'Completed samples',
+	noCompleted: 'No completed outcomes match this rule and holding period.',
+	noEvents: 'No events match the selected rule.',
+	noMonths: 'No monthly results match this selection.',
+	legacy:
+		'Run this comparison again with the same dates and settings to include the current evidence format.',
+	unavailable: 'Performance summaries are temporarily unavailable.',
+	invalidFilter: 'Choose a rule from this comparison and a supported holding period.',
+	retry: 'Reload performance',
+	gap: 'No matching events in this period.',
+	monthlyChart: 'Monthly values use a common scale. Each bar starts at zero.',
+	incompleteReview: 'Offline mock review evidence is unavailable for this saved comparison.',
+	cohort: 'Inclusion criteria',
+	cohortLabels: {
+		trigger: 'All triggers',
+		trigger_score: 'Trigger + score',
+		trigger_score_ai: 'Trigger + score + timely supportive offline mock review'
+	}
+};
+
+const ja: typeof en = {
+	title: 'パフォーマンス',
+	rule: 'ルール',
+	allRules: 'すべてのルール',
+	horizon: '保有期間',
+	apply: '絞り込む',
+	description: '保存済み比較の対象、基準日時、スコア閾値、取引費用を引き継いで集計します。',
+	distribution: '費用控除後のリターン分布',
+	distributionLegend: '線は第25〜75百分位、点は中央値を示します。',
+	quartileLow: '第25百分位',
+	median: '中央値',
+	quartileHigh: '第75百分位',
+	mean: '費用控除後の平均リターン',
+	topixExcess: '費用控除後の平均 TOPIX 超過',
+	topixCount: 'TOPIX 標本数',
+	events: 'イベント数',
+	completed: '完了',
+	pending: '保留',
+	missing: '欠損',
+	censored: '評価対象外',
+	unfilled: '未約定',
+	coverage: '完了率',
+	monthly: '月別結果（日本時間）',
+	month: '初回公開月',
+	monthlyBasis: '各イベントを日本時間の初回公開月で集計し、指標ごとの標本数を表示します。',
+	monthCount: '完了した標本数',
+	noCompleted: '選択したルールと保有期間に該当する完了結果はありません。',
+	noEvents: '選択したルールに該当するイベントはありません。',
+	noMonths: '選択した条件に該当する月別結果はありません。',
+	legacy:
+		'同じ日付と設定で比較をもう一度実行すると、現在の形式で保存された情報を使って表示できます。',
+	unavailable: 'パフォーマンス集計を一時的に利用できません。',
+	invalidFilter: 'この比較に含まれるルールと、対応する保有期間を選択してください。',
+	retry: 'パフォーマンスを再読み込み',
+	gap: 'この期間に該当するイベントはありません。',
+	monthlyChart: '月別の値は共通の目盛りで示します。各棒はゼロから始まります。',
+	incompleteReview: 'この保存済み比較では、オフライン模擬レビューの証跡を利用できません。',
+	cohort: '採用条件',
+	cohortLabels: {
+		trigger: '全トリガー',
+		trigger_score: 'トリガー＋スコア条件',
+		trigger_score_ai: 'トリガー＋スコア条件＋期限内に支持したオフライン模擬レビュー'
+	}
+};
+
+export const performanceMessages = { en, ja };
