@@ -35,6 +35,7 @@ test('persists language and theme, and supports the mobile navigation drawer', a
 	await expect(page.getByText('架空データ', { exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'メニューを開く' }).click();
 	await page.getByRole('button', { name: 'ライトテーマ' }).click();
+	await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 	await page.reload();
 	await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
 	await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
