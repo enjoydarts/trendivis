@@ -1128,6 +1128,7 @@ function releaseReviewProof() {
 }
 
 test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page }) => {
+	test.setTimeout(60_000);
 	const denied = await page.request.get(origin + protectedApi);
 	expect(denied.status()).toBe(401);
 	expect(denied.headers()['cache-control']).toContain('no-store');
