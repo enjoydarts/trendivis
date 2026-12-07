@@ -18,6 +18,8 @@ const privateWatchlistRunsPage = '/market-data/watchlist/analysis/runs';
 const privateWatchlistCohortsPage = '/market-data/watchlist/analysis/cohorts';
 const privateWatchlistUniversePage = '/market-data/watchlist/analysis/universe';
 const privateWatchlistHistoricalInputPage = '/market-data/watchlist/analysis/historical-input';
+const csvDetailPage = /^\/market-data\/csv\/([^/]+)$/;
+const csvInstrumentId = /^csv:[0-9a-f]{64}:[A-Z0-9][A-Z0-9._-]{0,23}$/;
 const passkeyEntryPosts = new Set([
 	'/api/v1/auth/setup-options',
 	'/api/v1/auth/setup-verify',
@@ -89,6 +91,47 @@ export function privateAnalysisPageTarget(value: string | null): PrivateAnalysis
 		return null;
 	}
 	return null;
+}
+
+function isPrivateCsvPage(url: URL) {
+	if (url.pathname === '/market-data/csv') return true;
+	if (url.pathname === '/market-data') return url.searchParams.get('source') === 'csv';
+	const match = csvDetailPage.exec(url.pathname);
+	if (!match) return false;
+	try {
+		return csvInstrumentId.test(decodeURIComponent(match[1]));
+	} catch {
+		return false;
+	}
+}
+
+export function isPrivateCsvOwnerPath(method: string, url: URL) {
+	if (method === 'GET' || method === 'HEAD') return isPrivateCsvPage(url);
+	return (
+		method === 'POST' &&
+		(url.pathname === '/api/v1/market-csv/preview' || url.pathname === '/api/v1/market-csv/commit')
+	);
+}
+
+type PrivateCsvPageTarget =
+	`${'/market-data' | '/market-data/csv' | `/market-data/csv/${string}`}${'' | `?${string}`}`;
+
+export function privateCsvPageTarget(value: string | null): PrivateCsvPageTarget | null {
+	if (!value?.startsWith('/') || value.startsWith('//') || value.includes('\\')) return null;
+	const base = 'https://trendivis.invalid';
+	try {
+		const target = new URL(value, base);
+		if (target.origin === base && isPrivateCsvPage(target)) {
+			return `${target.pathname}${target.search}` as PrivateCsvPageTarget;
+		}
+	} catch {
+		return null;
+	}
+	return null;
+}
+
+export function privateOwnerPageTarget(value: string | null) {
+	return privateAnalysisPageTarget(value) ?? privateCsvPageTarget(value);
 }
 
 export function isPrivateAnalysisWorkerPath(pathname: string) {

@@ -8,12 +8,39 @@ export interface CsvMetadata {
 	revision: string;
 }
 
-function parseRows(csv: string): string[][] {
-	if (new TextEncoder().encode(csv).length > 2_000_000) throw new Error('Fixture CSV is too large');
-	const rows: string[][] = [];
+interface CsvRecordLimits {
+	records: number;
+	columns: number;
+	cellBytes: number;
+	error(
+		code: 'invalid_quoting' | 'too_many_rows' | 'too_many_columns' | 'cell_too_large',
+		line: number
+	): never;
+}
+
+export function parseCsvRecords(csv: string, limits?: CsvRecordLimits) {
+	const encoder = new TextEncoder();
+	const rows: { line: number; fields: string[] }[] = [];
+	let line = 1;
+	let rowLine = 1;
 	let row: string[] = [];
 	let value = '';
 	let state: 'field' | 'quoted' | 'after-quote' = 'field';
+	function pushField() {
+		if (
+			limits &&
+			(value.length > limits.cellBytes || encoder.encode(value).length > limits.cellBytes)
+		)
+			limits.error('cell_too_large', rowLine);
+		if (limits && row.length === limits.columns) limits.error('too_many_columns', rowLine);
+		row.push(value);
+	}
+
+	function pushRow() {
+		if (limits && rows.length === limits.records) limits.error('too_many_rows', rowLine);
+		rows.push({ line: rowLine, fields: row });
+	}
+
 	for (let index = 0; index < csv.length; index += 1) {
 		const character = csv[index];
 		if (state === 'quoted') {
@@ -24,28 +51,37 @@ function parseRows(csv: string): string[][] {
 				state = 'after-quote';
 			} else {
 				value += character;
+				if (character === '\n' || (character === '\r' && csv[index + 1] !== '\n')) line++;
 			}
 			continue;
 		}
 		if (character === ',' || character === '\r' || character === '\n') {
-			row.push(value);
+			pushField();
 			value = '';
 			state = 'field';
 			if (character !== ',') {
 				if (character === '\r' && csv[index + 1] === '\n') index += 1;
-				if (row.length !== 1 || row[0] !== '') rows.push(row);
+				if (row.length !== 1 || row[0] !== '') pushRow();
 				row = [];
+				rowLine = ++line;
 			}
 		} else if (character === '"' && state === 'field' && value === '') {
 			state = 'quoted';
 		} else if (character === '"' || state === 'after-quote') {
+			if (limits) limits.error('invalid_quoting', rowLine);
 			throw new Error('Invalid fixture CSV quoting');
 		} else {
 			value += character;
 		}
 	}
-	if (state === 'quoted') throw new Error('Unterminated fixture CSV field');
-	if (row.length > 0 || value !== '' || state === 'after-quote') rows.push([...row, value]);
+	if (state === 'quoted') {
+		if (limits) limits.error('invalid_quoting', rowLine);
+		throw new Error('Unterminated fixture CSV field');
+	}
+	if (row.length > 0 || value !== '' || state === 'after-quote') {
+		pushField();
+		pushRow();
+	}
 	return rows;
 }
 
@@ -62,7 +98,9 @@ function optionalNumber(text: string | undefined): number | null {
 	return text === undefined || text === '' ? null : numberField(text);
 }
 
-export function validateBar(bar: Bar) {
+export function validateBar(
+	bar: Pick<Bar, 'open' | 'high' | 'low' | 'close' | 'volume' | 'adjustedClose'>
+) {
 	if (
 		![bar.open, bar.high, bar.low, bar.close].every(
 			(value) => Number.isFinite(value) && value > 0
@@ -82,7 +120,11 @@ export function parseFixtureCsv(
 	calendar: readonly Session[],
 	metadata: CsvMetadata
 ): Map<string, Bar[]> {
-	const [fields, ...rows] = parseRows(csv.replace(/^\uFEFF/, ''));
+	const text = csv.replace(/^\uFEFF/, '');
+	if (new TextEncoder().encode(text).length > 2_000_000)
+		throw new Error('Fixture CSV is too large');
+	const [header, ...rows] = parseCsvRecords(text);
+	const fields = header?.fields;
 	if (
 		!fields ||
 		new Set(fields).size !== fields.length ||
@@ -95,7 +137,7 @@ export function parseFixtureCsv(
 	const symbols = new Map(instruments.map((instrument) => [instrument.symbol, instrument.id]));
 	const index = new Map(fields.map((name, position) => [name, position]));
 	const result = new Map(instruments.map((instrument) => [instrument.id, [] as Bar[]]));
-	for (const row of rows) {
+	for (const { fields: row } of rows) {
 		if (row.length !== fields.length) throw new Error('Invalid fixture CSV row width');
 		const field = (name: string) => row[index.get(name) ?? -1];
 		const instrumentId = symbols.get(field('symbol'));

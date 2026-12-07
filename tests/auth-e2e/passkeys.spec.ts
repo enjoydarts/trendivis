@@ -48,6 +48,8 @@ const api = '/api/v1/auth/';
 const protectedApi = '/api/v1/analysis/runs';
 const connectionApi = '/api/v1/market-connection';
 const importApi = '/api/v1/market-import';
+const csvApi = '/api/v1/market-csv';
+const csvPath = '/market-data/csv';
 const splitApi = '/api/v1/market-splits';
 const importedSymbol = 'eodhd:US:AAPL';
 const scheduledSymbol = '706A0';
@@ -1141,6 +1143,20 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		data: {}
 	});
 	expect(anonymousImport.status()).toBe(401);
+	for (const action of ['preview', 'commit']) {
+		const anonymousCsv = await page.request.post(`${origin}${csvApi}/${action}`, {
+			headers: { origin }
+		});
+		expect(anonymousCsv.status()).toBe(401);
+		expect(anonymousCsv.headers()['cache-control']).toContain('no-store');
+	}
+	const anonymousCsvPage = await page.request.get(origin + csvPath, { maxRedirects: 0 });
+	expect(anonymousCsvPage.status()).toBe(303);
+	expect(anonymousCsvPage.headers()['cache-control']).toContain('no-store');
+	const csvSignIn = new URL(anonymousCsvPage.headers().location, origin);
+	expect(csvSignIn.origin).toBe(origin);
+	expect(csvSignIn.pathname).toBe('/login');
+	expect(csvSignIn.searchParams.get('returnTo')).toBe(csvPath);
 	const anonymousSplit = await page.request.post(origin + splitApi, {
 		headers: { origin },
 		data: {}
@@ -1328,6 +1344,72 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	await expect(page.getByRole('heading', { name: 'Check result' })).toBeVisible();
 	await expect(apiKey).toHaveValue('');
 	await page.unroute(origin + connectionApi);
+
+	await test.step('preview and confirm owner CSV prices before browsing their chart', async () => {
+		for (const action of ['preview', 'commit']) {
+			const endpoint = `${origin}${csvApi}/${action}`;
+			const foreign = await page.request.post(endpoint, {
+				headers: { origin: 'https://untrusted.invalid' }
+			});
+			expect(foreign.status()).toBe(403);
+			const missing = await page.request.post(endpoint);
+			expect(missing.status()).toBe(403);
+			for (const response of [foreign, missing])
+				expect(response.headers()['cache-control']).toContain('no-store');
+		}
+		await page.goto(`${origin}/market-data`);
+		await page.getByRole('link', { name: 'Import CSV', exact: true }).click();
+		await expect(page).toHaveURL(origin + csvPath);
+		await page.getByRole('combobox', { name: /^Market/ }).selectOption('JP');
+		await page.getByRole('combobox', { name: /^Exchange \(MIC\)/ }).selectOption('XTKS');
+		await page.getByRole('combobox', { name: /^Asset/ }).selectOption('stock');
+		await page.getByRole('combobox', { name: /^OHLC price basis/ }).selectOption('raw');
+		await page.getByRole('button', { name: 'CSV file', exact: true }).setInputFiles({
+			name: 'synthetic-daily-prices.csv',
+			mimeType: 'text/csv',
+			buffer: Buffer.from(
+				'symbol,date,open,high,low,close\nCSVTEST,2026-04-01,100,103,98,102\nCSVTEST,2026-04-02,102,105,101,104\n'
+			)
+		});
+		const [preview] = await Promise.all([
+			page.waitForResponse(`${origin}${csvApi}/preview`),
+			page.getByRole('button', { name: 'Preview CSV', exact: true }).click()
+		]);
+		expect(preview.status()).toBe(200);
+		expect(preview.headers()['cache-control']).toContain('no-store');
+		await expect(page.getByRole('heading', { name: 'CSV preview' })).toBeVisible();
+		await expect(page.getByText('CSVTEST', { exact: true }).first()).toBeVisible();
+		const searchPath = `${origin}/market-data?source=csv&q=CSVTEST`;
+		const before = await page.request.get(searchPath);
+		expect(before.status()).toBe(200);
+		expect(await before.text()).not.toMatch(/href="[^"]*\/market-data\/csv\/[^"<>]+"/);
+		const confirm = page.getByRole('button', { name: 'Confirm CSV import' });
+		await expect(confirm).toBeDisabled();
+		await page.getByLabel('I confirm that this file may be stored in this installation.').check();
+		const [commit] = await Promise.all([
+			page.waitForResponse(`${origin}${csvApi}/commit`),
+			confirm.click()
+		]);
+		expect(commit.status()).toBe(200);
+		expect(commit.headers()['cache-control']).toContain('no-store');
+		await expect(page.getByRole('heading', { name: 'Import receipt' })).toBeVisible();
+		await page.getByRole('link', { name: 'Imported series' }).click();
+		await expect(page.getByLabel('Data source')).toHaveValue('csv');
+		await page.getByRole('searchbox', { name: 'Symbol or name' }).fill('CSVTEST');
+		await page.getByRole('button', { name: 'Search', exact: true }).click();
+		await expect(page).toHaveURL(
+			(url) => url.searchParams.get('source') === 'csv' && url.searchParams.get('q') === 'CSVTEST'
+		);
+		await page.getByRole('link', { name: /CSVTEST.*Owner CSV/ }).click();
+		await expect(page).toHaveURL(/\/market-data\/csv\//);
+		await expect(page.getByRole('heading', { name: 'CSVTEST' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'CSV price history' })).toBeVisible();
+		await expect(
+			page.getByRole('img', { name: 'Daily price chart' }).locator('canvas').first()
+		).toBeVisible();
+		const chart = await page.request.get(page.url());
+		expect(chart.headers()['cache-control']).toContain('no-store');
+	});
 
 	await test.step('manage US stocks and indices in the owner watchlist', async () => {
 		await page.goto(origin + '/market-data');
@@ -1975,7 +2057,12 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(page.getByRole('link', { name: /AAPL.*Apple Inc\./ })).toBeVisible();
 		await page.getByRole('searchbox', { name: 'Symbol or name' }).fill('706A');
 		await page.getByRole('button', { name: 'Search', exact: true }).click();
-		await expect(page).toHaveURL(origin + '/market-data?q=706A');
+		await expect(page).toHaveURL(
+			(url) =>
+				url.pathname === '/market-data' &&
+				url.searchParams.get('q') === '706A' &&
+				url.searchParams.get('source') !== 'csv'
+		);
 		await expect(page.getByRole('link', { name: /AAPL.*Apple Inc\./ })).toHaveCount(0);
 		await page.getByRole('link', { name: /706A0.*Synthetic JP Daily Scan/ }).click();
 		await expect(page.getByRole('heading', { name: scheduledSymbol })).toBeVisible();

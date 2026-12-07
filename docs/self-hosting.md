@@ -47,6 +47,14 @@ pnpm --filter @trendivis/web exec wrangler deploy --config wrangler.self-hosting
 
 Visit the exact configured origin, enter the setup key, and register the owner and a backup passkey. Remove `AUTH_SETUP_KEY` from the Worker secrets once setup is complete. A later code deployment preserves existing Worker secrets, so use the Cloudflare dashboard or Wrangler secret deletion to remove the bootstrap key. After storing the vault key securely, remove the temporary secrets file. [Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/) · [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/)
 
+## Import prices from CSV
+
+Sign in and open **Market data → Import CSV**. Use a UTF-8 file of at most 1 MiB with the columns `symbol,date,open,high,low,close`. You can add `volume` and `adjusted_close`. Give dates in `YYYY-MM-DD` and list completed trading sessions in ascending order for each symbol. The importer validates them against the bundled Japanese or US exchange calendar. Each file can contain up to 2,000 rows, 16 symbols, and 366 rows per symbol.
+
+Select the market, exchange and asset type for the file. Declare whether all OHLC values are raw, split-adjusted, or total-return-adjusted. If you supply a separate adjusted close, use raw OHLC and declare the adjustment for that column. If you supply volumes, declare whether they are raw or split-adjusted. Leave optional cells blank when a value is unavailable.
+
+The preview shows the date range, declared price bases, a sample, and counts for new, unchanged and corrected rows. Confirm storage within 30 minutes using the same file. Approving corrections updates the displayed history and retains previous observations. Importing unchanged values preserves the dates when they first became available. Choose **Owner CSV** in Market data to search the saved series and open a chart. CSV imports use no provider requests and are available for private charting. Scheduled analyses and provider benchmarks use provider observations.
+
 ## Exercise the scheduled scan locally
 
 Apply local D1 migrations, sign in to the local app, and add a symbol for each market under **Market data → Watchlist**. Start the separate scheduled Worker in a second terminal:

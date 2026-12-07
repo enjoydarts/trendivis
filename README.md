@@ -51,6 +51,8 @@ After signing in, open **Market data**, select a provider with a saved key, and 
 
 For EODHD, enter a US-listed stock or ETF such as `AAPL.US`, or an index such as `SOX.INDX` or `GSPC.INDX`. Index levels are displayed in points. The import form shows remaining call allowances for the selected provider in UTC.
 
+Open **Market data → Import CSV** to import prices from your own file. Select the market, exchange, asset and OHLC adjustment basis, then preview the rows before confirming storage. Browse the saved charts by choosing **Owner CSV** as the source in Market data. [CSV format and limits](docs/self-hosting.md#import-prices-from-csv)
+
 Open **Watchlist** from **Market data** to add symbols in bulk and pause or remove entries. For an imported EODHD stock or ETF, the symbol detail also lets you fetch and save split history with one provider request.
 
 Manual imports run when the owner submits the form. The separate scheduled Worker can import the US watchlist or collect Japan's dated market pages after the operator enables the provider. **Market data** lists manually imported symbols and symbols with prices in the latest successfully completed Japanese market scan. Search by code or name to open a chart. Each symbol's chart and offline analysis input combine its manually imported bars and completed scheduled history. Prices stay in a private R2 bucket, and D1 records observations and revisions. The analysis and signals workspace uses synthetic data. See the [provider guide](packages/providers/README.md) for request limits and data semantics.

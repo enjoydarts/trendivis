@@ -12,13 +12,16 @@
 		providerSamples,
 		type MarketImportProvider
 	} from './messages';
+	import { csvMessages } from './csv/messages';
 	import type { PageProps } from './$types';
 
-	type Summary = PageProps['data']['imports'][number];
+	type Summary = Extract<PageProps['data'], { source: 'native' }>['imports'][number];
 
 	let { data, form }: PageProps = $props();
 	let locale = $derived(data.locale);
 	let t = $derived(marketDataMessages[locale]);
+	let csv = $derived(csvMessages[locale]);
+	let native = $derived(data.source === 'native' ? data : null);
 	let ui = $derived(messages[locale]);
 	let provider = $state<MarketImportProvider>('jquants');
 	let symbol = $state('');
@@ -28,8 +31,8 @@
 	let pending = $state(false);
 	let result = $state.raw<Summary | null>(null);
 	let error = $state('');
-	let configured = $derived(data.connections[provider].configured);
-	let budget = $derived(data.budgets[provider]);
+	let configured = $derived(native?.connections[provider].configured ?? false);
+	let budget = $derived(native?.budgets[provider]);
 	let errorMessage = $derived.by(() => {
 		if (!error) return '';
 		return Object.hasOwn(t.errors, error)
@@ -37,7 +40,7 @@
 			: t.errors.import_failed;
 	});
 	let latestByInstrument = $derived(
-		new Map(data.imports.map((entry) => [entry.instrument.id, entry]))
+		new Map(native?.imports.map((entry) => [entry.instrument.id, entry]))
 	);
 	let repairPending = $state(false);
 
@@ -53,6 +56,7 @@
 
 	function catalogParams(page: number) {
 		const params = new URLSearchParams();
+		if (data.source === 'csv') params.set('source', 'csv');
 		if (data.catalog.query) params.set('q', data.catalog.query);
 		if (page > 1) params.set('page', String(page));
 		return params;
@@ -110,139 +114,151 @@
 <div class="page-heading">
 	<div>
 		<h1>{t.title}</h1>
-		<p>{t.description}</p>
+		<p>{data.source === 'csv' ? csv.catalogDescription : t.description}</p>
 	</div>
 	<div class="market-actions">
-		<a class="button" href={resolve('/market-data/watchlist')}>
-			<Icon name="filter" size={16} />
-			{t.watchlist}
-		</a>
-		<a class="button" href={resolve('/market-data/budget')}>{t.budgetSettings}</a>
-		<a class="button" href={resolve('/connections')}>
-			<Icon name="plug" size={16} />
-			{t.credentials}
-		</a>
+		<a class="button" href={resolve('/market-data/csv')}>{csv.importTitle}</a>
+		{#if native}
+			<a class="button" href={resolve('/market-data/watchlist')}>
+				<Icon name="filter" size={16} />
+				{t.watchlist}
+			</a>
+			<a class="button" href={resolve('/market-data/budget')}>{t.budgetSettings}</a>
+			<a class="button" href={resolve('/connections')}>
+				<Icon name="plug" size={16} />
+				{t.credentials}
+			</a>
+		{/if}
 	</div>
 </div>
 
-<div class="import-layout">
-	<section class="panel" aria-labelledby="import-prices">
-		<div class="panel-head"><h2 id="import-prices">{t.import}</h2></div>
-		<div class="panel-body">
-			<form method="post" onsubmit={submit}>
-				<label>
-					{t.provider}
-					<select bind:value={provider} disabled={!ready || pending} onchange={selectProvider}>
-						<option value="jquants">{ui.JP} · J-Quants</option>
-						<option value="eodhd">{ui.US} · EODHD</option>
-					</select>
-				</label>
-				<p class="small muted" aria-live="polite">
-					{t.importBudget(
-						number(budget.day.remaining, locale),
-						number(budget.month.remaining, locale)
-					)}
-				</p>
-				{#if configured}
-					<fieldset disabled={!ready || pending}>
-						<div>
-							<label>
-								{t.symbol}
-								<input
-									bind:value={symbol}
-									placeholder={providerSamples[provider]}
-									aria-describedby="import-symbol-help"
-									spellcheck="false"
-									autocapitalize="characters"
-									autocomplete="off"
-									maxlength="24"
-									required
-								/>
-							</label>
-							<p id="import-symbol-help" class="small muted">
-								{provider === 'jquants' ? t.jquantsExamples : t.eodhdExamples}
-							</p>
-						</div>
-						<div class="dates">
-							<label>
-								{t.from}
-								<input type="date" bind:value={from} aria-describedby="import-dates" required />
-							</label>
-							<label>
-								{t.to}
-								<input
-									type="date"
-									bind:value={to}
-									min={from}
-									aria-describedby="import-dates"
-									required
-								/>
-							</label>
-						</div>
-						<p id="import-dates" class="small muted">
-							{provider === 'jquants' ? t.japanRange : t.range}
-						</p>
-						<button class="button primary" type="submit">{t.import}</button>
-					</fieldset>
-				{:else}
-					<p class="muted">{t.connect}</p>
-				{/if}
-			</form>
-			<p class="import-feedback muted" role="status">
-				{pending ? t.pending : result ? t.imported : ''}
-			</p>
-			<p class="import-feedback negative" role="alert">{errorMessage}</p>
-			{#if result}
-				<div class="import-summary">
-					<p><strong>{result.instrument.symbol}</strong> · {providerNames[provider]}</p>
-					<p class="small muted">
-						{t.requestedDates}
-						<time datetime={result.from}>{result.from}</time>
-						–
-						<time datetime={result.to}>{result.to}</time>
+<div class="import-layout" class:csv-layout={data.source === 'csv'}>
+	{#if budget}
+		<section class="panel" aria-labelledby="import-prices">
+			<div class="panel-head"><h2 id="import-prices">{t.import}</h2></div>
+			<div class="panel-body">
+				<form method="post" onsubmit={submit}>
+					<label>
+						{t.provider}
+						<select bind:value={provider} disabled={!ready || pending} onchange={selectProvider}>
+							<option value="jquants">{ui.JP} · J-Quants</option>
+							<option value="eodhd">{ui.US} · EODHD</option>
+						</select>
+					</label>
+					<p class="small muted" aria-live="polite">
+						{t.importBudget(
+							number(budget.day.remaining, locale),
+							number(budget.month.remaining, locale)
+						)}
 					</p>
-					<dl class="summary-metrics">
-						<div>
-							<dt>{t.received}</dt>
-							<dd>{number(result.received, locale)}</dd>
-						</div>
-						<div>
-							<dt>{t.stored}</dt>
-							<dd>{number(result.stored, locale)}</dd>
-						</div>
-						<div>
-							<dt>{t.duplicates}</dt>
-							<dd>{number(result.duplicates, locale)}</dd>
-						</div>
-						<div>
-							<dt>{t.requests}</dt>
-							<dd>{number(result.requests, locale)}</dd>
-						</div>
-					</dl>
-					{#if result.received > 0}
-						<a
-							class="text-link"
-							href={resolve(
-								`/market-data/[id]?${new URLSearchParams({ from: result.from, to: result.to })}`,
-								{ id: result.instrument.id }
-							)}
-						>
-							{t.viewChart}
-							<Icon name="arrow" size={16} />
-						</a>
+					{#if configured}
+						<fieldset disabled={!ready || pending}>
+							<div>
+								<label>
+									{t.symbol}
+									<input
+										bind:value={symbol}
+										placeholder={providerSamples[provider]}
+										aria-describedby="import-symbol-help"
+										spellcheck="false"
+										autocapitalize="characters"
+										autocomplete="off"
+										maxlength="24"
+										required
+									/>
+								</label>
+								<p id="import-symbol-help" class="small muted">
+									{provider === 'jquants' ? t.jquantsExamples : t.eodhdExamples}
+								</p>
+							</div>
+							<div class="dates">
+								<label>
+									{t.from}
+									<input type="date" bind:value={from} aria-describedby="import-dates" required />
+								</label>
+								<label>
+									{t.to}
+									<input
+										type="date"
+										bind:value={to}
+										min={from}
+										aria-describedby="import-dates"
+										required
+									/>
+								</label>
+							</div>
+							<p id="import-dates" class="small muted">
+								{provider === 'jquants' ? t.japanRange : t.range}
+							</p>
+							<button class="button primary" type="submit">{t.import}</button>
+						</fieldset>
 					{:else}
-						<p class="small muted">{t.errors.no_bars}</p>
+						<p class="muted">{t.connect}</p>
 					{/if}
-				</div>
-			{/if}
-		</div>
-	</section>
+				</form>
+				<p class="import-feedback muted" role="status">
+					{pending ? t.pending : result ? t.imported : ''}
+				</p>
+				<p class="import-feedback negative" role="alert">{errorMessage}</p>
+				{#if result}
+					<div class="import-summary">
+						<p><strong>{result.instrument.symbol}</strong> · {providerNames[provider]}</p>
+						<p class="small muted">
+							{t.requestedDates}
+							<time datetime={result.from}>{result.from}</time>
+							–
+							<time datetime={result.to}>{result.to}</time>
+						</p>
+						<dl class="summary-metrics">
+							<div>
+								<dt>{t.received}</dt>
+								<dd>{number(result.received, locale)}</dd>
+							</div>
+							<div>
+								<dt>{t.stored}</dt>
+								<dd>{number(result.stored, locale)}</dd>
+							</div>
+							<div>
+								<dt>{t.duplicates}</dt>
+								<dd>{number(result.duplicates, locale)}</dd>
+							</div>
+							<div>
+								<dt>{t.requests}</dt>
+								<dd>{number(result.requests, locale)}</dd>
+							</div>
+						</dl>
+						{#if result.received > 0}
+							<a
+								class="text-link"
+								href={resolve(
+									`/market-data/[id]?${new URLSearchParams({ from: result.from, to: result.to })}`,
+									{ id: result.instrument.id }
+								)}
+							>
+								{t.viewChart}
+								<Icon name="arrow" size={16} />
+							</a>
+						{:else}
+							<p class="small muted">{t.errors.no_bars}</p>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		</section>
+	{/if}
 
 	<section class="panel" aria-labelledby="imported-symbols">
 		<div class="panel-head"><h2 id="imported-symbols">{t.collection}</h2></div>
 		<div class="panel-body catalog-controls">
-			<p class="small muted">{t.catalogDescription}</p>
+			<p class="small muted">{data.source === 'csv' ? csv.catalogHint : t.catalogDescription}</p>
 			<form class="catalog-search" method="get" action={resolve('/market-data')}>
+				<label>
+					{csv.catalogSource}
+					<select name="source" value={data.source}>
+						{#if data.nativeEnabled}<option value="native">{csv.nativeSource}</option>{/if}
+						<option value="csv">{csv.ownerSource}</option>
+					</select>
+				</label>
 				<label>
 					{t.catalogSearchLabel}
 					<input
@@ -255,10 +271,14 @@
 				</label>
 				<button class="button" type="submit">{t.catalogSearch}</button>
 				{#if data.catalog.query}
-					<a class="button" href={resolve('/market-data')}>{t.catalogClearSearch}</a>
+					<a
+						class="button"
+						href={resolve(data.source === 'csv' ? '/market-data?source=csv' : '/market-data')}
+						>{t.catalogClearSearch}</a
+					>
 				{/if}
 			</form>
-			{#if data.catalog.needsRepair}
+			{#if native && data.catalog.needsRepair}
 				<form
 					method="post"
 					action={resolve(`/market-data?/repair&${catalogParams(data.catalog.page)}`)}
@@ -293,18 +313,29 @@
 		{#if data.instruments.length}
 			<ul class="symbol-list">
 				{#each data.instruments as instrument (instrument.id)}
+					{@const dataset = 'csvMetadata' in instrument ? instrument.csvMetadata : null}
 					{@const latest = latestByInstrument.get(instrument.id)}
 					{@const source =
-						providerNames[instrument.provider as MarketImportProvider] ?? instrument.provider}
+						instrument.provider === 'csv'
+							? csv.ownerSource
+							: (providerNames[instrument.provider as MarketImportProvider] ?? instrument.provider)}
 					<li>
-						<a class="symbol-link" href={resolve('/market-data/[id]', { id: instrument.id })}>
+						<a
+							class="symbol-link"
+							href={resolve(dataset ? '/market-data/csv/[id]' : '/market-data/[id]', {
+								id: instrument.id
+							})}
+						>
 							<div class="symbol-title">
 								<strong>{instrument.symbol}</strong>
-								<span class="small muted">{instrumentName(instrument, locale)}</span>
+								{#if !dataset}<span class="small muted">{instrumentName(instrument, locale)}</span
+									>{/if}
 							</div>
 							<div class="symbol-source">
 								<span>
-									{source} · {instrument.asset === 'index'
+									{source} · {dataset
+										? `${instrument.mic} · ${csv.bases[dataset.basis]} · `
+										: ''}{instrument.asset === 'index'
 										? `${t.indexLabel} · `
 										: ''}{instrument.currency}
 								</span>
@@ -333,7 +364,13 @@
 				<a class="text-link" href={resolve(catalogLink(1))}>{t.catalogFirstPage}</a>
 			</p>
 		{:else}
-			<p class="empty">{data.catalog.query ? t.catalogNoMatches : t.empty}</p>
+			<p class="empty">
+				{data.catalog.query
+					? t.catalogNoMatches
+					: data.source === 'csv'
+						? csv.catalogEmpty
+						: t.empty}
+			</p>
 		{/if}
 		{#if data.catalog.page > 1 || data.catalog.hasNext}
 			<nav class="panel-body catalog-pagination" aria-label={t.catalogPagination}>
@@ -366,6 +403,9 @@
 		grid-template-columns: minmax(0, 400px) minmax(0, 1fr);
 		align-items: start;
 		gap: 16px;
+	}
+	.csv-layout {
+		grid-template-columns: minmax(0, 1fr);
 	}
 	form,
 	fieldset {

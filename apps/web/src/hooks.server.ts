@@ -7,9 +7,10 @@ import {
 	isPrivateAnalysisOwnerPath,
 	isPrivateAnalysisWorkerPath,
 	isPrivateAnalysisWorkerRequest,
+	isPrivateCsvOwnerPath,
 	isPublicAuthRequest,
 	matchesAnalysisWorkerKey,
-	privateAnalysisPageTarget
+	privateOwnerPageTarget
 } from '$lib/server/auth.ts';
 import { PasskeyStore } from '$lib/server/passkeys.ts';
 import { isLocale, isTheme, localeCookie, themeCookie } from '$lib/server/preferences.ts';
@@ -73,7 +74,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 		return secureResponse(await resolve(event));
 	}
 	const privateAnalysisOwner = isPrivateAnalysisOwnerPath(url.pathname);
-	if (privateAnalysisOwner && !authOrigin)
+	const privateCsvOwner = isPrivateCsvOwnerPath(request.method, url);
+	const privateOwner = privateAnalysisOwner || privateCsvOwner;
+	if (privateOwner && !authOrigin)
 		return deny(403, 'authentication_required', 'Passkey sign-in required');
 	if (authOrigin) {
 		if (authOrigin.origin !== url.origin)
@@ -81,7 +84,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 		const passkeyRequest =
 			isPasskeyEntryRequest(request.method, url.pathname) ||
 			(request.method === 'POST' && url.pathname === '/api/v1/auth/logout');
-		if (!privateAnalysisOwner && !passkeyRequest && env?.FIXTURE_MODE !== 'enabled')
+		if (!privateOwner && !passkeyRequest && env?.FIXTURE_MODE !== 'enabled')
 			return deny(403, 'fixture_disabled', 'Fixture mode is unavailable');
 	} else if (!isFixtureRequest(url, env?.FIXTURE_MODE, event.getClientAddress())) {
 		return deny(
@@ -94,7 +97,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 		return deny(
 			503,
 			'storage_unavailable',
-			privateAnalysisOwner ? 'Analysis storage is unavailable' : 'Fixture bindings are unavailable'
+			privateOwner ? 'Private storage is unavailable' : 'Fixture bindings are unavailable'
 		);
 	}
 	if (!safeMethods.has(request.method)) {
@@ -115,9 +118,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 		}
 		if (!event.locals.passkeySession && !isPublicAuthRequest(request.method, url.pathname)) {
 			if (api) return deny(401, 'authentication_required', 'Sign in to continue');
-			const target = privateAnalysisOwner
-				? privateAnalysisPageTarget(url.pathname + url.search)
-				: null;
+			const target = privateOwner ? privateOwnerPageTarget(url.pathname + url.search) : null;
 			const location = target ? `/login?${new URLSearchParams({ returnTo: target })}` : '/login';
 			return secureResponse(new Response(null, { status: 303, headers: { location } }));
 		}
