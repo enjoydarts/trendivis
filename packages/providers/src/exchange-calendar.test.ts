@@ -90,3 +90,46 @@ test('unknown or invalid ranges cannot be mistaken for covered holidays', () => 
 	assert.equal(exchangeSessions('JP', '2026-02-30', '2026-03-02'), null);
 	assert.equal(exchangeSessions('JP', '2026-03-02', '2026-03-01'), null);
 });
+
+test('explicit yearly calendars extend coverage and control holidays and early closes', () => {
+	const years = {
+		US: [
+			{ year: 2027, holidays: [], earlyCloses: {} },
+			{ year: 2028, holidays: ['2028-01-03'], earlyCloses: { '2028-11-24': '13:00' } }
+		],
+		JP: [{ year: 2028, holidays: ['2028-01-03'], earlyCloses: { '2028-12-29': '12:30' } }]
+	} as const;
+	assert.deepEqual(exchangeCalendarCoverage('US', years), {
+		from: '2025-01-01',
+		to: '2028-12-31'
+	});
+	assert.equal(exchangeSessions('US', '2028-01-03', '2028-01-04', years)?.length, 1);
+	assert.equal(exchangeSessions('US', '2028-01-04', '2028-01-04', years)?.[0]?.weekStart, true);
+	assert.equal(
+		exchangeSessions('US', '2028-11-24', '2028-11-24', years)?.[0]?.closesAt,
+		'2028-11-24T18:00:00.000Z'
+	);
+	assert.equal(
+		exchangeSessions('US', '2027-11-26', '2027-11-26', years)?.[0]?.closesAt,
+		'2027-11-26T21:00:00.000Z'
+	);
+	assert.equal(
+		exchangeSessions('JP', '2028-12-29', '2028-12-29', years)?.[0]?.closesAt,
+		'2028-12-29T03:30:00.000Z'
+	);
+	assert.equal(exchangeSessions('US', '2027-12-24', '2027-12-24', years)?.length, 1);
+});
+
+test('calendar years after a missing year do not create gap coverage', () => {
+	const years = {
+		US: [
+			{ year: 2028, holidays: [], earlyCloses: {} },
+			{ year: 2030, holidays: [], earlyCloses: {} }
+		]
+	} as const;
+	assert.deepEqual(exchangeCalendarCoverage('US', years), {
+		from: '2025-01-01',
+		to: '2028-12-31'
+	});
+	assert.equal(exchangeSessions('US', '2029-01-02', '2029-01-02', years), null);
+});

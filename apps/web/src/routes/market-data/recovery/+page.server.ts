@@ -18,8 +18,14 @@ function access(event: RequestEvent) {
 	const origin = event.locals.authOrigin?.origin;
 	if (event.url.origin !== origin) error(403, 'Use the configured installation URL');
 	const config = dailyScanConfig(env.MARKET_SCAN_MODE);
-	const scope = config ? dailyRecoveryScope(config) : null;
-	return { env, origin, scope };
+	const scope =
+		config &&
+		(config.mode !== 'fixture' ||
+			(env.INSIGHTS_MODE !== 'private' && env.FIXTURE_MODE === 'enabled'))
+			? dailyRecoveryScope(config)
+			: null;
+	const historyScope = scope ?? { mode: 'live' as const };
+	return { env, origin, scope, historyScope };
 }
 
 async function readTarget(request: Request) {
@@ -48,16 +54,15 @@ function encodeCursor({ failedAt, jobId, generation }: DailyRecoveryCursor) {
 }
 
 export const load: PageServerLoad = async (event) => {
-	const { env, scope } = access(event);
+	const { env, scope, historyScope } = access(event);
 	const cursor = readCursor(event.url);
 	const store = new MarketDailyRecoveryStore(env.DB);
-	const failures = await store.list(undefined, pageSize + 1, cursor).catch(() => {
+	const failures = await store.list(historyScope, pageSize + 1, cursor).catch(() => {
 		error(503, 'Daily collection history is unavailable');
 	});
 	return {
 		mode: scope?.mode ?? ('disabled' as const),
 		provider: scope?.provider,
-		nativeEnabled: env.FIXTURE_MODE === 'enabled',
 		before: cursor && encodeCursor(cursor),
 		next: failures.length > pageSize ? encodeCursor(failures[pageSize - 1]) : undefined,
 		failures: failures

@@ -52,7 +52,11 @@
 			} else {
 				await signInWithPasskey();
 			}
-			await goto(resolve(data.returnTo ?? '/'), { invalidateAll: true, replaceState: true });
+			// The server has already validated the complete path and its query string.
+			await goto(resolve(...([data.returnTo ?? '/'] as Parameters<typeof resolve>)), {
+				invalidateAll: true,
+				replaceState: true
+			});
 		} catch (error) {
 			errorMessage = passkeyErrorMessage(error, data.locale);
 			await invalidateAll();

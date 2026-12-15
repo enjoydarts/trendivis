@@ -2,6 +2,16 @@ import type { Market, Session } from '@trendivis/contracts';
 import { isTradingMonthBoundary, marketConfig } from './calendar.ts';
 import { isProviderSession } from './live-http.ts';
 
+export interface ExchangeCalendarYear {
+	year: number;
+	/** Complete authoritative holiday list for this market year. */
+	holidays: readonly string[];
+	/** Complete authoritative early-close map, keyed by ISO date and valued as local HH:MM. */
+	earlyCloses: Readonly<Record<string, string>>;
+}
+
+export type ExchangeCalendarYears = Partial<Record<Market, readonly ExchangeCalendarYear[]>>;
+
 const coverage = {
 	US: { from: '2025-01-01', to: '2027-12-31' },
 	JP: { from: '2025-01-01', to: '2027-12-31' }
@@ -118,33 +128,125 @@ const usEarlyCloses = new Set([
 	'2027-11-26'
 ]);
 
-function isExchangeDay(market: Market, date: Date): boolean {
-	const weekday = date.getUTCDay();
-	return weekday >= 1 && weekday <= 5 && !closures[market].has(date.toISOString().slice(0, 10));
+type YearCalendar = {
+	holidays: ReadonlySet<string>;
+	earlyCloses: ReadonlyMap<string, string>;
+};
+
+function validCalendarDate(value: string, year: number): boolean {
+	return (
+		/^\d{4}-\d{2}-\d{2}$/.test(value) &&
+		value.startsWith(`${year}-`) &&
+		Number.isFinite(Date.parse(`${value}T00:00:00Z`)) &&
+		new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value
+	);
 }
 
-function isWeekBoundary(market: Market, date: Date, step: -1 | 1): boolean {
+function calendarOverrides(market: Market, years?: ExchangeCalendarYears) {
+	const result = new Map<number, YearCalendar>();
+	for (const entry of years?.[market] ?? []) {
+		if (
+			!Number.isInteger(entry.year) ||
+			entry.year < 1000 ||
+			entry.year > 9998 ||
+			result.has(entry.year)
+		)
+			throw new RangeError('Invalid or duplicate exchange calendar year');
+		const holidays = new Set<string>();
+		for (const holiday of entry.holidays) {
+			if (!validCalendarDate(holiday, entry.year) || holidays.has(holiday))
+				throw new RangeError('Invalid or duplicate exchange holiday');
+			holidays.add(holiday);
+		}
+		const earlyCloses = new Map<string, string>();
+		for (const [date, close] of Object.entries(entry.earlyCloses)) {
+			const weekday = validCalendarDate(date, entry.year)
+				? new Date(`${date}T00:00:00Z`).getUTCDay()
+				: 0;
+			if (
+				weekday < 1 ||
+				weekday > 5 ||
+				holidays.has(date) ||
+				!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(close) ||
+				close <= marketConfig[market].open ||
+				close >= marketConfig[market].close
+			)
+				throw new RangeError('Invalid exchange early close');
+			earlyCloses.set(date, close);
+		}
+		result.set(entry.year, { holidays, earlyCloses });
+	}
+	return result;
+}
+
+function resolvedCoverage(market: Market, overrides: ReadonlyMap<number, YearCalendar>) {
+	let from: string = coverage[market].from;
+	let to: string = coverage[market].to;
+	for (;;) {
+		const previous = Number(from.slice(0, 4)) - 1;
+		if (!overrides.has(previous)) break;
+		from = `${previous}-01-01`;
+	}
+	for (;;) {
+		const next = Number(to.slice(0, 4)) + 1;
+		if (!overrides.has(next)) break;
+		to = `${next}-12-31`;
+	}
+	return { from, to };
+}
+
+function isExchangeDay(
+	market: Market,
+	date: Date,
+	overrides: ReadonlyMap<number, YearCalendar>
+): boolean {
+	const weekday = date.getUTCDay();
+	const dateKey = date.toISOString().slice(0, 10);
+	const year = overrides.get(date.getUTCFullYear());
+	return (
+		weekday >= 1 &&
+		weekday <= 5 &&
+		!(year ? year.holidays.has(dateKey) : closures[market].has(dateKey))
+	);
+}
+
+function isWeekBoundary(
+	market: Market,
+	date: Date,
+	step: -1 | 1,
+	overrides: ReadonlyMap<number, YearCalendar>
+): boolean {
 	// The first covered US week includes regular sessions on December 30 and 31, 2024.
 	const other = new Date(date);
 	for (let day = date.getUTCDay() + step; day >= 1 && day <= 5; day += step) {
 		other.setUTCDate(other.getUTCDate() + step);
-		if (isExchangeDay(market, other)) return false;
+		if (isExchangeDay(market, other, overrides)) return false;
 	}
 	return true;
 }
 
-export function exchangeCalendarCoverage(market: Market): { from: string; to: string } {
-	return { ...coverage[market] };
+export function exchangeCalendarCoverage(
+	market: Market,
+	years?: ExchangeCalendarYears
+): { from: string; to: string } {
+	return resolvedCoverage(market, calendarOverrides(market, years));
 }
 
 /** Inclusive exchange-local dates. A null result means the complete range is unavailable. */
-export function exchangeSessions(market: Market, from: string, to: string): Session[] | null {
+export function exchangeSessions(
+	market: Market,
+	from: string,
+	to: string,
+	years?: ExchangeCalendarYears
+): Session[] | null {
+	const overrides = calendarOverrides(market, years);
+	const available = resolvedCoverage(market, overrides);
 	if (
 		!isProviderSession(from) ||
 		!isProviderSession(to) ||
 		from > to ||
-		from < coverage[market].from ||
-		to > coverage[market].to
+		from < available.from ||
+		to > available.to
 	) {
 		return null;
 	}
@@ -155,22 +257,27 @@ export function exchangeSessions(market: Market, from: string, to: string): Sess
 	});
 	const sessions: Session[] = [];
 	const end = new Date(to);
-	const isTradingDay = (date: Date) => isExchangeDay(market, date);
+	const isTradingDay = (date: Date) => isExchangeDay(market, date, overrides);
 	for (const date = new Date(from); date <= end; date.setUTCDate(date.getUTCDate() + 1)) {
-		if (!isExchangeDay(market, date)) continue;
+		if (!isExchangeDay(market, date, overrides)) continue;
 		const dateKey = date.toISOString().slice(0, 10);
 		// New York offsets are constant during each trading day; Tokyo uses JST year-round.
 		const noon = new Date(`${dateKey}T12:00:00Z`);
 		const zone = offsetFormat.formatToParts(noon).find((part) => part.type === 'timeZoneName');
 		const offset = zone?.value.replace('GMT', '');
 		if (!offset) throw new Error('Exchange offset unavailable');
-		const close = market === 'US' && usEarlyCloses.has(dateKey) ? '13:00' : config.close;
+		const year = overrides.get(date.getUTCFullYear());
+		const close = year
+			? (year.earlyCloses.get(dateKey) ?? config.close)
+			: market === 'US' && usEarlyCloses.has(dateKey)
+				? '13:00'
+				: config.close;
 		sessions.push({
 			date: dateKey,
 			opensAt: new Date(`${dateKey}T${config.open}:00${offset}`).toISOString(),
 			closesAt: new Date(`${dateKey}T${close}:00${offset}`).toISOString(),
-			weekStart: isWeekBoundary(market, date, -1),
-			weekEnd: isWeekBoundary(market, date, 1),
+			weekStart: isWeekBoundary(market, date, -1, overrides),
+			weekEnd: isWeekBoundary(market, date, 1, overrides),
 			monthStart: isTradingMonthBoundary(date, -1, isTradingDay),
 			monthEnd: isTradingMonthBoundary(date, 1, isTradingDay)
 		});

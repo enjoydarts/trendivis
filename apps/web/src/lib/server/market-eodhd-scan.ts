@@ -19,6 +19,7 @@ interface EodhdScanOptions {
 	vault: Pick<MarketVault, 'read'>;
 	budget: MarketRequestBudget & Pick<MarketBudget, 'status'>;
 	generation?: number;
+	missingBenchmarkRetryAt?: number;
 	fetch?: typeof fetch;
 	now?: () => Date;
 }
@@ -31,7 +32,12 @@ type EodhdScanJob = Pick<
 export type EodhdScanResult =
 	| { status: 'success'; cursor: null }
 	| { status: 'deferred'; availableAt: number }
-	| { status: 'failure'; errorCode: MarketDailyScanErrorCode; retryable: boolean };
+	| {
+			status: 'failure';
+			errorCode: MarketDailyScanErrorCode;
+			retryable: boolean;
+			retryAfterMs?: number;
+	  };
 
 const maxCalls = 2;
 
@@ -67,6 +73,7 @@ export async function runEodhdScanStep(
 		vault,
 		budget,
 		generation = 0,
+		missingBenchmarkRetryAt,
 		fetch: fetchImpl = globalThis.fetch,
 		now = () => new Date()
 	}: EodhdScanOptions
@@ -156,6 +163,12 @@ export async function runEodhdScanStep(
 			error.code,
 			error.code === 'transport_error' || status === 429 || (status >= 500 && status < 600)
 		);
+	}
+
+	if (!history.bars.length && missingBenchmarkRetryAt !== undefined) {
+		const remaining = missingBenchmarkRetryAt - now().getTime();
+		if (remaining > 0)
+			return { status: 'failure', errorCode: 'no_data', retryable: true, retryAfterMs: remaining };
 	}
 
 	try {

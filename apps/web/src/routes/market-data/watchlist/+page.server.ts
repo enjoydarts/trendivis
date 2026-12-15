@@ -9,7 +9,10 @@ export const load: PageServerLoad = async (event) => {
 	try {
 		const [entries, scans] = await Promise.all([
 			new MarketWatchlistStore(env.DB).list(),
-			new MarketDailyScanStore(env.DB).listRecent({ limit: 10 })
+			new MarketDailyScanStore(env.DB).listRecent({
+				limit: 10,
+				mode: env.INSIGHTS_MODE === 'private' ? 'live' : undefined
+			})
 		]);
 		return {
 			entries,

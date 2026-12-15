@@ -18,10 +18,23 @@ declare global {
 		interface PageData {
 			locale: Locale;
 			theme: Theme;
+			logoDevPublishableKey?: string;
 		}
 
 		interface Platform {
-			env: Cloudflare.Env & AuthBindings & MarketBudgetConfig;
+			ctx?: ExecutionContext;
+			env: Cloudflare.Env &
+				AuthBindings &
+				MarketBudgetConfig & {
+					INSIGHTS_MODE?: string;
+					INSIGHTS_EODHD_MODE?: string;
+					INSIGHTS_US_LIVE_MODE?: string;
+					LOGO_DEV_PUBLISHABLE_KEY?: string;
+					US_INSIGHTS?: Queue<{ session: string }>;
+					TRENDIVIS_OPENAI_KEY?: string;
+					TRENDIVIS_ANTHROPIC_KEY?: string;
+					TRENDIVIS_OPENROUTER_KEY?: string;
+				};
 		}
 	}
 }

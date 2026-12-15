@@ -41,7 +41,12 @@ function decimalField(value: string) {
 	return value === '' ? undefined : /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : value;
 }
 
+function keepFixtureAnalysisInDemo(platform: App.Platform | undefined) {
+	if (platform?.env.INSIGHTS_MODE === 'private') redirect(303, '/discover');
+}
+
 export const load: PageServerLoad = async ({ platform, url }) => {
+	keepFixtureAnalysisInDemo(platform);
 	const service = workspaceFor(platform);
 	const market = url.searchParams.get('market') === 'US' ? 'US' : 'JP';
 	const rawSession = url.searchParams.get('session') ?? '';
@@ -143,6 +148,7 @@ export const load: PageServerLoad = async ({ platform, url }) => {
 
 export const actions = {
 	enqueue: async ({ platform, request }) => {
+		keepFixtureAnalysisInDemo(platform);
 		try {
 			const { market, session } = context(await request.formData());
 			await workspaceFor(platform).enqueue(market, session);
@@ -152,6 +158,7 @@ export const actions = {
 		}
 	},
 	saveScreen: async ({ platform, request }) => {
+		keepFixtureAnalysisInDemo(platform);
 		const form = await request.formData();
 		try {
 			const market = marketOf(form.get('market'));
@@ -167,6 +174,7 @@ export const actions = {
 		}
 	},
 	backtest: async ({ platform, request, url }) => {
+		keepFixtureAnalysisInDemo(platform);
 		const query = new URLSearchParams(url.searchParams);
 		const form = await request.formData();
 		const holdoutForm = form.get('holdout') === 'true' ? holdoutFields(form) : null;

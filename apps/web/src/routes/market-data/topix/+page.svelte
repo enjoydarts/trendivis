@@ -49,10 +49,7 @@
 
 <svelte:head><title>{t.title} · Trendivis</title></svelte:head>
 
-<a
-	class="text-link breadcrumb"
-	href={resolve(data.nativeEnabled ? '/market-data' : '/market-data?source=csv')}
->
+<a class="text-link breadcrumb" href={resolve('/market-data')}>
 	<Icon name="back" size={16} />
 	{t.back}
 </a>

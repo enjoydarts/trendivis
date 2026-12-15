@@ -20,10 +20,12 @@
 	let scheduled = $derived(data.scheduled);
 	let outcomes = $derived(data.outcomes);
 	let research = $derived(data.research);
+	let researchAvailable = $derived(data.researchAvailable);
 	let report = $derived(research?.report);
 	let pendingAvailability = $derived(new Set(research?.pendingAvailabilityInstrumentIds));
 	let researchColumn = $derived(
-		publication?.rankings.some(({ researchEligible, reviewed }) => researchEligible || reviewed)
+		researchAvailable &&
+			publication?.rankings.some(({ researchEligible, reviewed }) => researchEligible || reviewed)
 	);
 	let command = $derived(run ? 'pnpm analysis:private --run ' + run.runKey : '');
 	let copyFeedback: 'copied' | 'copyManually' | null = $state(null);
@@ -484,10 +486,10 @@
 				<input type="hidden" name="preparation" value={data.selected.preparationId} />
 			{/if}
 			{#if data.selected.runKey}<input type="hidden" name="run" value={data.selected.runKey} />{/if}
-			{#if data.selected.research}
+			{#if researchAvailable && data.selected.research}
 				<input type="hidden" name="research" value={data.selected.research} />
 			{/if}
-			{#if data.selected.researchRun}
+			{#if researchAvailable && data.selected.researchRun}
 				<input type="hidden" name="researchRun" value={data.selected.researchRun} />
 			{/if}
 			{#if data.selected.exclusionsAfter !== null}
@@ -780,172 +782,174 @@
 		</div>
 	</section>
 
-	<section class="panel" aria-labelledby="watchlist-research">
-		<div class="panel-head">
-			<h2 id="watchlist-research">{t.researchTitle}</h2>
-			{#if research}<span class="small">{research.enabled ? t.researchOn : t.researchOff}</span
-				>{/if}
-		</div>
-		<div class="panel-body controls">
-			{#if form?.researchError}<p class="negative" role="alert">
-					{t.researchErrors[form.researchError]}
-				</p>{/if}
-			{#if research}
-				<p>{t.researchDescription}</p>
-				<form
-					class="actions"
-					method="post"
-					action={action('researchSettings') + '#watchlist-research'}
-				>
-					<label class="research-checkbox">
-						<input name="enabled" type="checkbox" value="true" checked={research.enabled} />
-						{t.researchEnable}
-					</label>
-					<label>
-						{t.researchMonthlyLimit}
-						<input
-							name="monthlyLimit"
-							type="number"
-							min="1"
-							max={data.researchMonthlyMax}
-							step="1"
-							value={research.monthlyUsage.limit}
-						/>
-					</label>
-					<button class="button" type="submit">{t.saveResearch}</button>
-				</form>
-				<dl class="metrics">
-					<div>
-						<dt>{t.researchDailyUsage}</dt>
-						<dd>{number(research.usage.used, locale)} / {number(research.usage.limit, locale)}</dd>
-					</div>
-					<div>
-						<dt>{t.researchMonthlyUsage}</dt>
-						<dd>
-							{number(research.monthlyUsage.used, locale)} / {number(
-								research.monthlyUsage.limit,
-								locale
-							)}
-						</dd>
-					</div>
-				</dl>
-				{#if report}
-					<article class="research-report" aria-labelledby="watchlist-research-report">
-						<div class="actions research-report-heading">
-							<h3 id="watchlist-research-report">
-								{t.researchReport} · {symbolOf(report.instrumentId)}
-							</h3>
-							{#if data.selected.research}
-								<a
-									class="text-link"
-									href={resolve(
-										`/market-data/watchlist/analysis?${researchParams()}#watchlist-research`
-									)}
-								>
-									{t.showLatestResearch}
-								</a>
-							{/if}
+	{#if researchAvailable}<section class="panel" aria-labelledby="watchlist-research">
+			<div class="panel-head">
+				<h2 id="watchlist-research">{t.researchTitle}</h2>
+				{#if research}<span class="small">{research.enabled ? t.researchOn : t.researchOff}</span
+					>{/if}
+			</div>
+			<div class="panel-body controls">
+				{#if form?.researchError}<p class="negative" role="alert">
+						{t.researchErrors[form.researchError]}
+					</p>{/if}
+				{#if research}
+					<p>{t.researchDescription}</p>
+					<form
+						class="actions"
+						method="post"
+						action={action('researchSettings') + '#watchlist-research'}
+					>
+						<label class="research-checkbox">
+							<input name="enabled" type="checkbox" value="true" checked={research.enabled} />
+							{t.researchEnable}
+						</label>
+						<label>
+							{t.researchMonthlyLimit}
+							<input
+								name="monthlyLimit"
+								type="number"
+								min="1"
+								max={data.researchMonthlyMax}
+								step="1"
+								value={research.monthlyUsage.limit}
+							/>
+						</label>
+						<button class="button" type="submit">{t.saveResearch}</button>
+					</form>
+					<dl class="metrics">
+						<div>
+							<dt>{t.researchDailyUsage}</dt>
+							<dd>
+								{number(research.usage.used, locale)} / {number(research.usage.limit, locale)}
+							</dd>
 						</div>
-						{#if publication?.runKey !== report.runKey}
-							<p class="small muted">{t.researchOtherRanking}</p>
-						{/if}
-						<dl class="metrics">
-							<div>
-								<dt>{t.session}</dt>
-								<dd><time datetime={report.session}>{report.session}</time></dd>
+						<div>
+							<dt>{t.researchMonthlyUsage}</dt>
+							<dd>
+								{number(research.monthlyUsage.used, locale)} / {number(
+									research.monthlyUsage.limit,
+									locale
+								)}
+							</dd>
+						</div>
+					</dl>
+					{#if report}
+						<article class="research-report" aria-labelledby="watchlist-research-report">
+							<div class="actions research-report-heading">
+								<h3 id="watchlist-research-report">
+									{t.researchReport} · {symbolOf(report.instrumentId)}
+								</h3>
+								{#if data.selected.research}
+									<a
+										class="text-link"
+										href={resolve(
+											`/market-data/watchlist/analysis?${researchParams()}#watchlist-research`
+										)}
+									>
+										{t.showLatestResearch}
+									</a>
+								{/if}
 							</div>
-							<div>
-								<dt>{t.researchAssessmentLabel}</dt>
-								<dd>{t.researchAssessment[report.output.assessment]}</dd>
-							</div>
-						</dl>
-						<p>{report.output.summary}</p>
-						{#each reportSections as section (section)}
-							{#if report.output[section].length}
-								<div>
-									<h4>{t.researchSections[section]}</h4>
-									<ul class="report-factors">
-										{#each report.output[section] as factor, index (`${factor}:${index}`)}
-											<li>{factor}</li>
-										{/each}
-									</ul>
-								</div>
+							{#if publication?.runKey !== report.runKey}
+								<p class="small muted">{t.researchOtherRanking}</p>
 							{/if}
-						{/each}
-						{#if report.output.evidence_ids.length}
-							<details>
-								<summary>{t.researchEvidence}</summary>
-								<dl class="research-evidence">
-									{#each report.evidence.filter( ({ id }) => report.output.evidence_ids.includes(id) ) as evidence (evidence.id)}
-										<div>
-											<dt><code>{evidence.id}</code></dt>
-											{#if evidence.kind === 'feature'}
-												<dd>
-													{evidence.feature} · {number(evidence.value, locale, 3)}
-													{t.researchUnit[evidence.unit]}
-												</dd>
-											{:else if evidence.kind === 'signal'}
-												<dd>
-													{strategyLabels[locale][evidence.strategyId]} · {directionLabel(
-														evidence.direction
-													)}
-												</dd>
-											{:else}
-												<dd>
-													{t.researchScoreGroups[evidence.group]} · {number(
-														evidence.value,
-														locale,
-														2
-													)}
-												</dd>
-											{/if}
-										</div>
-									{/each}
-								</dl>
-							</details>
-						{/if}
-						<details>
-							<summary>{t.researchAudit}</summary>
-							<dl class="research-evidence">
+							<dl class="metrics">
 								<div>
-									<dt>{t.researchRunId}</dt>
-									<dd class="run-key"><code>{report.runKey}</code></dd>
+									<dt>{t.session}</dt>
+									<dd><time datetime={report.session}>{report.session}</time></dd>
 								</div>
 								<div>
-									<dt>{t.researchSource}</dt>
-									<dd>{report.source}</dd>
-								</div>
-								<div>
-									<dt>{report.availableAt ? a.availableAt : t.researchCreatedAt}</dt>
-									<dd>
-										<time datetime={report.availableAt ?? report.createdAt}>
-											{localDateTime(report.availableAt ?? report.createdAt, timeZone, locale)}
-										</time>
-									</dd>
-								</div>
-								<div>
-									<dt>{a.model}</dt>
-									<dd><code>{report.modelId}</code></dd>
-								</div>
-								<div>
-									<dt>{a.prompt}</dt>
-									<dd><code>{report.promptVersion}</code></dd>
-								</div>
-								<div>
-									<dt>{t.researchInput}</dt>
-									<dd class="run-key"><code>{report.inputHash}</code></dd>
+									<dt>{t.researchAssessmentLabel}</dt>
+									<dd>{t.researchAssessment[report.output.assessment]}</dd>
 								</div>
 							</dl>
-						</details>
-					</article>
-				{:else}
-					<p class="small muted">{t.noResearchReport}</p>
+							<p>{report.output.summary}</p>
+							{#each reportSections as section (section)}
+								{#if report.output[section].length}
+									<div>
+										<h4>{t.researchSections[section]}</h4>
+										<ul class="report-factors">
+											{#each report.output[section] as factor, index (`${factor}:${index}`)}
+												<li>{factor}</li>
+											{/each}
+										</ul>
+									</div>
+								{/if}
+							{/each}
+							{#if report.output.evidence_ids.length}
+								<details>
+									<summary>{t.researchEvidence}</summary>
+									<dl class="research-evidence">
+										{#each report.evidence.filter( ({ id }) => report.output.evidence_ids.includes(id) ) as evidence (evidence.id)}
+											<div>
+												<dt><code>{evidence.id}</code></dt>
+												{#if evidence.kind === 'feature'}
+													<dd>
+														{evidence.feature} · {number(evidence.value, locale, 3)}
+														{t.researchUnit[evidence.unit]}
+													</dd>
+												{:else if evidence.kind === 'signal'}
+													<dd>
+														{strategyLabels[locale][evidence.strategyId]} · {directionLabel(
+															evidence.direction
+														)}
+													</dd>
+												{:else}
+													<dd>
+														{t.researchScoreGroups[evidence.group]} · {number(
+															evidence.value,
+															locale,
+															2
+														)}
+													</dd>
+												{/if}
+											</div>
+										{/each}
+									</dl>
+								</details>
+							{/if}
+							<details>
+								<summary>{t.researchAudit}</summary>
+								<dl class="research-evidence">
+									<div>
+										<dt>{t.researchRunId}</dt>
+										<dd class="run-key"><code>{report.runKey}</code></dd>
+									</div>
+									<div>
+										<dt>{t.researchSource}</dt>
+										<dd>{report.source}</dd>
+									</div>
+									<div>
+										<dt>{report.availableAt ? a.availableAt : t.researchCreatedAt}</dt>
+										<dd>
+											<time datetime={report.availableAt ?? report.createdAt}>
+												{localDateTime(report.availableAt ?? report.createdAt, timeZone, locale)}
+											</time>
+										</dd>
+									</div>
+									<div>
+										<dt>{a.model}</dt>
+										<dd><code>{report.modelId}</code></dd>
+									</div>
+									<div>
+										<dt>{a.prompt}</dt>
+										<dd><code>{report.promptVersion}</code></dd>
+									</div>
+									<div>
+										<dt>{t.researchInput}</dt>
+										<dd class="run-key"><code>{report.inputHash}</code></dd>
+									</div>
+								</dl>
+							</details>
+						</article>
+					{:else}
+						<p class="small muted">{t.noResearchReport}</p>
+					{/if}
+				{:else if !form?.researchError}
+					<p class="small muted">{t.researchErrors.research_unavailable}</p>
 				{/if}
-			{:else if !form?.researchError}
-				<p class="small muted">{t.researchErrors.research_unavailable}</p>
-			{/if}
-		</div>
-	</section>
+			</div>
+		</section>{/if}
 </div>
 
 <style>

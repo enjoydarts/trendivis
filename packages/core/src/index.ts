@@ -71,3 +71,5 @@ export {
 	V03_NOTIFICATION_COOLDOWN_SESSIONS
 } from './v03-notifications.ts';
 export type { V03NotificationPreview } from './v03-notifications.ts';
+export * from './insights.ts';
+export { insightsSectorName } from './insights-sectors.ts';

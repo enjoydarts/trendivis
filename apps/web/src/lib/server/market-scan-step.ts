@@ -1,3 +1,5 @@
+import { exchangeSessions, type ExchangeCalendarYears } from '@trendivis/providers';
+import { usBenchmarkSymbol } from './insights/us-benchmark.ts';
 import {
 	jquantsPacingLimit,
 	MarketBudget,
@@ -18,6 +20,9 @@ export interface MarketScanStepEnv extends MarketBudgetConfig {
 	MARKET_DATA_VAULT_KEY?: string;
 	MARKET_BACKFILL_MODE?: string;
 	MARKET_TOPIX_MODE?: string;
+	INSIGHTS_MODE?: string;
+	INSIGHTS_EODHD_MODE?: string;
+	calendarYears?: ExchangeCalendarYears;
 }
 
 export async function advanceMarketScanStep(
@@ -47,6 +52,12 @@ export async function advanceMarketScanStep(
 		};
 	}
 	const vault = new MarketVault(env.DB, key);
+	const benchmarkClose =
+		step.symbol === usBenchmarkSymbol &&
+		env.INSIGHTS_MODE === 'private' &&
+		env.INSIGHTS_EODHD_MODE === 'bulk'
+			? exchangeSessions('US', job.sessionDate, job.sessionDate, env.calendarYears)?.[0]?.closesAt
+			: undefined;
 	const outcome =
 		job.provider === 'jquants'
 			? await runJQuantsScanStep(job, step, leaseToken, {
@@ -57,6 +68,9 @@ export async function advanceMarketScanStep(
 			: await runEodhdScanStep(job, step, {
 					store: new MarketImportStore(env.DB, env.HISTORY),
 					generation,
+					missingBenchmarkRetryAt: benchmarkClose
+						? Date.parse(benchmarkClose) + 18 * 3_600_000
+						: undefined,
 					vault,
 					budget
 				});

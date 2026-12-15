@@ -41,7 +41,10 @@ const prices = [
 ];
 const mockKey = 'fake-credential';
 
-function mockProvider(priceResponse: () => Response = () => Response.json(prices)) {
+function mockProvider(
+	priceResponse: () => Response = () => Response.json(prices),
+	listings = listing
+) {
 	const calls: URL[] = [];
 	let reads = 0;
 	return {
@@ -68,7 +71,7 @@ function mockProvider(priceResponse: () => Response = () => Response.json(prices
 					assert.equal(init?.redirect, 'manual');
 					assert.equal(requestUrl.searchParams.get('api_token'), mockKey);
 					return requestUrl.pathname.startsWith('/api/exchange-symbol-list/')
-						? Response.json(listing)
+						? Response.json(listings)
 						: priceResponse();
 				}
 			};
@@ -150,6 +153,38 @@ test('records an empty result and avoids another request on a duplicate delivery
 	assert.equal(provider.calls.length, 2);
 	assert.equal((await store.listImports())[0].received, 0);
 	assert.equal(await store.history('eodhd:US:AAPL'), null);
+});
+
+test('an unpublished benchmark retries the same trading date the following morning', async () => {
+	const indexListing = [
+		{ Code: 'GSPC', Name: 'S&P 500', Exchange: 'INDX', Currency: 'USD', Type: 'Index' }
+	];
+	let published = false;
+	let instant = new Date('2026-08-21T20:30:00Z');
+	const retryAt = Date.parse('2026-08-22T14:00:00Z');
+	const provider = mockProvider(() => Response.json(published ? prices : []), indexListing);
+	const indexStep = { ...step, symbol: 'GSPC.INDX' };
+	const options = { ...provider.options, now: () => instant, missingBenchmarkRetryAt: retryAt };
+	assert.deepEqual(await runEodhdScanStep(job, indexStep, options), {
+		status: 'failure',
+		errorCode: 'no_data',
+		retryable: true,
+		retryAfterMs: retryAt - instant.getTime()
+	});
+	assert.deepEqual(await store.listImports(), []);
+	published = true;
+	instant = new Date(retryAt);
+	assert.deepEqual(await runEodhdScanStep(job, indexStep, options), {
+		status: 'success',
+		cursor: null
+	});
+	assert.equal((await store.history('eodhd:INDX:GSPC'))?.bars[0]?.session, job.sessionDate);
+	assert.deepEqual(
+		provider.calls
+			.filter((url) => url.pathname === '/api/eod/GSPC.INDX')
+			.map((url) => url.searchParams.get('from')),
+		[job.sessionDate, job.sessionDate]
+	);
 });
 
 test('an operator replay can replace an earlier empty result and reuse the recovered price', async () => {

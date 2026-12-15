@@ -34,6 +34,11 @@ const responseLimit = 16 * 1024 * 1024;
 const requestTimeout = 15_000;
 const redirectStatuses = new Set([301, 302, 303, 307, 308]);
 
+export interface MarketDataResponseOptions {
+	responseType?: 'json' | 'text';
+	timeoutMs?: number;
+}
+
 export function isProviderSession(value: unknown): value is string {
 	if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(value) || value.startsWith('0000-')) {
 		return false;
@@ -43,7 +48,12 @@ export function isProviderSession(value: unknown): value is string {
 }
 
 async function boundedJson(response: Response): Promise<unknown> {
-	if (!response.body) throw new Error('Empty JSON response');
+	const text = await boundedText(response);
+	return JSON.parse(text);
+}
+
+async function boundedText(response: Response): Promise<string> {
+	if (!response.body) throw new Error('Empty provider response');
 	const reader = response.body.getReader();
 	const decoder = new TextDecoder('utf-8', { fatal: true });
 	let size = 0;
@@ -59,7 +69,7 @@ async function boundedJson(response: Response): Promise<unknown> {
 			}
 			data += decoder.decode(part.value, { stream: true });
 		}
-		return JSON.parse(data + decoder.decode());
+		return data + decoder.decode();
 	} finally {
 		reader.releaseLock();
 	}
@@ -75,7 +85,11 @@ export function marketDataRequest(
 		throw new ProviderError(provider, 'invalid_request', 'Use a request budget from 1 to 1000');
 	}
 	let used = 0;
-	return async (url: URL, headers?: HeadersInit): Promise<unknown> => {
+	return async (
+		url: URL,
+		headers?: HeadersInit,
+		options: MarketDataResponseOptions = {}
+	): Promise<unknown | string> => {
 		if (url.origin !== origin || url.protocol !== 'https:' || url.username || url.password) {
 			throw new ProviderError(provider, 'invalid_request', 'Use the configured provider endpoint');
 		}
@@ -90,7 +104,7 @@ export function marketDataRequest(
 				headers,
 				// Keep authenticated requests on the configured origin on older Workers runtimes.
 				redirect: 'manual',
-				signal: AbortSignal.timeout(requestTimeout)
+				signal: AbortSignal.timeout(options.timeoutMs ?? requestTimeout)
 			});
 			if (
 				response.redirected ||
@@ -133,12 +147,14 @@ export function marketDataRequest(
 			);
 		}
 		try {
-			return await boundedJson(response);
+			return options.responseType === 'text'
+				? await boundedText(response)
+				: await boundedJson(response);
 		} catch {
 			throw new ProviderError(
 				provider,
 				'invalid_response',
-				'Provider did not return valid bounded JSON'
+				'Provider did not return valid bounded data'
 			);
 		}
 	};

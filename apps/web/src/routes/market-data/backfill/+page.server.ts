@@ -11,7 +11,9 @@ import {
 	JQuantsBackfillError,
 	JQuantsBackfillStore
 } from '$lib/server/market-jquants-backfill-store.ts';
+import { marketBackfillMode } from '$lib/server/market-jquants-backfill-runner.ts';
 import { scheduledScanDate } from '$lib/server/market-scan-schedule.ts';
+import { readExchangeCalendarYears } from '$lib/server/market-calendar-years.ts';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -33,8 +35,12 @@ class FormProblem extends Error {
 function access(event: RequestEvent) {
 	const { env } = requireMarketData(event);
 	const configured: unknown = 'MARKET_BACKFILL_MODE' in env ? env.MARKET_BACKFILL_MODE : null;
-	const mode = configured === 'fixture' || configured === 'live' ? configured : 'disabled';
-	return { env, mode, lane: mode === 'live' ? 'live' : 'fixture' } as const;
+	const requested = marketBackfillMode(typeof configured === 'string' ? configured : undefined);
+	const mode =
+		requested === 'fixture' && (env.INSIGHTS_MODE === 'private' || env.FIXTURE_MODE !== 'enabled')
+			? 'disabled'
+			: (requested ?? 'disabled');
+	return { env, mode, lane: mode === 'fixture' ? 'fixture' : 'live' } as const;
 }
 
 function actionAccess(event: RequestEvent) {
@@ -133,7 +139,8 @@ export const load: PageServerLoad = async (event) => {
 	const rawPage = event.url.searchParams.get('page') ?? '';
 	const requestedPage = /^[1-9]\d{0,8}$/.test(rawPage) ? Number(rawPage) : 1;
 	const now = Date.now();
-	const latestReadySession = scheduledScanDate('JP', now);
+	const calendarYears = mode === 'live' ? await readExchangeCalendarYears(env.DB) : undefined;
+	const latestReadySession = scheduledScanDate('JP', now, calendarYears);
 	const store = new JQuantsBackfillStore(env.DB);
 	const run = await (id ? store.get(id) : store.current(lane)).catch(() =>
 		error(503, 'Backfill plans are unavailable')
@@ -164,8 +171,7 @@ export const load: PageServerLoad = async (event) => {
 		page,
 		totalPages,
 		dates,
-		currentDate,
-		nativeEnabled: env.FIXTURE_MODE === 'enabled'
+		currentDate
 	};
 };
 
@@ -205,7 +211,8 @@ async function changeRun(event: RequestEvent, operation: Operation) {
 
 export const actions = {
 	preview: async (event) => {
-		const { env, lane } = actionAccess(event);
+		const { env, mode, lane } = actionAccess(event);
+		if (mode === 'disabled') return fail(409, { controlError: 'disabled' } as const);
 		let values = { profile: 'free', from: '', to: '' };
 		try {
 			const form = await boundedForm(event.request, calendarBytes + formOverhead);
@@ -222,7 +229,8 @@ export const actions = {
 			)
 				throw new FormProblem(400, 'invalid_backfill_range');
 			const now = Date.now();
-			const latestReadySession = scheduledScanDate('JP', now);
+			const calendarYears = lane === 'live' ? await readExchangeCalendarYears(env.DB) : undefined;
+			const latestReadySession = scheduledScanDate('JP', now, calendarYears);
 			if (!latestReadySession) throw new FormProblem(422, 'calendar_unavailable');
 			const window = jquantsBackfillEligibleRange({
 				profile,
@@ -240,7 +248,7 @@ export const actions = {
 				throw new FormProblem(400, 'invalid_form');
 			const file = upload instanceof File ? upload : null;
 			if (file && file.size > calendarBytes) throw new FormProblem(413, 'calendar_too_large');
-			const builtIn = exchangeSessions('JP', from, to);
+			const builtIn = exchangeSessions('JP', from, to, calendarYears);
 			if (!builtIn && !file?.size) throw new FormProblem(422, 'calendar_unavailable');
 			const evidence =
 				!builtIn && file?.size
@@ -253,6 +261,7 @@ export const actions = {
 				env.DB,
 				evidence
 					? {
+							calendarYears,
 							calendar: () => ({
 								source: evidence.source,
 								hash: evidence.digest,
@@ -264,7 +273,7 @@ export const actions = {
 								}))
 							})
 						}
-					: undefined
+					: { calendarYears }
 			);
 			const preview = await store.preview({ from, to, mode: lane, latestReadySession });
 			return { preview, values, window };

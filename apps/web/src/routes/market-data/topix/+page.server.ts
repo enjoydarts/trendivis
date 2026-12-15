@@ -15,7 +15,11 @@ const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 function access(event: RequestEvent) {
 	const { env } = requireMarketData(event);
 	const config: unknown = 'MARKET_TOPIX_MODE' in env ? env.MARKET_TOPIX_MODE : null;
-	const mode = marketTopixMode(typeof config === 'string' ? config : undefined) ?? 'disabled';
+	const requested = marketTopixMode(typeof config === 'string' ? config : undefined);
+	const mode =
+		requested === 'fixture' && (env.INSIGHTS_MODE === 'private' || env.FIXTURE_MODE !== 'enabled')
+			? 'disabled'
+			: (requested ?? 'disabled');
 	return { env, mode, lane: mode === 'fixture' ? 'fixture' : 'live' } as const;
 }
 
@@ -114,8 +118,7 @@ export const load: PageServerLoad = async (event) => {
 		pages,
 		activeRange: activeWindow ? { from: activeWindow.from, to: activeWindow.to } : null,
 		canStart: canPlan && !hasOpenRun && !canRetry,
-		canRetry,
-		nativeEnabled: env.FIXTURE_MODE === 'enabled'
+		canRetry
 	};
 };
 

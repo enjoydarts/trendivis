@@ -1,0 +1,487 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"title": "Trendivis Analysis Result v1",
+	"type": "object",
+	"properties": {
+		"headline": {
+			"type": "object",
+			"properties": {
+				"text": {
+					"type": "string"
+				},
+				"evidence_keys": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": ["text", "evidence_keys"],
+			"additionalProperties": false
+		},
+		"summary": {
+			"type": "object",
+			"properties": {
+				"text": {
+					"type": "string"
+				},
+				"evidence_keys": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": ["text", "evidence_keys"],
+			"additionalProperties": false
+		},
+		"trend": {
+			"type": "object",
+			"properties": {
+				"short_term": {
+					"type": "object",
+					"properties": {
+						"status": {
+							"type": "string",
+							"enum": [
+								"bullish",
+								"bearish",
+								"neutral",
+								"strengthening",
+								"weakening",
+								"elevated",
+								"low",
+								"normal",
+								"above_average",
+								"below_average",
+								"mixed",
+								"unknown",
+								"not_applicable"
+							]
+						},
+						"interpretation": {
+							"type": "string"
+						},
+						"evidence_keys": {
+							"type": "array",
+							"items": {
+								"type": "string"
+							}
+						}
+					},
+					"required": ["status", "interpretation", "evidence_keys"],
+					"additionalProperties": false
+				},
+				"medium_term": {
+					"type": "object",
+					"properties": {
+						"status": {
+							"type": "string",
+							"enum": [
+								"bullish",
+								"bearish",
+								"neutral",
+								"strengthening",
+								"weakening",
+								"elevated",
+								"low",
+								"normal",
+								"above_average",
+								"below_average",
+								"mixed",
+								"unknown",
+								"not_applicable"
+							]
+						},
+						"interpretation": {
+							"type": "string"
+						},
+						"evidence_keys": {
+							"type": "array",
+							"items": {
+								"type": "string"
+							}
+						}
+					},
+					"required": ["status", "interpretation", "evidence_keys"],
+					"additionalProperties": false
+				},
+				"long_term": {
+					"type": "object",
+					"properties": {
+						"status": {
+							"type": "string",
+							"enum": [
+								"bullish",
+								"bearish",
+								"neutral",
+								"strengthening",
+								"weakening",
+								"elevated",
+								"low",
+								"normal",
+								"above_average",
+								"below_average",
+								"mixed",
+								"unknown",
+								"not_applicable"
+							]
+						},
+						"interpretation": {
+							"type": "string"
+						},
+						"evidence_keys": {
+							"type": "array",
+							"items": {
+								"type": "string"
+							}
+						}
+					},
+					"required": ["status", "interpretation", "evidence_keys"],
+					"additionalProperties": false
+				}
+			},
+			"required": ["short_term", "medium_term", "long_term"],
+			"additionalProperties": false
+		},
+		"momentum": {
+			"type": "object",
+			"properties": {
+				"status": {
+					"type": "string",
+					"enum": [
+						"bullish",
+						"bearish",
+						"neutral",
+						"strengthening",
+						"weakening",
+						"elevated",
+						"low",
+						"normal",
+						"above_average",
+						"below_average",
+						"mixed",
+						"unknown",
+						"not_applicable"
+					]
+				},
+				"interpretation": {
+					"type": "string"
+				},
+				"evidence_keys": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": ["status", "interpretation", "evidence_keys"],
+			"additionalProperties": false
+		},
+		"trend_strength": {
+			"type": "object",
+			"properties": {
+				"status": {
+					"type": "string",
+					"enum": [
+						"bullish",
+						"bearish",
+						"neutral",
+						"strengthening",
+						"weakening",
+						"elevated",
+						"low",
+						"normal",
+						"above_average",
+						"below_average",
+						"mixed",
+						"unknown",
+						"not_applicable"
+					]
+				},
+				"interpretation": {
+					"type": "string"
+				},
+				"evidence_keys": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": ["status", "interpretation", "evidence_keys"],
+			"additionalProperties": false
+		},
+		"overheating": {
+			"type": "object",
+			"properties": {
+				"status": {
+					"type": "string",
+					"enum": [
+						"bullish",
+						"bearish",
+						"neutral",
+						"strengthening",
+						"weakening",
+						"elevated",
+						"low",
+						"normal",
+						"above_average",
+						"below_average",
+						"mixed",
+						"unknown",
+						"not_applicable"
+					]
+				},
+				"interpretation": {
+					"type": "string"
+				},
+				"evidence_keys": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": ["status", "interpretation", "evidence_keys"],
+			"additionalProperties": false
+		},
+		"volatility": {
+			"type": "object",
+			"properties": {
+				"status": {
+					"type": "string",
+					"enum": [
+						"bullish",
+						"bearish",
+						"neutral",
+						"strengthening",
+						"weakening",
+						"elevated",
+						"low",
+						"normal",
+						"above_average",
+						"below_average",
+						"mixed",
+						"unknown",
+						"not_applicable"
+					]
+				},
+				"interpretation": {
+					"type": "string"
+				},
+				"evidence_keys": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": ["status", "interpretation", "evidence_keys"],
+			"additionalProperties": false
+		},
+		"volume_activity": {
+			"type": "object",
+			"properties": {
+				"status": {
+					"type": "string",
+					"enum": [
+						"bullish",
+						"bearish",
+						"neutral",
+						"strengthening",
+						"weakening",
+						"elevated",
+						"low",
+						"normal",
+						"above_average",
+						"below_average",
+						"mixed",
+						"unknown",
+						"not_applicable"
+					]
+				},
+				"interpretation": {
+					"type": "string"
+				},
+				"evidence_keys": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": ["status", "interpretation", "evidence_keys"],
+			"additionalProperties": false
+		},
+		"relative_strength": {
+			"type": "object",
+			"properties": {
+				"status": {
+					"type": "string",
+					"enum": [
+						"bullish",
+						"bearish",
+						"neutral",
+						"strengthening",
+						"weakening",
+						"elevated",
+						"low",
+						"normal",
+						"above_average",
+						"below_average",
+						"mixed",
+						"unknown",
+						"not_applicable"
+					]
+				},
+				"interpretation": {
+					"type": "string"
+				},
+				"evidence_keys": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": ["status", "interpretation", "evidence_keys"],
+			"additionalProperties": false
+		},
+		"observations": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"properties": {
+					"indicator": {
+						"type": "string"
+					},
+					"fact": {
+						"type": "string"
+					},
+					"interpretation": {
+						"type": "string"
+					},
+					"evidence_keys": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						}
+					},
+					"education_key": {
+						"type": ["string", "null"]
+					}
+				},
+				"required": ["indicator", "fact", "interpretation", "evidence_keys", "education_key"],
+				"additionalProperties": false
+			}
+		},
+		"conflicting_signals": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"properties": {
+					"text": {
+						"type": "string"
+					},
+					"evidence_keys": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						}
+					}
+				},
+				"required": ["text", "evidence_keys"],
+				"additionalProperties": false
+			}
+		},
+		"support_resistance": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"properties": {
+					"kind": {
+						"type": "string",
+						"enum": ["support", "resistance"]
+					},
+					"level_key": {
+						"type": "string"
+					},
+					"interpretation": {
+						"type": "string"
+					},
+					"evidence_keys": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						}
+					}
+				},
+				"required": ["kind", "level_key", "interpretation", "evidence_keys"],
+				"additionalProperties": false
+			}
+		},
+		"changes_since_previous": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"properties": {
+					"text": {
+						"type": "string"
+					},
+					"evidence_keys": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						}
+					}
+				},
+				"required": ["text", "evidence_keys"],
+				"additionalProperties": false
+			}
+		},
+		"watchpoints": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"properties": {
+					"text": {
+						"type": "string"
+					},
+					"evidence_keys": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						}
+					}
+				},
+				"required": ["text", "evidence_keys"],
+				"additionalProperties": false
+			}
+		},
+		"limitations": {
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
+		}
+	},
+	"required": [
+		"headline",
+		"summary",
+		"trend",
+		"momentum",
+		"trend_strength",
+		"overheating",
+		"volatility",
+		"volume_activity",
+		"relative_strength",
+		"observations",
+		"conflicting_signals",
+		"support_resistance",
+		"changes_since_previous",
+		"watchpoints",
+		"limitations"
+	],
+	"additionalProperties": false
+}

@@ -97,6 +97,7 @@ async function createFixture(
 		'016_market_jquants_pages',
 		'018_market_jquants_symbol_index',
 		'019_market_combined_history',
+		'080_market_jquants_compact_master',
 		'020_analysis_source',
 		'021_analysis_scope',
 		'022_private_watchlist_preparation',
@@ -420,7 +421,7 @@ test('the owner alert policy does not enable Cron alert processing by itself', a
 	assert.deepEqual(await readAlertEvents(fixture.db), []);
 });
 
-test('Cron records one alert decision independently of paused preparation and outcome tracking', async (t) => {
+test('Cron does not process mock delivery for an existing enabled policy', async (t) => {
 	const fixture = await createFixture(t, 'disabled', {
 		alertsMode: 'enabled',
 		alertTables: true,
@@ -429,13 +430,13 @@ test('Cron records one alert decision independently of paused preparation and ou
 	await enableAlertPolicy(fixture.db);
 	await saveCapturedSignals(fixture.db, ['a', 'b']);
 	await fixture.schedule();
-	assert.deepEqual(await readAlertEvents(fixture.db), ['a']);
+	assert.deepEqual(await readAlertEvents(fixture.db), []);
 	assert.equal(await fixture.countSchedules(), 0);
 	assert.deepEqual((await readOutcomePlans(fixture.db)).results, []);
 	assert.deepEqual(fixture.sent, []);
 });
 
-test('an alert storage failure is logged while Cron continues preparation and outcome tracking', async (t) => {
+test('Cron prepares stored analysis and outcomes without mock delivery storage', async (t) => {
 	const fixture = await createFixture(t, 'enabled', {
 		alertsMode: 'enabled',
 		outcomesMode: 'enabled',
@@ -447,10 +448,7 @@ test('an alert storage failure is logged while Cron continues preparation and ou
 	await fixture.schedule();
 	assert.deepEqual(fixture.sent, [{ jobId }]);
 	assert.equal((await readOutcomePlans(fixture.db)).results.length, 4);
-	assert.deepEqual(
-		warning.mock.calls.map(({ arguments: args }) => args),
-		[[{ event: 'watchlist_alerts_schedule_failed' }]]
-	);
+	assert.deepEqual(warning.mock.calls, []);
 });
 
 test('Cron recovers started sends even when delivery bindings were removed or Discord storage fails', async (t) => {

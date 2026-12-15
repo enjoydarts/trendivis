@@ -20,8 +20,12 @@
 		holdoutBefore: data.holdoutBefore,
 		walkForward: data.walkForwardId
 	});
-	let hasEvents = $derived(view?.cohorts.some(({ eventCount }) => eventCount > 0) ?? false);
-	let hasCompleted = $derived(view?.cohorts.some(({ outcome }) => outcome.completed > 0) ?? false);
+	let hasEvents = $derived(
+		view?.cohorts.some(({ kind, eventCount }) => reviewable(kind) && eventCount > 0) ?? false
+	);
+	let hasCompleted = $derived(
+		view?.cohorts.some(({ kind, outcome }) => reviewable(kind) && outcome.completed > 0) ?? false
+	);
 	let returnFormatter = $derived(
 		new Intl.NumberFormat(locale, {
 			style: 'percent',
@@ -79,7 +83,10 @@
 	}
 
 	function reviewable(kind: keyof typeof t.cohortLabels) {
-		return kind !== 'trigger_score_ai' || view?.reviewAvailable === true;
+		return (
+			(data.mode !== 'private' || kind !== 'trigger_score_ai') &&
+			(kind !== 'trigger_score_ai' || view?.reviewAvailable === true)
+		);
 	}
 
 	function scale(values: readonly (number | null)[]) {
@@ -170,7 +177,7 @@
 				</div>
 				<button class="button" type="submit">{t.apply}</button>
 			</form>
-			{#if !view.reviewAvailable}
+			{#if data.mode !== 'private' && !view.reviewAvailable}
 				<p class="muted">{t.incompleteReview} {t.legacy}</p>
 			{/if}
 			{#if !hasEvents}<p class="muted">{t.noEvents}</p>{/if}
@@ -232,7 +239,7 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#each view.cohorts as { kind, eventCount, outcome } (kind)}
+						{#each view.cohorts.filter( ({ kind }) => reviewable(kind) ) as { kind, eventCount, outcome } (kind)}
 							<tr>
 								<th scope="row">{t.cohortLabels[kind]}</th>
 								{#if reviewable(kind)}
@@ -249,8 +256,6 @@
 									<td class="numeric">{returnText(outcome.meanNetPct)}</td>
 									<td class="numeric">{returnText(outcome.meanNetBenchmarkExcessPct)}</td>
 									<td class="numeric">{number(outcome.benchmarkCount, locale)}</td>
-								{:else}
-									<td colspan="13" class="muted">{t.incompleteReview}</td>
 								{/if}
 							</tr>
 						{/each}

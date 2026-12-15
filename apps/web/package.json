@@ -15,6 +15,7 @@
 		"@trendivis/contracts": "workspace:*",
 		"@trendivis/core": "workspace:*",
 		"@trendivis/providers": "workspace:*",
+		"chart.js": "4.5.1",
 		"lightweight-charts": "5.3.0"
 	},
 	"devDependencies": {

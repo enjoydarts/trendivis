@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { Miniflare } from 'miniflare';
+import { exchangeSessions } from '@trendivis/providers';
+import { ensureJpInsightsHistoryBootstrap } from '../../apps/web/src/lib/server/insights/jp-history-bootstrap.ts';
 import { JQuantsBackfillStore } from '../../apps/web/src/lib/server/market-jquants-backfill-store.ts';
 
 const runtime = new Miniflare({ modules: true, script: 'export default {}', d1Databases: ['DB'] });
@@ -194,6 +196,29 @@ test('rejects duplicate resumes and prevents a paused worker from stopping newer
 	assert.ok(latest);
 	assert.equal((await store.pause(run.runId))?.status, 'paused');
 	assert.equal(await store.isLeaseActive(latest), false);
+});
+
+test('keeps the completed first year when the daily target advances past that year', async () => {
+	const from = '2025-01-06';
+	const to = '2026-01-06';
+	const dates = exchangeSessions('JP', from, to)!.map(({ date }) => date);
+	await db
+		.prepare(
+			`INSERT INTO market_daily_scans (id, mode, provider, exchange, session_date, status, available_at)
+			SELECT 'initial-' || value, 'live', 'jquants', 'JP', value, 'complete', ?
+			FROM json_each(?)`
+		)
+		.bind(now, JSON.stringify(dates))
+		.run();
+	const preview = await store.preview({ from, to, mode: 'live', latestReadySession: '2026-01-07' });
+	const initial = await store.commit(preview.previewId);
+	await store.resume(initial.runId);
+	assert.equal(await store.claim(initial.runId), null);
+	assert.equal((await store.get(initial.runId))?.status, 'complete');
+	assert.deepEqual(await ensureJpInsightsHistoryBootstrap(db, Date.parse('2027-12-10T10:00:00Z')), {
+		status: 'already_complete',
+		runId: initial.runId
+	});
 });
 
 test('materializes a five-year verified calendar in a bounded D1 batch and rejects expired previews', async () => {

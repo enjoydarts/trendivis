@@ -9,7 +9,15 @@ const baseCode = '706A0';
 const testKey = 'synthetic-jquants-key';
 
 function master(Code = baseCode, ProdCat = '011') {
-	return { Date: date, Code, ProdCat, CoName: '試験工業', CoNameEn: 'Example Industries' };
+	return {
+		Date: date,
+		Code,
+		ProdCat,
+		Mkt: '0111',
+		S33: '0050',
+		CoName: '試験工業',
+		CoNameEn: 'Example Industries'
+	};
 }
 
 function price(Code = baseCode, Date = date) {
@@ -58,7 +66,8 @@ test('master pages preserve names, listed stock classes, ETFs and alphanumeric c
 	assert.equal(first.cursor, 'opaque+/=');
 	assert.deepEqual(first.items[0], {
 		...instrument,
-		localizedNames: { en: 'Example Industries', ja: '試験工業' }
+		localizedNames: { en: 'Example Industries', ja: '試験工業' },
+		jquants: { prodCat: '011', marketCode: '0111', s33Code: '0050' }
 	});
 	assert.deepEqual(
 		first.items.map(({ id }) => id),
@@ -67,6 +76,7 @@ test('master pages preserve names, listed stock classes, ETFs and alphanumeric c
 	const second = await client.instruments(first.cursor);
 	assert.equal(second.cursor, undefined);
 	assert.equal(second.items[0].asset, 'etf');
+	assert.equal(second.items[0].jquants?.prodCat, '014');
 	assert.equal(second.items[1].name, '試験工業');
 	assert.deepEqual(second.items[1].localizedNames, { ja: '試験工業' });
 	assert.deepEqual(
@@ -366,7 +376,11 @@ test('dated master pages preserve excluded codes and resume through empty pages'
 		items: [
 			{
 				code: baseCode,
-				instrument: { ...instrument, localizedNames: { en: 'Example Industries', ja: '試験工業' } }
+				instrument: {
+					...instrument,
+					localizedNames: { en: 'Example Industries', ja: '試験工業' },
+					jquants: { prodCat: '011', marketCode: '0111', s33Code: '0050' }
+				}
 			},
 			{ code: '89730', instrument: null }
 		],

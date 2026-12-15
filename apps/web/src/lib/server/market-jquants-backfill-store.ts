@@ -2,7 +2,8 @@ import type { Session } from '@trendivis/contracts';
 import {
 	exchangeCalendarCoverage,
 	exchangeSessions,
-	isProviderSession
+	isProviderSession,
+	type ExchangeCalendarYears
 } from '@trendivis/providers';
 import type {
 	MarketDailyScanJob,
@@ -132,10 +133,14 @@ const progress = `SELECT MIN(CASE WHEN COALESCE(j.status, 'pending') NOT IN ${te
 const terminalStatus = `CASE WHEN complete_count = r.session_count THEN 'complete'
 	WHEN failed_count = r.session_count THEN 'failed' ELSE 'partial' END`;
 
-function builtinCalendar(from: string, to: string): JQuantsBackfillCalendar | null {
-	const sessions = exchangeSessions('JP', from, to);
+function builtinCalendar(
+	from: string,
+	to: string,
+	years?: ExchangeCalendarYears
+): JQuantsBackfillCalendar | null {
+	const sessions = exchangeSessions('JP', from, to, years);
 	return sessions
-		? { source: 'exchange_calendar_v1', coverage: exchangeCalendarCoverage('JP'), sessions }
+		? { source: 'exchange_calendar_v1', coverage: exchangeCalendarCoverage('JP', years), sessions }
 		: null;
 }
 
@@ -183,17 +188,20 @@ export class JQuantsBackfillStore {
 	private readonly now: () => number;
 	private readonly leaseMs: number;
 	private readonly calendar: Calendar;
+	private readonly calendarYears?: ExchangeCalendarYears;
 
 	constructor(
 		db: D1Database,
 		{
 			now = Date.now,
 			leaseMs = 5 * 60_000,
-			calendar = builtinCalendar
+			calendar,
+			calendarYears
 		}: {
 			now?: () => number;
 			leaseMs?: number;
 			calendar?: Calendar;
+			calendarYears?: ExchangeCalendarYears;
 		} = {}
 	) {
 		if (!Number.isSafeInteger(leaseMs) || leaseMs < 1)
@@ -201,7 +209,8 @@ export class JQuantsBackfillStore {
 		this.db = db;
 		this.now = now;
 		this.leaseMs = leaseMs;
-		this.calendar = calendar;
+		this.calendarYears = calendarYears;
+		this.calendar = calendar ?? ((from, to) => builtinCalendar(from, to, calendarYears));
 	}
 
 	async preview({
@@ -233,7 +242,7 @@ export class JQuantsBackfillStore {
 				'Backfill ranges are limited to five years.'
 			);
 		const now = this.now();
-		const daily = scheduledScanDate('JP', now);
+		const daily = scheduledScanDate('JP', now, this.calendarYears);
 		const boundary =
 			daily && latestReadySession && latestReadySession < daily ? latestReadySession : daily;
 		if (!boundary || to >= boundary) {

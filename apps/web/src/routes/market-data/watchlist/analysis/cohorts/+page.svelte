@@ -18,6 +18,7 @@
 	let holdoutValues = $derived(holdoutForm?.holdoutValues);
 	let values = $derived(compareForm?.values ?? data.values);
 	let report = $derived(data.report);
+	let privateData = $derived(data.mode === 'private');
 	let walkForward = $derived(data.walkForward);
 	let walkForwardCode = $derived(form?.walkForwardCode);
 	let walkForwardError = $derived(
@@ -42,7 +43,7 @@
 	);
 	const route = '/market-data/watchlist/analysis/cohorts';
 	const horizons = [1, 5, 20, 60] as const;
-	const kinds = ['trigger', 'trigger_score', 'trigger_score_ai'] as const;
+	const allKinds = ['trigger', 'trigger_score', 'trigger_score_ai'] as const;
 	const offlineMockReasons = [
 		'timelySupportive',
 		'timelyOther',
@@ -51,8 +52,9 @@
 		'noVerifiedReview'
 	] as const;
 
+	let cohortKinds = $derived(privateData ? allKinds.slice(0, 2) : allKinds);
 	let cohorts = $derived(
-		kinds.flatMap((kind) => {
+		cohortKinds.flatMap((kind) => {
 			const cohort = report?.cohorts.find((item) => item.kind === kind);
 			return cohort ? [cohort] : [];
 		})
@@ -118,7 +120,7 @@
 <div class="page-heading">
 	<div>
 		<h1>{t.title}</h1>
-		<p>{t.description}</p>
+		<p>{privateData ? t.privateDescription : t.description}</p>
 	</div>
 </div>
 
@@ -231,7 +233,7 @@
 					</tbody>
 				</table>
 			</div>
-			{#if report.offlineMock}
+			{#if !privateData && report.offlineMock}
 				{@const review = report.offlineMock}
 				<section class="panel-body offline-mock" aria-labelledby="offline-mock-coverage">
 					<h3 id="offline-mock-coverage">{t.offlineMockCoverage}</h3>
@@ -246,15 +248,15 @@
 					</dl>
 					<p class="muted small">{t.offlineMockScope}</p>
 				</section>
-			{:else if !hasAi}
+			{:else if !privateData && !hasAi}
 				<p class="panel-body muted small offline-mock">{t.offlineMockUnavailable}</p>
 			{/if}
 			<details class="panel-body methodology">
 				<summary>{t.method}</summary>
 				<div class="method-notes">
 					<p>{t.firstPublication}</p>
-					<p>{t.subset}</p>
-					{#if report.offlineMock}
+					<p>{privateData ? t.privateSubset : t.subset}</p>
+					{#if !privateData && report.offlineMock}
 						<p>{t.offlineMockTiming}</p>
 						<p>{t.offlineMockUnverified}</p>
 					{/if}

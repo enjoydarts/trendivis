@@ -81,3 +81,17 @@ test('provider requests keep successful JSON, authentication and rate-limit sema
 	await assert.rejects(call(), { code: 'http_error', status: 304 });
 	assert.deepEqual(modes, ['manual', 'manual', 'manual', 'manual']);
 });
+
+test('provider requests can return bounded text while applying a per-request timeout', async () => {
+	let optionsSeen: RequestInit | undefined;
+	const request = marketDataRequest('eodhd', origin, 1, async (_url, options) => {
+		optionsSeen = options;
+		return new Response('Code,Ex,Date,Close\nAAPL,US,2026-12-11,100');
+	});
+	const result = await request(new URL('/bulk?fmt=csv', origin), undefined, {
+		responseType: 'text',
+		timeoutMs: 45_000
+	});
+	assert.equal(result, 'Code,Ex,Date,Close\nAAPL,US,2026-12-11,100');
+	assert.ok(optionsSeen?.signal instanceof AbortSignal);
+});

@@ -109,7 +109,7 @@ async function capture({
 			indexed
 		)
 	);
-	const master = db.prepare(`INSERT INTO market_jquants_master_entries
+	const master = db.prepare(`INSERT INTO market_jquants_master_entries_legacy
 		(job_id, phase, ordinal, code, instrument_json) VALUES (?, 'master', ?, ?, ?)`);
 	const price = db.prepare(`INSERT INTO market_jquants_price_entries
 		(job_id, phase, ordinal, code, revision, item_offset) VALUES (?, 'prices', 1, ?, 'known-revision', ?)`);
@@ -129,7 +129,8 @@ before(async () => {
 		'015_market_history_archives',
 		'016_market_jquants_pages',
 		'018_market_jquants_symbol_index',
-		'019_market_combined_history'
+		'019_market_combined_history',
+		'080_market_jquants_compact_master'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${name}.sql`, import.meta.url), 'utf8');
 		await db.batch(

@@ -132,7 +132,7 @@ async function consumePages(request: PageRequest) {
 }
 
 function parseMaster(value: unknown, expectedDate?: string): MasterEntry {
-	const { Date: date, Code, CoName, CoNameEn, ProdCat } = object(value);
+	const { Date: date, Code, CoName, CoNameEn, ProdCat, Mkt, S33 } = object(value);
 	const code = requireIssueCode(Code);
 	if (!isProviderSession(date) || (expectedDate !== undefined && date !== expectedDate)) {
 		throw invalidResponse('J-Quants master date did not match the requested JPX trading session');
@@ -163,7 +163,12 @@ function parseMaster(value: unknown, expectedDate?: string): MasterEntry {
 			mic: marketConfig.JP.mic,
 			currency: marketConfig.JP.currency,
 			timezone: marketConfig.JP.timezone,
-			asset: mappedCategories[ProdCat]
+			asset: mappedCategories[ProdCat],
+			jquants: {
+				prodCat: ProdCat,
+				...(typeof Mkt === 'string' ? { marketCode: Mkt } : {}),
+				...(typeof S33 === 'string' ? { s33Code: S33 } : {})
+			}
 		}
 	};
 }

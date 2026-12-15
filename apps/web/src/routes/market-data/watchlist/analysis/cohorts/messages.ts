@@ -1,6 +1,8 @@
 const en = {
 	title: 'Signal comparison',
 	back: 'Watchlist analysis',
+	privateDescription:
+		'Compare published watchlist triggers with those meeting the saved score threshold.',
 	description:
 		'Compare published watchlist signals, signals meeting a score threshold, and signals supported by the offline mock review.',
 	settings: 'Comparison settings',
@@ -60,6 +62,8 @@ const en = {
 		'The date range includes each event’s first publication in Japan Standard Time. The cutoff limits which published events and evaluated results the report can use.',
 	subset:
 		'The scored cohort is a subset of all triggers and uses the score recorded at first publication. The AI comparison applies its review conditions within that scored cohort.',
+	privateSubset:
+		'The scored cohort is a subset of all triggers and uses the score recorded at first publication.',
 	returns:
 		'Mean net directional return and benchmark excess apply the entered round-trip cost and slippage as modeled deductions. Positive rate and excursions use gross directional returns.',
 	tradeability:
@@ -88,6 +92,7 @@ const en = {
 const ja: typeof en = {
 	title: 'シグナル比較',
 	back: 'ウォッチリスト分析',
+	privateDescription: '公開済みの全シグナルと、保存されたスコア閾値を満たすシグナルを比較します。',
 	description:
 		'公開済みのウォッチリストシグナル全体、スコア条件を満たすシグナル、オフライン模擬レビューが支持したシグナルを比較します。',
 	settings: '比較条件',
@@ -147,6 +152,8 @@ const ja: typeof en = {
 		'指定期間には、日本時間で各イベントが初めて公開された日を含めます。基準日時までに公開されたイベントと評価済みの結果を使用します。',
 	subset:
 		'スコア条件付きのグループは全トリガーの一部です。初回公開時に記録されたスコアを使います。AI比較はこのグループにレビュー条件を適用します。',
+	privateSubset:
+		'スコア条件付きのグループは全トリガーの一部です。初回公開時に記録されたスコアを使います。',
 	returns:
 		'費用控除後の方向別リターンとベンチマーク超過には、入力した往復取引コストとスリッページを推計費用として適用します。プラス割合と有利・不利変動は費用控除前の値です。',
 	tradeability:

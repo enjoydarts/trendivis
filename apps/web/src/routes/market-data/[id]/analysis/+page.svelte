@@ -186,7 +186,7 @@
 						<a
 							class="text-link"
 							href={resolve(
-								`/market-data/[id]?${new URLSearchParams({ from: data.session, to: data.session })}#split-history-label`,
+								`/market-data/[id]?${new URLSearchParams({ from: data.session, to: data.session, maintenance: '1' })}#split-history-label`,
 								{ id: instrument.id }
 							)}>{t.split.retrieve}</a
 						>

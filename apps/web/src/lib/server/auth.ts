@@ -131,6 +131,7 @@ export function privateCsvPageTarget(value: string | null): PrivateCsvPageTarget
 }
 
 const marketOperationsOwnerPages = [
+	'/connections',
 	'/market-data/backfill',
 	'/market-data/topix',
 	'/market-data/recovery'
@@ -139,8 +140,9 @@ type MarketOperationsOwnerPage = (typeof marketOperationsOwnerPages)[number];
 
 export function isPrivateMarketOperationsOwnerPath(method: string, url: URL) {
 	return (
-		marketOperationsOwnerPages.some((path) => path === url.pathname) &&
-		['GET', 'HEAD', 'POST'].includes(method)
+		(marketOperationsOwnerPages.some((path) => path === url.pathname) &&
+			['GET', 'HEAD', 'POST'].includes(method)) ||
+		(url.pathname === '/api/v1/logo-dev-connection' && method === 'POST')
 	);
 }
 
@@ -167,8 +169,46 @@ export function privateOwnerPageTarget(value: string | null) {
 	return (
 		privateAnalysisPageTarget(value) ??
 		privateCsvPageTarget(value) ??
-		privateMarketOperationsPageTarget(value)
+		privateMarketOperationsPageTarget(value) ??
+		insightsPageTarget(value)
 	);
+}
+
+type InsightsPage =
+	| '/today'
+	| '/discover'
+	| '/saved'
+	| '/markets'
+	| '/compare'
+	| '/learn'
+	| '/analyses'
+	| `/analyses/${string}`
+	| '/ai-settings'
+	| '/ai-costs'
+	| `/companies/${string}`;
+const insightsPagePath =
+	/^\/(?:today|discover|saved|markets|compare|learn|analyses(?:\/[^/]+)?|ai-settings|ai-costs|companies\/[^/]+(?:\/price-analysis)?)$/;
+
+export function isInsightsPath(pathname: string) {
+	return (
+		insightsPagePath.test(pathname.replace(/\/$/, '')) ||
+		pathname === '/api/v1/insights' ||
+		pathname.startsWith('/api/v1/insights/')
+	);
+}
+
+function insightsPageTarget(value: string | null): `${InsightsPage}${'' | `?${string}`}` | null {
+	if (!value?.startsWith('/') || value.startsWith('//') || value.includes('\\')) return null;
+	try {
+		const base = 'https://trendivis.invalid';
+		const target = new URL(value, base);
+		const path = target.pathname.replace(/\/$/, '');
+		if (target.origin === base && insightsPagePath.test(path))
+			return `${path as InsightsPage}${target.search as '' | `?${string}`}`;
+	} catch {
+		return null;
+	}
+	return null;
 }
 
 export function isPrivateAnalysisWorkerPath(pathname: string) {

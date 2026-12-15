@@ -59,7 +59,7 @@
 
 	function catalogParams(page: number) {
 		const params = new URLSearchParams();
-		if (data.source === 'csv') params.set('source', 'csv');
+		if (data.source !== 'native') params.set('source', data.source);
 		if (data.catalog.query) params.set('q', data.catalog.query);
 		if (page > 1) params.set('page', String(page));
 		return params;
@@ -117,11 +117,21 @@
 <div class="page-heading">
 	<div>
 		<h1>{t.title}</h1>
-		<p>{data.source === 'csv' ? csv.catalogDescription : t.description}</p>
+		<p>
+			{data.source === 'us-etf'
+				? locale === 'ja'
+					? 'EODHDから日次で保存した米国ETFを確認できます。'
+					: 'Browse US ETFs saved from EODHD daily prices.'
+				: data.source === 'csv'
+					? csv.catalogDescription
+					: t.description}
+		</p>
 	</div>
 	<div class="market-actions">
 		<a class="button" href={resolve('/market-data/csv')}>{csv.importTitle}</a>
-		<a class="button" href={resolve('/market-data/backfill')}>{backfillMessages[locale].title}</a>
+		{#if native?.backfillAvailable}
+			<a class="button" href={resolve('/market-data/backfill')}>{backfillMessages[locale].title}</a>
+		{/if}
 		<a class="button" href={resolve('/market-data/topix')}>{topixMessages[locale].title}</a>
 		<a class="button" href={resolve('/market-data/recovery')}
 			>{dailyRecoveryMessages[locale].title}</a
@@ -140,7 +150,7 @@
 	</div>
 </div>
 
-<div class="import-layout" class:csv-layout={data.source === 'csv'}>
+<div class="import-layout" class:csv-layout={data.source !== 'native'}>
 	{#if budget}
 		<section class="panel" aria-labelledby="import-prices">
 			<div class="panel-head"><h2 id="import-prices">{t.import}</h2></div>
@@ -258,12 +268,17 @@
 	<section class="panel" aria-labelledby="imported-symbols">
 		<div class="panel-head"><h2 id="imported-symbols">{t.collection}</h2></div>
 		<div class="panel-body catalog-controls">
-			<p class="small muted">{data.source === 'csv' ? csv.catalogHint : t.catalogDescription}</p>
+			{#if data.source !== 'us-etf'}
+				<p class="small muted">{data.source === 'csv' ? csv.catalogHint : t.catalogDescription}</p>
+			{/if}
 			<form class="catalog-search" method="get" action={resolve('/market-data')}>
 				<label>
 					{csv.catalogSource}
 					<select name="source" value={data.source}>
 						{#if data.nativeEnabled}<option value="native">{csv.nativeSource}</option>{/if}
+						{#if data.etfEnabled}<option value="us-etf"
+								>{locale === 'ja' ? '米国ETF' : 'US ETFs'}</option
+							>{/if}
 						<option value="csv">{csv.ownerSource}</option>
 					</select>
 				</label>
@@ -281,8 +296,9 @@
 				{#if data.catalog.query}
 					<a
 						class="button"
-						href={resolve(data.source === 'csv' ? '/market-data?source=csv' : '/market-data')}
-						>{t.catalogClearSearch}</a
+						href={resolve(
+							data.source === 'native' ? '/market-data' : `/market-data?source=${data.source}`
+						)}>{t.catalogClearSearch}</a
 					>
 				{/if}
 			</form>
@@ -330,9 +346,16 @@
 					<li>
 						<a
 							class="symbol-link"
-							href={resolve(dataset ? '/market-data/csv/[id]' : '/market-data/[id]', {
-								id: instrument.id
-							})}
+							href={resolve(
+								data.source === 'us-etf'
+									? '/companies/[id]'
+									: dataset
+										? '/market-data/csv/[id]'
+										: '/market-data/[id]',
+								{
+									id: instrument.id
+								}
+							)}
 						>
 							<div class="symbol-title">
 								<strong>{instrument.symbol}</strong>
@@ -341,7 +364,7 @@
 							</div>
 							<div class="symbol-source">
 								<span>
-									{source} · {dataset
+									{source} · {data.source === 'us-etf' ? `${instrument.mic} · ` : ''}{dataset
 										? `${instrument.mic} · ${csv.bases[dataset.basis]} · `
 										: ''}{instrument.asset === 'index'
 										? `${t.indexLabel} · `
@@ -377,7 +400,11 @@
 					? t.catalogNoMatches
 					: data.source === 'csv'
 						? csv.catalogEmpty
-						: t.empty}
+						: data.source === 'us-etf'
+							? locale === 'ja'
+								? '日次取り込みで米国ETFの株価が保存されると、ここに表示されます。'
+								: 'US ETFs appear here after the daily import saves prices.'
+							: t.empty}
 			</p>
 		{/if}
 		{#if data.catalog.page > 1 || data.catalog.hasNext}

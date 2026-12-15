@@ -178,16 +178,40 @@ export class MarketJQuantsPageStore {
 		return part;
 	}
 
-	private indexStatements(page: PageContent, hash: string): D1PreparedStatement[] {
+	private async indexStatements(page: PageContent, hash: string): Promise<D1PreparedStatement[]> {
 		const args = [page.jobId, page.sessionDate, page.phase, page.cursor, hash];
 		const rows =
 			page.phase === 'master'
-				? page.items.map(({ code, instrument }) => [code, instrument])
+				? await Promise.all(
+						page.items.map(async ({ code, instrument }) => {
+							if (!instrument) return [code, null, null];
+							const instrumentJson = JSON.stringify(instrument);
+							const instrumentHash = await sha256(new TextEncoder().encode(instrumentJson));
+							return [code, instrumentHash, instrumentJson];
+						})
+					)
 				: page.items.map(({ code, bar }, offset) => [code, bar.revision, offset]);
+		const batches = Array.from(indexBatches(rows), (batch) => batch);
+		if (page.phase === 'master') {
+			const catalogSql = `INSERT OR IGNORE INTO market_jquants_instrument_catalog (instrument_hash, instrument_json)
+				SELECT json_extract(entry.value, '$[1]'), json_extract(entry.value, '$[2]')
+				FROM json_each(?1) AS entry WHERE json_extract(entry.value, '$[1]') IS NOT NULL`;
+			const refsSql = `INSERT INTO market_jquants_master_entry_refs (job_id, phase, ordinal, code, instrument_hash)
+				SELECT job_id, phase, ordinal, json_extract(entry.value, '$[0]'), json_extract(entry.value, '$[1]')
+				FROM market_jquants_pages CROSS JOIN json_each(?6) AS entry WHERE ${unindexedPage}`;
+			return [
+				...batches.map((batch) => this.db.prepare(catalogSql).bind(batch)),
+				...batches.map((batch) => this.db.prepare(refsSql).bind(...args, batch)),
+				this.db
+					.prepare(
+						`UPDATE market_jquants_pages SET symbols_indexed = 1 WHERE ${unindexedPage}
+						RETURNING ${partFields}`
+					)
+					.bind(...args)
+			];
+		}
 		const target =
-			page.phase === 'master'
-				? 'market_jquants_master_entries (job_id, phase, ordinal, code, instrument_json)'
-				: 'market_jquants_price_entries (job_id, phase, ordinal, code, revision, item_offset)';
+			'market_jquants_price_entries (job_id, phase, ordinal, code, revision, item_offset)';
 		const fields = `json_extract(entry.value, '$[0]'), json_extract(entry.value, '$[1]')`;
 		const sql = `INSERT INTO ${target}
 			SELECT job_id, phase, ordinal, ${fields}
@@ -197,7 +221,7 @@ export class MarketJQuantsPageStore {
 		// The marker follows all symbol writes in the same transaction, including for empty pages.
 		// Existing indexed checkpoints no-op, while duplicates on a different page roll back the batch.
 		return [
-			...Array.from(indexBatches(rows), (batch) => this.db.prepare(sql).bind(...args, batch)),
+			...batches.map((batch) => this.db.prepare(sql).bind(...args, batch)),
 			this.db
 				.prepare(
 					`UPDATE market_jquants_pages SET symbols_indexed = 1 WHERE ${unindexedPage}
@@ -209,7 +233,9 @@ export class MarketJQuantsPageStore {
 
 	private async reindexPart(part: JQuantsPagePart): Promise<boolean> {
 		const page = await this.readPart(part);
-		const results = await this.db.batch<JQuantsPagePart>(this.indexStatements(page, part.hash));
+		const results = await this.db.batch<JQuantsPagePart>(
+			await this.indexStatements(page, part.hash)
+		);
 		return !!results.at(-1)?.results.length;
 	}
 
@@ -292,7 +318,7 @@ export class MarketJQuantsPageStore {
 			.bind(...args, this.now())
 			.first<number>('ordinal');
 		if (next !== null) {
-			const index = this.indexStatements(JSON.parse(json) as PageContent, hash);
+			const index = await this.indexStatements(JSON.parse(json) as PageContent, hash);
 			await this.bucket.put(key, bytes, {
 				onlyIf: { etagDoesNotMatch: '*' },
 				httpMetadata: { contentType: 'application/json' }

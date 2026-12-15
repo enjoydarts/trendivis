@@ -1,0 +1,113 @@
+name: Deploy production
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trendivis-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check types
+        run: pnpm check
+      - name: Lint and check formatting
+        run: pnpm lint
+      - name: Run unit and integration tests
+        run: pnpm test
+      - name: Build production application
+        run: pnpm --filter @trendivis/web build
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: https://app.trendivis.com
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build production application
+        run: pnpm --filter @trendivis/web build
+      - name: Render production Worker configurations
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          TRENDIVIS_D1_DATABASE_ID: ${{ vars.TRENDIVIS_D1_DATABASE_ID }}
+          TRENDIVIS_COLLECTION_ENABLED: ${{ vars.TRENDIVIS_COLLECTION_ENABLED }}
+        run: node scripts/cloudflare-production-config.mjs apps/web/.production
+      - name: Validate configuration and migration plan
+        run: |
+          pnpm --filter @trendivis/web exec wrangler deploy --dry-run --config .production/wrangler.production.json
+          pnpm --filter @trendivis/web exec wrangler deploy --dry-run --config .production/wrangler.market-scan.production.json
+      - name: Migrate and deploy Workers
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AUTH_SETUP_KEY: ${{ secrets.AUTH_SETUP_KEY }}
+          MARKET_DATA_VAULT_KEY: ${{ secrets.MARKET_DATA_VAULT_KEY }}
+        run: |
+          if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo "::error::Set CLOUDFLARE_API_TOKEN in the production environment."
+            exit 1
+          fi
+          umask 077
+          production_secrets_dir=$(mktemp -d)
+          trap 'rm -rf "$production_secrets_dir"' EXIT
+          market_secrets=()
+          web_secrets=()
+          if [[ -n "$MARKET_DATA_VAULT_KEY" ]]; then
+            jq -n '{MARKET_DATA_VAULT_KEY: env.MARKET_DATA_VAULT_KEY}' > "$production_secrets_dir/market.json"
+            market_secrets=(--secrets-file "$production_secrets_dir/market.json")
+          fi
+          if [[ -n "$MARKET_DATA_VAULT_KEY" || -n "$AUTH_SETUP_KEY" ]]; then
+            jq -n '{MARKET_DATA_VAULT_KEY: env.MARKET_DATA_VAULT_KEY, AUTH_SETUP_KEY: env.AUTH_SETUP_KEY}
+              | with_entries(select(.value != ""))' > "$production_secrets_dir/web.json"
+            web_secrets=(--secrets-file "$production_secrets_dir/web.json")
+          fi
+          pnpm --filter @trendivis/web exec wrangler d1 migrations apply DB --remote --config .production/wrangler.production.json
+          pnpm --filter @trendivis/web exec wrangler deploy --config .production/wrangler.market-scan.production.json "${market_secrets[@]}"
+          pnpm --filter @trendivis/web exec wrangler deploy --config .production/wrangler.production.json "${web_secrets[@]}"
+      - name: Verify production hostname
+        run: |
+          production_login=$(mktemp)
+          trap 'rm -f "$production_login"' EXIT
+          for attempt in $(seq 1 12); do
+            if curl --fail --silent --show-error --max-time 10 https://app.trendivis.com/login -o "$production_login" &&
+              grep -q 'id="login-title"' "$production_login" &&
+              [[ "$(curl --silent --show-error --max-time 10 -o /dev/null -w '%{http_code}' https://app.trendivis.com/)" == "303" ]]; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1

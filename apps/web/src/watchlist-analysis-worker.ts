@@ -1,7 +1,6 @@
 import { configuredAuthOrigin } from './lib/server/auth.ts';
 import { scheduledScanDate } from './lib/server/market-scan-schedule.ts';
 import { loadMarketVaultKey } from './lib/server/market-vault.ts';
-import { PrivateWatchlistAlerts } from './lib/server/v03/private-watchlist-alerts.ts';
 import { PrivateWatchlistAvailability } from './lib/server/v03/private-watchlist-availability.ts';
 import { PrivateWatchlistDiscordAlerts } from './lib/server/v03/private-watchlist-discord-alerts.ts';
 import { PrivateWatchlistEmailAlerts } from './lib/server/v03/private-watchlist-email-alerts.ts';
@@ -58,12 +57,6 @@ export function createWatchlistAnalysisWorker(options: { now?: () => number } = 
 								console.warn({ event: 'watchlist_outcomes_schedule_failed' });
 						})
 					: undefined;
-			const alert =
-				env.WATCHLIST_ALERTS_MODE === 'enabled'
-					? new PrivateWatchlistAlerts(env.DB, env.HISTORY, { now }).advance().catch(() => {
-							console.warn({ event: 'watchlist_alerts_schedule_failed' });
-						})
-					: undefined;
 			const origin = isLiveAlertOrigin(env.AUTH_ORIGIN)
 				? configuredAuthOrigin(env.AUTH_ORIGIN)
 				: null;
@@ -109,7 +102,7 @@ export function createWatchlistAnalysisWorker(options: { now?: () => number } = 
 			} catch {
 				throw new Error('Watchlist preparation schedule failed');
 			} finally {
-				await Promise.all([outcome, alert, liveAlerts]);
+				await Promise.all([outcome, liveAlerts]);
 			}
 		},
 		async queue(batch, env) {

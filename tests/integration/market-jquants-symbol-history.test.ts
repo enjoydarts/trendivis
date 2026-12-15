@@ -4,6 +4,9 @@ import { after, before, beforeEach, test } from 'node:test';
 import type { Bar, Instrument } from '@trendivis/contracts';
 import { exchangeSessions } from '@trendivis/providers';
 import { Miniflare } from 'miniflare';
+import { readStoredPriceAnalysis } from '../../apps/web/src/lib/server/insights/price-analysis.ts';
+import { importedCompanyFor } from '../../apps/web/src/lib/server/insights/imported-company.ts';
+import { importedInstrumentProfile } from '../../apps/web/src/lib/server/insights/imported-instrument-profile.ts';
 import { prepareMarketAnalysisInput } from '../../apps/web/src/lib/server/market-analysis-input.ts';
 import { MarketDailyScanStore } from '../../apps/web/src/lib/server/market-daily-scans.ts';
 import { MarketImportStore } from '../../apps/web/src/lib/server/market-import-store.ts';
@@ -147,7 +150,8 @@ before(async () => {
 		'015_market_history_archives.sql',
 		'016_market_jquants_pages.sql',
 		'018_market_jquants_symbol_index.sql',
-		'019_market_combined_history.sql'
+		'019_market_combined_history.sql',
+		'080_market_jquants_compact_master.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${filename}`, import.meta.url), 'utf8');
 		await db.batch(
@@ -176,6 +180,94 @@ beforeEach(async () => {
 });
 
 after(() => runtime.dispose());
+
+test('uses the shared detail identity and saved prices for a scan-only ETF outside the stock catalog', async () => {
+	const etf = {
+		...instrument,
+		id: 'jquants:13050',
+		symbol: '13050',
+		name: 'TOPIX ETF fixture',
+		asset: 'etf'
+	} satisfies Instrument;
+	const candle = bar(session, observed);
+	const job = await stage(candle, {
+		masterPages: [[supported(etf)]],
+		priceRows: [raw(etf.symbol, candle)]
+	});
+	await job.finish(published);
+
+	assert.equal(
+		await db.prepare('SELECT 1 FROM market_instruments WHERE instrument_id=?').bind(etf.id).first(),
+		null
+	);
+	assert.deepEqual(await importedCompanyFor(db, bucket as unknown as R2Bucket, etf.id), {
+		id: etf.id,
+		market: 'JP'
+	});
+	const profile = await importedInstrumentProfile(
+		db,
+		bucket as unknown as R2Bucket,
+		'JP',
+		etf.id,
+		'ja'
+	);
+	assert.equal(profile?.asset, 'etf');
+	assert.equal(profile?.snapshot.companies[0]?.close, candle.close);
+	assert.equal(profile?.snapshot.companies[0]?.operatingProfit, null);
+	const analysis = await readStoredPriceAnalysis({
+		db,
+		bucket: bucket as unknown as R2Bucket,
+		market: 'JP',
+		instrumentId: etf.id,
+		session,
+		period: '1m',
+		range: { from: session, to: session }
+	});
+	assert.equal(analysis.latest?.close, candle.close);
+});
+
+test('reads a full month of stored closes and adjusts across its read boundaries', async () => {
+	const from = '2026-07-01';
+	const to = '2026-07-31';
+	const split = '2026-07-21';
+	const dates = exchangeSessions('JP', from, to)!.map(({ date }) => date);
+	assert.ok(dates.length > 20);
+	for (const date of dates) {
+		const close = date < split ? 100 : 50;
+		const captured = await stage({
+			...bar(date, `${date}T08:05:00.000Z`, `revision-${date}`, close),
+			open: close,
+			high: close,
+			low: close,
+			adjustment: date === split ? { kind: 'split', factor: 0.5 } : { kind: 'none', factor: 1 }
+		});
+		await captured.finish(`${date}T08:10:00.000Z`);
+	}
+	const input = {
+		db,
+		bucket: bucket as unknown as R2Bucket,
+		market: 'JP',
+		instrumentId: instrument.id,
+		session: to
+	} as const;
+	const monthly = await readStoredPriceAnalysis({ ...input, period: '1m', range: { from, to } });
+	const prices = dates.map((date) => ({ session: date, close: 50 }));
+	assert.equal(monthly.basis, 'split_adjusted');
+	assert.equal(monthly.latest?.sma20, 50);
+	assert.deepEqual(
+		monthly.points.map(({ session, close }) => ({ session, close })),
+		prices
+	);
+	const older = '2025-08-05';
+	const earlier = await stage(bar(older, `${older}T08:05:00.000Z`, `revision-${older}`, 100));
+	await earlier.finish(`${older}T08:10:00.000Z`);
+	const annual = await readStoredPriceAnalysis({ ...input, period: '1y' });
+	assert.equal(annual.basis, 'split_adjusted');
+	assert.deepEqual(
+		annual.points.map(({ session, close }) => ({ session, close })),
+		[{ session: older, close: 50 }, ...prices]
+	);
+});
 
 test('a completed dated scan exposes only matched symbols with actual prices', async () => {
 	const candle = bar(session, observed);

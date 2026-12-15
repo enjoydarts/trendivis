@@ -27,9 +27,11 @@ before(async () => {
 		'016_market_jquants_pages.sql',
 		'018_market_jquants_symbol_index.sql',
 		'019_market_combined_history.sql',
+		'080_market_jquants_compact_master.sql',
 		'041_market_capture_witnesses.sql',
 		'059_market_jquants_backfill.sql',
-		'061_market_daily_recovery.sql'
+		'061_market_daily_recovery.sql',
+		'068_exchange_calendar_years.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${file}`, import.meta.url), 'utf8');
 		await db.batch(

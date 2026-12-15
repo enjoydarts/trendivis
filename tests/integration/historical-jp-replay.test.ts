@@ -89,7 +89,7 @@ async function seedArchive({
 		...masters.map(([code, meta]) =>
 			db
 				.prepare(
-					`INSERT INTO market_jquants_master_entries (job_id, phase, ordinal, code, instrument_json)
+					`INSERT INTO market_jquants_master_entries_legacy (job_id, phase, ordinal, code, instrument_json)
 				VALUES (?, 'master', 1, ?, ?)`
 				)
 				.bind(id, code, meta ? JSON.stringify(meta) : null)
@@ -177,6 +177,7 @@ before(async () => {
 		'016_market_jquants_pages',
 		'018_market_jquants_symbol_index',
 		'019_market_combined_history',
+		'080_market_jquants_compact_master',
 		'041_market_capture_witnesses',
 		'042_historical_jp_replay_frames'
 	]) {

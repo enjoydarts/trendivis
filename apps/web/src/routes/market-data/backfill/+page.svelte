@@ -49,10 +49,7 @@
 
 <svelte:head><title>{t.title} · Trendivis</title></svelte:head>
 
-<a
-	class="text-link breadcrumb"
-	href={resolve(data.nativeEnabled ? '/market-data' : '/market-data?source=csv')}
->
+<a class="text-link breadcrumb" href={resolve('/market-data')}>
 	<Icon name="back" size={16} />
 	{t.back}
 </a>
@@ -94,69 +91,69 @@
 			{#if failure}
 				<p class="negative" role="alert">{label(t.errors, failure, t.errors.unavailable)}</p>
 			{/if}
-			<form
-				class="settings"
-				method="post"
-				action={run ? `?/preview&${planParams(run.runId, data.page)}` : '?/preview'}
-				enctype="multipart/form-data"
-				onchange={() => {
-					draftChanged = true;
-				}}
-			>
-				<label>
-					{t.profile}
-					<select name="profile" bind:value={profile} aria-describedby="backfill-profile-help">
-						<option value="free">{t.profiles.free}</option>
-						<option value="light">{t.profiles.light}</option>
-					</select>
-				</label>
-				<label>
-					{t.from}
-					<input
-						type="date"
-						name="from"
-						value={form?.values?.from ?? ''}
-						min={eligible?.from}
-						max={eligible?.to}
-						aria-describedby="backfill-profile-help"
-						required
-					/>
-				</label>
-				<label>
-					{t.to}
-					<input
-						type="date"
-						name="to"
-						value={form?.values?.to ?? ''}
-						min={eligible?.from}
-						max={eligible?.to}
-						aria-describedby="backfill-profile-help"
-						required
-					/>
-				</label>
-				<div class="profile-help small muted" id="backfill-profile-help">
-					<p>{profile === 'free' ? t.freeHint : t.lightHint}</p>
-					{#if eligible}
-						<p>
-							{t.eligible} <time class="numeric" datetime={eligible.from}>{eligible.from}</time> –
-							<time class="numeric" datetime={eligible.to}>{eligible.to}</time>
-						</p>
-					{/if}
-				</div>
-				<label class="calendar-field">
-					{t.calendar}
-					<input
-						type="file"
-						name="calendar"
-						accept=".csv,text/csv"
-						aria-describedby="backfill-calendar-help"
-					/>
-					<span class="small muted" id="backfill-calendar-help">{t.calendarHint}</span>
-				</label>
-				<div class="settings-submit">
-					<button class="button primary" type="submit">{t.preview}</button>
-				</div>
-			</form>
+			{#if canControl}<form
+					class="settings"
+					method="post"
+					action={run ? `?/preview&${planParams(run.runId, data.page)}` : '?/preview'}
+					enctype="multipart/form-data"
+					onchange={() => {
+						draftChanged = true;
+					}}
+				>
+					<label>
+						{t.profile}
+						<select name="profile" bind:value={profile} aria-describedby="backfill-profile-help">
+							<option value="free">{t.profiles.free}</option>
+							<option value="light">{t.profiles.light}</option>
+						</select>
+					</label>
+					<label>
+						{t.from}
+						<input
+							type="date"
+							name="from"
+							value={form?.values?.from ?? ''}
+							min={eligible?.from}
+							max={eligible?.to}
+							aria-describedby="backfill-profile-help"
+							required
+						/>
+					</label>
+					<label>
+						{t.to}
+						<input
+							type="date"
+							name="to"
+							value={form?.values?.to ?? ''}
+							min={eligible?.from}
+							max={eligible?.to}
+							aria-describedby="backfill-profile-help"
+							required
+						/>
+					</label>
+					<div class="profile-help small muted" id="backfill-profile-help">
+						<p>{profile === 'free' ? t.freeHint : t.lightHint}</p>
+						{#if eligible}
+							<p>
+								{t.eligible} <time class="numeric" datetime={eligible.from}>{eligible.from}</time> –
+								<time class="numeric" datetime={eligible.to}>{eligible.to}</time>
+							</p>
+						{/if}
+					</div>
+					<label class="calendar-field">
+						{t.calendar}
+						<input
+							type="file"
+							name="calendar"
+							accept=".csv,text/csv"
+							aria-describedby="backfill-calendar-help"
+						/>
+						<span class="small muted" id="backfill-calendar-help">{t.calendarHint}</span>
+					</label>
+					<div class="settings-submit">
+						<button class="button primary" type="submit">{t.preview}</button>
+					</div>
+				</form>{/if}
 		</div>
 	</section>
 

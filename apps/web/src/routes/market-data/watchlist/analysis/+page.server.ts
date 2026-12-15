@@ -51,12 +51,12 @@ function outcomeBound(value: string | null) {
 	return { instrumentId, eventId };
 }
 
-function selection(url: URL) {
+function selection(url: URL, researchAvailable = true) {
 	const preparationId = url.searchParams.get('preparation');
 	const runKey = url.searchParams.get('run');
 	const date = url.searchParams.get('date') || null;
-	const research = url.searchParams.get('research') || null;
-	const researchRun = url.searchParams.get('researchRun') || null;
+	const research = researchAvailable ? url.searchParams.get('research') || null : null;
+	const researchRun = researchAvailable ? url.searchParams.get('researchRun') || null : null;
 	const rankingRun = url.searchParams.get('rankingRun');
 	const rankingAfter = rankingBound(url.searchParams.get('rankingAfter'));
 	const rankingBefore = rankingBound(url.searchParams.get('rankingBefore'));
@@ -138,6 +138,11 @@ function workspaceForAction(event: Pick<RequestEvent, 'locals' | 'platform' | 'r
 	return new WatchlistAnalysisWorkspace(env.DB, env.HISTORY);
 }
 
+function offlineResearchAvailable(event: Pick<RequestEvent, 'platform'>) {
+	const env = event.platform?.env;
+	return env?.INSIGHTS_MODE !== 'private';
+}
+
 function returnTo(
 	url: URL,
 	{
@@ -184,7 +189,8 @@ function researchFailure(cause: unknown) {
 
 export const load: PageServerLoad = async (event) => {
 	const { env } = requireMarketData(event);
-	const selected = selection(event.url);
+	const researchAvailable = offlineResearchAvailable(event);
+	const selected = selection(event.url, researchAvailable);
 	const workspace = new WatchlistAnalysisWorkspace(env.DB, env.HISTORY);
 	const [preparation, publication, scheduled] = await Promise.all([
 		selected.preparationId
@@ -215,7 +221,9 @@ export const load: PageServerLoad = async (event) => {
 
 	if (selected.rankingRun && !publication) error(404, 'Watchlist ranking not found');
 
-	const researchWorkspace = new PrivateResearchWorkspace(env.DB, env.HISTORY);
+	const researchWorkspace = researchAvailable
+		? new PrivateResearchWorkspace(env.DB, env.HISTORY)
+		: null;
 	const outcomesWorkspace = new PrivateWatchlistOutcomes(env.DB, env.HISTORY);
 	const visibleRun = publication?.run.runKey ?? null;
 	const pinnedRun =
@@ -223,10 +231,12 @@ export const load: PageServerLoad = async (event) => {
 	const locale = event.locals.locale;
 	const [[research, archive], outcomes, preparationExclusions, rankingPage, publicationExclusions] =
 		await Promise.all([
-			Promise.all([
-				researchWorkspace.overview(visibleRun, locale, pinnedRun ? null : selected.research),
-				pinnedRun ? researchWorkspace.overview(pinnedRun, locale, selected.research) : null
-			]).catch(() => [null, null] as const),
+			researchWorkspace
+				? Promise.all([
+						researchWorkspace.overview(visibleRun, locale, pinnedRun ? null : selected.research),
+						pinnedRun ? researchWorkspace.overview(pinnedRun, locale, selected.research) : null
+					]).catch(() => [null, null] as const)
+				: Promise.resolve([null, null] as const),
 			visibleRun
 				? Promise.all([
 						outcomesWorkspace.page(visibleRun, {
@@ -288,6 +298,7 @@ export const load: PageServerLoad = async (event) => {
 		preparationExclusions,
 		scheduled,
 		limit: privateWatchlistLimit,
+		researchAvailable,
 		research: research && {
 			...research,
 			report: pinnedRun ? (archive?.report ?? null) : research.report
@@ -324,7 +335,7 @@ export const load: PageServerLoad = async (event) => {
 export const actions = {
 	prepare: async (event) => {
 		const workspace = workspaceForAction(event);
-		const selected = selection(event.url);
+		const selected = selection(event.url, offlineResearchAvailable(event));
 		const body = await event.request.formData().catch(() => null);
 		const session = body?.get('session');
 		if (!isProviderSession(session)) return fail(400, { error: 'invalid_session' } as const);
@@ -344,7 +355,7 @@ export const actions = {
 	},
 	advance: async (event) => {
 		const workspace = workspaceForAction(event);
-		const selected = selection(event.url);
+		const selected = selection(event.url, offlineResearchAvailable(event));
 		if (!selected.preparationId) error(404, 'Watchlist preparation not found');
 		const preparation = await workspace.preparation
 			.getProgress(selected.preparationId)
@@ -361,7 +372,7 @@ export const actions = {
 	},
 	queue: async (event) => {
 		const workspace = workspaceForAction(event);
-		const selected = selection(event.url);
+		const selected = selection(event.url, offlineResearchAvailable(event));
 		if (!selected.preparationId) error(404, 'Watchlist preparation not found');
 		const preparation = await workspace.preparation
 			.getProgress(selected.preparationId)
@@ -386,7 +397,7 @@ export const actions = {
 	},
 	retry: async (event) => {
 		const workspace = workspaceForAction(event);
-		const selected = selection(event.url);
+		const selected = selection(event.url, offlineResearchAvailable(event));
 		if (!selected.runKey) error(404, 'Watchlist analysis run not found');
 		if (selected.preparationId) {
 			const preparation = await workspace.preparation
@@ -405,7 +416,7 @@ export const actions = {
 	},
 	advanceOutcomes: async (event) => {
 		const env = marketForAction(event);
-		const selected = selection(event.url);
+		const selected = selection(event.url, offlineResearchAvailable(event));
 		const body = await event.request.formData().catch(() => null);
 		const runKeys = body?.getAll('runKey') ?? [];
 		const [runKey] = runKeys;
@@ -426,8 +437,9 @@ export const actions = {
 		returnTo(event.url, { ...selected, rankingRun: runKey }, '#watchlist-outcomes');
 	},
 	researchSettings: async (event) => {
+		if (!offlineResearchAvailable(event)) error(404, 'Offline research is unavailable');
 		const env = marketForAction(event);
-		const selected = selection(event.url);
+		const selected = selection(event.url, offlineResearchAvailable(event));
 		const body = await event.request.formData().catch(() => null);
 		const enabled = body?.getAll('enabled') ?? [];
 		const limits = body?.getAll('monthlyLimit') ?? [];
@@ -454,8 +466,9 @@ export const actions = {
 		returnTo(event.url, selected, '#watchlist-research');
 	},
 	researchReview: async (event) => {
+		if (!offlineResearchAvailable(event)) error(404, 'Offline research is unavailable');
 		const env = marketForAction(event);
-		const selected = selection(event.url);
+		const selected = selection(event.url, offlineResearchAvailable(event));
 		const body = await event.request.formData().catch(() => null);
 		const runKeys = body?.getAll('runKey') ?? [];
 		const instruments = body?.getAll('instrumentId') ?? [];

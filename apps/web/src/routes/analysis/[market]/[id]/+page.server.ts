@@ -1,4 +1,4 @@
-import { error, fail } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import type { ChartPoint } from '@trendivis/contracts';
 import { chartSeries } from '@trendivis/core';
 import { FixtureBacktestStore } from '$lib/server/v03/backtest.ts';
@@ -7,7 +7,12 @@ import { ResearchError } from '$lib/server/v03/research.ts';
 import { AnalysisRequestError, marketOf } from '$lib/server/v03/workspace.ts';
 import type { Actions, PageServerLoad } from './$types';
 
+function keepFixtureAnalysisInDemo(platform: App.Platform | undefined) {
+	if (platform?.env.INSIGHTS_MODE === 'private') redirect(303, '/discover');
+}
+
 export const load: PageServerLoad = async ({ params, platform, url }) => {
+	keepFixtureAnalysisInDemo(platform);
 	const market = marketOf(params.market);
 	const service = workspaceFor(platform);
 	const requested = url.searchParams.get('run');
@@ -77,6 +82,7 @@ export const load: PageServerLoad = async ({ params, platform, url }) => {
 
 export const actions = {
 	review: async ({ params, platform, request }) => {
+		keepFixtureAnalysisInDemo(platform);
 		const form = await request.formData();
 		const run = form.get('run');
 		if (typeof run !== 'string' || !run) return fail(422, { error: 'candidate_not_found' });

@@ -1,10 +1,12 @@
-import { error, fail } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
+import { resolve } from '$app/paths';
 import type { ChartPoint } from '@trendivis/contracts';
 import { isProviderSession } from '@trendivis/providers';
 import { prepareMarketAnalysisInput } from '$lib/server/market-analysis-input.ts';
 import type { ImportedMarketHistory } from '$lib/server/market-import-store.ts';
 import { MarketSplitStore, marketSplitRange } from '$lib/server/market-split-store.ts';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
+import { importedCompanyFor } from '$lib/server/insights/imported-company.ts';
 import { supportsPrivateAnalysis } from '$lib/server/v03/private-input.ts';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -28,6 +30,21 @@ export const load: PageServerLoad = async (event) => {
 			error(400, 'Use a date range of up to 31 days');
 		}
 		range = { from, to };
+	}
+
+	if (env.INSIGHTS_MODE === 'private' && event.url.searchParams.get('maintenance') !== '1') {
+		const importedCompany = await importedCompanyFor(env.DB, env.HISTORY, id).catch(() => null);
+		if (importedCompany) {
+			const params = new URLSearchParams({ market: importedCompany.market });
+			if (range) {
+				params.set('from', range.from);
+				params.set('to', range.to);
+			}
+			redirect(
+				307,
+				`${resolve('/companies/[id]', { id: importedCompany.id })}?${params}#price-analysis`
+			);
+		}
 	}
 
 	let history: ImportedMarketHistory | null;

@@ -15,6 +15,8 @@ export interface Instrument {
 	currency: string;
 	timezone: string;
 	asset: Asset;
+	/** Source classification fields retained when supplied by J-Quants. */
+	jquants?: { prodCat?: string; marketCode?: string; s33Code?: string };
 }
 
 export interface Session {
@@ -148,3 +150,4 @@ export interface OutcomeSummary {
 }
 
 export type { FeatureSnapshot, NormalizedBar, SignalEvent } from './v03.ts';
+export * from './insights.ts';

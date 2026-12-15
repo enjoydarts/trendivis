@@ -62,6 +62,7 @@ test('strict history gates native observations before ranking, including after m
 		'016_market_jquants_pages.sql',
 		'018_market_jquants_symbol_index.sql',
 		'019_market_combined_history.sql',
+		'080_market_jquants_compact_master.sql',
 		'041_market_capture_witnesses.sql'
 	]) {
 		const sql = await readFile(new URL(name, migrations), 'utf8');

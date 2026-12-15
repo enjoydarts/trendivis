@@ -1,3 +1,4 @@
+import { usBenchmarkSymbol } from './insights/us-benchmark.ts';
 import { isProviderSession, type ProviderError } from '@trendivis/providers';
 
 export type MarketDailyScanSession = {
@@ -106,7 +107,7 @@ export class MarketDailyScanStore {
 
 	/** Snapshot US or synthetic symbols. Live JP jobs process the dated master and daily pages. */
 	async ensure(
-		session: MarketDailyScanSession & { mode?: MarketDailyScanMode }
+		session: MarketDailyScanSession & { mode?: MarketDailyScanMode; includeUsBenchmark?: boolean }
 	): Promise<MarketDailyScanJob> {
 		const { provider, exchange, sessionDate, mode = 'live' } = session;
 		if (
@@ -121,26 +122,31 @@ export class MarketDailyScanStore {
 		}
 		const id = crypto.randomUUID();
 		const wholeMarket = mode === 'live' && provider === 'jquants' ? 1 : 0;
+		const benchmark =
+			mode === 'live' && provider === 'eodhd' && session.includeUsBenchmark
+				? usBenchmarkSymbol
+				: null;
 		const [, , result] = await this.db.batch<MarketDailyScanJob>([
 			this.db
 				.prepare(
 					`INSERT INTO market_daily_scans (id, mode, provider, exchange, session_date, available_at, status)
-					 VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?7 = 1 OR EXISTS (
+					 VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?7 = 1 OR ?8 IS NOT NULL OR EXISTS (
 					   SELECT 1 FROM market_watchlist WHERE provider = ?3 AND enabled = 1
 					 ) THEN 'queued' ELSE 'complete' END)
 					 ON CONFLICT (mode, provider, exchange, session_date) DO NOTHING`
 				)
-				.bind(id, mode, provider, exchange, sessionDate, this.now(), wholeMarket),
+				.bind(id, mode, provider, exchange, sessionDate, this.now(), wholeMarket, benchmark),
 			this.db
 				.prepare(
 					`INSERT INTO market_daily_scan_symbols (job_id, symbol)
 					 SELECT ?1, work.symbol FROM (
 					   SELECT symbol FROM market_watchlist WHERE provider = ?2 AND enabled = 1 AND ?3 = 0
-					   UNION ALL SELECT '@master' WHERE ?3 = 1
-					   UNION ALL SELECT '@prices' WHERE ?3 = 1
+					   UNION SELECT '@master' WHERE ?3 = 1
+					   UNION SELECT '@prices' WHERE ?3 = 1
+					   UNION SELECT ?4 WHERE ?4 IS NOT NULL
 					 ) AS work WHERE EXISTS (SELECT 1 FROM market_daily_scans WHERE id = ?1)`
 				)
-				.bind(id, provider, wholeMarket),
+				.bind(id, provider, wholeMarket, benchmark),
 			this.db
 				.prepare(
 					`SELECT ${jobFields} FROM market_daily_scans

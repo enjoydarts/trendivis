@@ -92,6 +92,7 @@ before(async () => {
 		'016_market_jquants_pages.sql',
 		'018_market_jquants_symbol_index.sql',
 		'019_market_combined_history.sql',
+		'080_market_jquants_compact_master.sql',
 		'020_analysis_source.sql',
 		'021_analysis_scope.sql',
 		'056_private_analysis_artifact_intents.sql'

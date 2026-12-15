@@ -13,6 +13,9 @@
 		| { action: 'remove' }
 		| { action: 'check'; symbol: string; from: string; to: string };
 	type Operation = Action['action'] | 'verify';
+	type LogoSettings = {
+		logoDev?: { configured: boolean; source: 'database' | 'environment' | 'none' };
+	};
 
 	const providerNames = { jquants: 'J-Quants', eodhd: 'EODHD' } as const;
 	const sampleSymbols = { jquants: '7203', eodhd: 'AAPL.US' } as const;
@@ -67,6 +70,20 @@
 			javascript: 'Enable JavaScript to manage and check connections.',
 			provider: 'Data provider',
 			credentials: 'API credentials',
+			logoTitle: 'Logo.dev logos',
+			logoDescription:
+				'Add company logos to research pages with a Logo.dev publishable key. The key is safe to expose in your browser.',
+			logoKey: 'Logo.dev publishable key',
+			logoKeyHelp: 'Use a publishable key beginning with pk_. A secret key will not work here.',
+			logoConfigured: 'Logo.dev key saved',
+			logoUnconfigured: 'No Logo.dev key saved',
+			logoSave: 'Save Logo.dev key',
+			logoReplace: 'Replace Logo.dev key',
+			logoRemove: 'Delete Logo.dev key',
+			logoSaved: 'Logo.dev key saved.',
+			logoSaving: 'Saving Logo.dev key…',
+			logoRemoved: 'Logo.dev key deleted.',
+			logoInvalid: 'Enter a Logo.dev publishable key that begins with pk_.',
 			configured: 'API key saved',
 			unconfigured: 'No API key saved',
 			save: 'Save API key',
@@ -116,6 +133,20 @@
 			javascript: '接続の管理と確認には JavaScript を有効にしてください。',
 			provider: 'データプロバイダー',
 			credentials: 'APIキーの管理',
+			logoTitle: 'Logo.dev の会社ロゴ',
+			logoDescription:
+				'公開キーを設定すると、銘柄一覧や銘柄詳細に Logo.dev の会社ロゴを表示します。このキーはブラウザーで使う公開キーです。',
+			logoKey: 'Logo.dev 公開キー',
+			logoKeyHelp: 'pk_ で始まる公開キーを入力してください。秘密キーは使用できません。',
+			logoConfigured: 'Logo.dev キーを保存済み',
+			logoUnconfigured: 'Logo.dev キー未保存',
+			logoSave: 'Logo.dev キーを保存',
+			logoReplace: 'Logo.dev キーを置き換え',
+			logoRemove: 'Logo.dev キーを削除',
+			logoSaved: 'Logo.dev キーを保存しました。',
+			logoSaving: 'Logo.dev キーを保存しています…',
+			logoRemoved: 'Logo.dev キーを削除しました。',
+			logoInvalid: 'pk_ で始まる Logo.dev 公開キーを入力してください。',
 			configured: 'APIキーを保存済み',
 			unconfigured: '未保存',
 			save: 'APIキーを保存',
@@ -155,6 +186,12 @@
 	};
 
 	let { data }: PageProps = $props();
+	const logoConfig = $derived(
+		(data as PageProps['data'] & LogoSettings).logoDev ?? {
+			configured: false as const,
+			source: 'none' as const
+		}
+	);
 	let t = $derived(copy[data.locale]);
 	let passkeys = $derived(passkeyMessages[data.locale]);
 	let dateTime = $derived(
@@ -169,6 +206,10 @@
 	let from = $state('');
 	let to = $state('');
 	let apiKey = $state('');
+	let logoApiKey = $state('');
+	let logoPending = $state(false);
+	let logoStatus = $state('');
+	let logoError = $state('');
 	let ready = $state(false);
 	let pending = $state<Operation | null>(null);
 	let status = $state('');
@@ -295,6 +336,81 @@
 			formError = passkeyErrorMessage(error, data.locale);
 		} finally {
 			pending = null;
+		}
+	}
+
+	async function saveLogoKey(event: SubmitEvent) {
+		event.preventDefault();
+		const key = logoApiKey.trim();
+		logoStatus = '';
+		logoError = '';
+		if (!key.startsWith('pk_') || key.length <= 3 || key.length > 512) {
+			logoError = t.logoInvalid;
+			return;
+		}
+		logoPending = true;
+		try {
+			const response = await fetch('/api/v1/logo-dev-connection', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				credentials: 'same-origin',
+				redirect: 'error',
+				cache: 'no-store',
+				body: JSON.stringify({ action: 'save', apiKey: key })
+			});
+			if (!response.ok) {
+				const failure = (await response.json()) as { error?: { code?: string } };
+				logoError =
+					failure.error?.code === 'fresh_passkey_required'
+						? t.errors.fresh_passkey_required
+						: failure.error?.code === 'authentication_required'
+							? t.errors.authentication_required
+							: t.failure;
+				return;
+			}
+			const confirmation = (await response.json()) as { ok?: boolean } | null;
+			if (confirmation?.ok !== true) throw new Error('Invalid Logo.dev credential response');
+			logoApiKey = '';
+			await invalidateAll();
+			logoStatus = t.logoSaved;
+		} catch {
+			logoError = t.failure;
+		} finally {
+			logoPending = false;
+		}
+	}
+
+	async function removeLogoKey() {
+		logoPending = true;
+		logoStatus = '';
+		logoError = '';
+		try {
+			const response = await fetch('/api/v1/logo-dev-connection', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				credentials: 'same-origin',
+				redirect: 'error',
+				cache: 'no-store',
+				body: JSON.stringify({ action: 'remove' })
+			});
+			if (!response.ok) {
+				const failure = (await response.json()) as { error?: { code?: string } };
+				logoError =
+					failure.error?.code === 'fresh_passkey_required'
+						? t.errors.fresh_passkey_required
+						: failure.error?.code === 'authentication_required'
+							? t.errors.authentication_required
+							: t.failure;
+				return;
+			}
+			const confirmation = (await response.json()) as { ok?: boolean } | null;
+			if (confirmation?.ok !== true) throw new Error('Invalid Logo.dev credential response');
+			await invalidateAll();
+			logoStatus = t.logoRemoved;
+		} catch {
+			logoError = t.failure;
+		} finally {
+			logoPending = false;
 		}
 	}
 </script>
@@ -438,6 +554,69 @@
 			</div>
 		</section>
 	{/if}
+
+	<section class="panel" aria-labelledby="logo-dev-settings">
+		<div class="panel-head">
+			<h2 id="logo-dev-settings">{t.logoTitle}</h2>
+			<span class="muted">{logoConfig.configured ? t.logoConfigured : t.logoUnconfigured}</span>
+		</div>
+		<div class="panel-body">
+			<p class="muted">{t.logoDescription}</p>
+			{#if !data.passkeyEnabled}
+				<p class="muted field-hint">{t.setupInstructions}</p>
+			{:else if !data.signedIn}
+				<a class="button primary" href={resolve('/login')}>{passkeys.signIn}</a>
+			{:else if !data.vaultReady}
+				<p class="muted field-hint">{t.vaultInstructions}</p>
+			{:else if !fresh}
+				<p class="muted field-hint">{t.verifyHelp}</p>
+				<button class="button verify" type="button" disabled={!available} onclick={verify}>
+					{passkeys.refresh}
+				</button>
+			{:else}
+				<form method="post" autocomplete="off" onsubmit={saveLogoKey}>
+					<fieldset disabled={!ready || logoPending}>
+						<label>
+							{t.logoKey}
+							<input
+								aria-label="Logo.dev publishable key"
+								type="text"
+								bind:value={logoApiKey}
+								maxlength="512"
+								autocomplete="off"
+								autocapitalize="none"
+								autocorrect="off"
+								spellcheck="false"
+							/>
+						</label>
+						<p class="muted field-hint">{t.logoKeyHelp}</p>
+						<div class="credential-actions">
+							<button
+								class="button primary"
+								type="submit"
+								aria-label={logoConfig.configured ? 'Replace Logo.dev key' : 'Save Logo.dev key'}
+								>{logoConfig.configured ? t.logoReplace : t.logoSave}</button
+							>
+							{#if logoConfig.configured}
+								<button
+									class="button"
+									type="button"
+									aria-label="Delete Logo.dev key"
+									onclick={removeLogoKey}>{t.logoRemove}</button
+								>
+							{/if}
+						</div>
+					</fieldset>
+				</form>
+			{/if}
+			{#if logoPending || logoStatus}
+				<p class="connection-status muted" role="status">
+					{logoPending ? t.logoSaving : logoStatus}
+				</p>
+			{/if}
+			{#if logoError}<p class="connection-status connection-error" role="alert">{logoError}</p>{/if}
+		</div>
+	</section>
 
 	<p class="connection-status muted" role="status">{pending ? progress[pending] : status}</p>
 	<p class="connection-status connection-error" role="alert">{errorMessage}</p>

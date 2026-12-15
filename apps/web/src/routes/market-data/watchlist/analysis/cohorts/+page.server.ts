@@ -269,6 +269,7 @@ export const load: PageServerLoad = async (event) => {
 		: defaults(Date.now());
 	return {
 		locale: event.locals.locale,
+		mode: env.INSIGHTS_MODE === 'private' ? 'private' : 'non-private',
 		values,
 		report,
 		saved: saved.slice(0, 20),

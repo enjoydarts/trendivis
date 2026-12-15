@@ -1,4 +1,5 @@
 import { MarketBudget, marketBudgetLimits, type MarketBudgetPolicy } from './market-budget.ts';
+import type { ExchangeCalendarYears } from '@trendivis/providers';
 import { MarketCaptureWitnesses } from './market-capture-witnesses.ts';
 import { MarketDailyScanStore, type MarketDailyScanMode } from './market-daily-scans.ts';
 import { JQuantsBackfillStore } from './market-jquants-backfill-store.ts';
@@ -17,6 +18,7 @@ export interface JQuantsBackfillMessage {
 
 interface BackfillEnv extends MarketScanStepEnv {
 	JQUANTS_BACKFILL?: Queue<JQuantsBackfillMessage>;
+	calendarYears?: ExchangeCalendarYears;
 }
 
 export function marketBackfillMode(value: string | undefined): MarketDailyScanMode | null {
@@ -64,7 +66,7 @@ export async function advanceJQuantsBackfill(
 		if (delaySeconds <= maxDelaySeconds) await queue.send({ runId }, { delaySeconds });
 	};
 	if (prioritizeDaily) {
-		const sessionDate = scheduledScanDate('JP', now);
+		const sessionDate = scheduledScanDate('JP', now, env.calendarYears);
 		const daily = sessionDate && (await scans.findSession({ ...jp, sessionDate }, mode));
 		if (!daily || ['queued', 'active', 'retry'].includes(daily.status)) {
 			return next(now + priorityWait, 'daily_priority');

@@ -59,7 +59,7 @@
 			<label>
 				{t.channel}
 				<select name="digestChannel" bind:value={selectedChannel}>
-					{#each Object.entries(t.channels) as [key, label] (key)}
+					{#each Object.entries(t.channels).filter(([key]) => data.allowMock || key !== 'mock') as [key, label] (key)}
 						<option value={key}>{label}</option>
 					{/each}
 				</select>

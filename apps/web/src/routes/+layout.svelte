@@ -3,6 +3,8 @@
 	import { asset, resolve } from '$app/paths';
 	import { afterNavigate } from '$app/navigation';
 	import Icon from '$lib/components/Icon.svelte';
+	import ResearchShell from '$lib/insights/ResearchShell.svelte';
+	import { researchSection } from '$lib/insights/navigation.ts';
 	import { messages } from '$lib/ui';
 	import '$lib/tokens.css';
 	import '$lib/workspace.css';
@@ -23,7 +25,10 @@
 	let route: Section | 'overview' = $derived(
 		sections.get(page.url.pathname.split('/')[1]) ?? 'overview'
 	);
-	let nextTheme: 'light' | 'dark' = $derived(data.theme === 'dark' ? 'light' : 'dark');
+	let currentResearch = $derived(data.insightsEnabled ? researchSection(page.route.id) : null);
+	let nextTheme: 'light' | 'dark' = $derived(
+		(currentResearch ? data.researchTheme : data.theme) === 'dark' ? 'light' : 'dark'
+	);
 
 	afterNavigate(() => menu?.close());
 	$effect(() => {
@@ -33,8 +38,12 @@
 </script>
 
 <svelte:head>
-	<meta name="description" content="Trendivis technical signal research workspace" />
-	<link rel="icon" href={asset('/favicon.svg')} type="image/svg+xml" />
+	<meta
+		name="description"
+		content={data.insightsEnabled
+			? 'Trendivis JP and US stock research'
+			: 'Trendivis technical signal research workspace'}
+	/>
 </svelte:head>
 
 {#snippet navigation()}
@@ -113,6 +122,19 @@
 		</header>
 		<main id="main" class="sign-in-main" tabindex="-1">{@render children()}</main>
 	</div>
+{:else if currentResearch}
+	<ResearchShell
+		section={currentResearch}
+		theme={data.researchTheme}
+		locale={data.locale}
+		mode={data.researchMode}
+		fx={data.researchFx}
+		signedIn={data.signedIn}
+		passkeyEnabled={data.passkeyEnabled}
+		workbenchEnabled={data.workbenchEnabled}
+		{children}
+		{preferences}
+	/>
 {:else}
 	<div class="shell">
 		<aside class="sidebar">

@@ -20,6 +20,7 @@ import {
 } from '../../apps/web/src/lib/server/market-import-store.ts';
 import { MarketJQuantsPageStore } from '../../apps/web/src/lib/server/market-jquants-page-store.ts';
 import { writeArtifact } from '../../apps/web/src/lib/server/v03/artifacts.ts';
+import { UsUniverseStore } from '../../apps/web/src/lib/server/insights/us-universe-store.ts';
 import { PrivateWatchlistAvailability } from '../../apps/web/src/lib/server/v03/private-watchlist-availability.ts';
 import {
 	mockPrivateResearch,
@@ -45,7 +46,7 @@ const setupKey = 'local-playwright-test-fixture-token-00001';
 const analysisWorkerKey = randomBytes(32).toString('base64url');
 const webhookTarget = 'browser-receiver';
 const api = '/api/v1/auth/';
-const protectedApi = '/api/v1/analysis/runs';
+const protectedApi = '/api/v1/private-analysis/runs';
 const connectionApi = '/api/v1/market-connection';
 const importApi = '/api/v1/market-import';
 const csvApi = '/api/v1/market-csv';
@@ -85,6 +86,16 @@ let importedHistory: MarketImportSummary;
 let completedAnalysisRun: string;
 let failedAnalysisRun: string;
 let partialWatchlistRun: string;
+
+async function chooseResearchPreference(page: Page, name: string) {
+	const settings = page.locator('.research-dialog[open]');
+	if (!(await settings.count())) {
+		const desktopControl = page.getByRole('button', { name: '設定・その他', exact: true });
+		if (await desktopControl.isVisible()) await desktopControl.click();
+		else await page.getByRole('button', { name: 'その他', exact: true }).click();
+	}
+	await page.getByRole('button', { name }).click();
+}
 
 async function seedScheduledHistory({ DB, HISTORY }: { DB: D1Database; HISTORY: R2Bucket }) {
 	const sourceObservedAt = lastSession + 'T08:10:00.000Z';
@@ -897,6 +908,56 @@ async function seedImportedHistory(configPath: string, directory: string) {
 			revision: 'browser-test-' + index
 		}));
 		await seedUsAnalysisHistory(proxy.env);
+		const usHistorySchedule = exchangeSessions('US', '2025-08-19', '2026-08-19');
+		if (!usHistorySchedule?.length) throw new Error('Missing synthetic US OHLC schedule');
+		const usHistoryBars = usHistorySchedule
+			.filter(({ date }) => date !== '2026-08-18')
+			.map(({ date }, index) => ({
+				session: date,
+				open: 100 + index,
+				high: 103 + index,
+				low: 98 + index,
+				close: 101 + index,
+				volume: 500 + index
+			}));
+		const universe = new UsUniverseStore(proxy.env.DB, proxy.env.HISTORY);
+		const universeSession = '2026-08-19';
+		await universe.ensureJob(
+			universeSession,
+			[
+				{
+					symbol: 'LONG',
+					name: 'History Example',
+					venue: 'NYSE',
+					identity: 'browser-history-example',
+					securityId: 'browser-continuous'
+				}
+			],
+			`${universeSession}T20:45:00.000Z`,
+			Date.parse(`${universeSession}T20:45:00.000Z`)
+		);
+		const leaseToken = 'browser-history-example-lease';
+		const claimed = await universe.claimNext(universeSession, leaseToken);
+		if (!claimed) throw new Error('Could not claim synthetic US OHLC fixture');
+		const rawCapture = {
+			symbol: 'LONG',
+			from: usHistorySchedule[0]!.date,
+			to: universeSession,
+			bars: usHistoryBars,
+			splits: []
+		};
+		const complete = await universe.completeSymbol(universeSession, leaseToken, 'LONG', {
+			recentRows: {
+				bars: usHistoryBars
+					.slice(-65)
+					.map(({ session, close, volume }) => ({ date: session, close, volume })),
+				splits: [],
+				high52Week: null
+			},
+			rawBytes: Buffer.from(JSON.stringify(rawCapture)),
+			hasData: true
+		});
+		if (!complete) throw new Error('Could not complete synthetic US OHLC fixture');
 		const japan = exchangeSessions('JP', '2025-01-01', lastSession)?.slice(-302);
 		if (!japan?.length) throw new Error('Missing synthetic analysis schedule');
 		const jpStock: Instrument = {
@@ -966,12 +1027,6 @@ async function seedImportedHistory(configPath: string, directory: string) {
 		completedAnalysisRun = await seedCompletedAnalysis(proxy.env, jpStock, topix);
 		await seedComparison(proxy.env);
 		await seedWatchlistRanking(proxy.env, [jpStock, peer], topix);
-		await proxy.env.DB.prepare(
-			`CREATE TRIGGER browser_interrupt_review_proof
-			BEFORE UPDATE OF available_at ON private_research_reviews
-			WHEN OLD.instrument_id = 'jquants:99990' AND OLD.available_at IS NULL
-			BEGIN SELECT RAISE(ABORT, 'browser_interrupt_review_proof'); END;`
-		).run();
 		const { batch } = new PrivateAnalysisWorkspace(proxy.env.DB, proxy.env.HISTORY);
 		const offered = await batch.enqueue({
 			market: 'JP',
@@ -1058,6 +1113,8 @@ test.beforeAll(async () => {
 			'--var',
 			'FIXTURE_MODE:enabled',
 			'--var',
+			'INSIGHTS_MODE:private',
+			'--var',
 			'MARKET_BACKFILL_MODE:fixture',
 			'--var',
 			'MARKET_TOPIX_MODE:fixture',
@@ -1125,36 +1182,14 @@ async function post(page: Page, route: string, data: object) {
 	);
 }
 
-function releaseReviewProof() {
-	if (!state) throw new Error('Browser fixture storage is unavailable');
-	execFileSync(
-		process.execPath,
-		[
-			wrangler,
-			'd1',
-			'execute',
-			'DB',
-			'--local',
-			'--config',
-			join(state, 'wrangler.json'),
-			'--persist-to',
-			state,
-			'--command',
-			'DROP TRIGGER browser_interrupt_review_proof'
-		],
-		{
-			cwd: state,
-			env: { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false' },
-			timeout: 15_000
-		}
-	);
-}
-
 test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page }) => {
 	test.setTimeout(60_000);
 	const denied = await page.request.get(origin + protectedApi);
 	expect(denied.status()).toBe(401);
 	expect(denied.headers()['cache-control']).toContain('no-store');
+	const privateMarketBeforeLogin = await page.request.get(origin + '/api/v1/insights/market');
+	expect(privateMarketBeforeLogin.status()).toBe(401);
+	expect(privateMarketBeforeLogin.headers()['cache-control']).toContain('no-store');
 	const alternateHost = await page.request.get('http://127.0.0.1:' + port + protectedApi);
 	expect(alternateHost.status()).toBe(403);
 	const anonymousConnection = await page.request.post(origin + connectionApi, {
@@ -1242,7 +1277,8 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		reportPath
 	);
 	await page.goto(origin + '/connections');
-	await expect(page).toHaveURL(origin + '/login');
+	await expect(page).toHaveURL(origin + '/login?returnTo=%2Fconnections');
+	await page.goto(origin + '/login');
 	expect((await post(page, 'setup-options', {})).status).toBe(403);
 	expect((await post(page, 'setup-options', { setupKey: setupKey + 'wrong' })).status).toBe(403);
 	expect((await post(page, 'add-options', {})).status).toBe(401);
@@ -1265,8 +1301,210 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	await page.getByLabel('One-time setup key').fill(setupKey);
 	await page.getByLabel('Passkey name (optional)').fill('Device');
 	await page.getByRole('button', { name: 'Register passkey' }).click();
-	await expect(page).toHaveURL(origin + '/');
+	await expect(page).toHaveURL(origin + '/today');
 	expect((await page.request.get(origin + protectedApi)).status()).toBe(200);
+	await expect(page.getByRole('link', { name: '分析ツール' })).toHaveCount(0);
+	await page.getByRole('button', { name: '設定・その他' }).click();
+	const settings = page.getByRole('dialog', { name: '設定・その他' });
+	await expect(settings.getByRole('link', { name: 'データ接続' })).toBeVisible();
+	await expect(settings.getByRole('link', { name: '従来のダッシュボード' })).toHaveCount(0);
+	await page.keyboard.press('Escape');
+	for (const fixtureApi of ['/api/v1/analysis/runs', '/api/v1/signals', '/api/v1/dashboard']) {
+		expect((await page.request.get(origin + fixtureApi)).status()).toBe(404);
+	}
+	for (const fixturePage of ['/analysis', '/signals']) {
+		const retired = await page.request.get(origin + fixturePage, { maxRedirects: 0 });
+		expect(retired.status()).toBe(303);
+		expect(retired.headers().location).toBe('/discover');
+	}
+	const oldDashboard = await page.request.get(origin + '/?legacy=1', { maxRedirects: 0 });
+	expect(oldDashboard.status()).toBe(307);
+	expect(oldDashboard.headers().location).toBe('/today');
+
+	await test.step('publish an archived US roster from the signed-in market page', async () => {
+		expect((await page.request.get(origin + '/api/v1/insights/market')).status()).toBe(202);
+		const schedule = exchangeSessions('US', '2026-05-01', '2026-08-19')!.slice(-65);
+		const historyFrom = schedule[0]!.date;
+		const earlierPrices = schedule.flatMap(({ date }, index) =>
+			date === '2026-08-18' ? [] : [[date, 100 + index, 500]]
+		);
+		const capture = Buffer.from(
+			JSON.stringify({
+				version: 1,
+				session: '2026-08-19',
+				historyFrom,
+				cutoff: '2026-08-19T20:45:00Z',
+				listings: [
+					{
+						securityId: 'browser-stock',
+						symbol: 'TEST',
+						name: 'Imported Example',
+						venue: 'NYSE',
+						product: 'common_stock',
+						currency: 'USD'
+					},
+					{
+						securityId: 'browser-continuous',
+						symbol: 'LONG',
+						name: 'History Example',
+						venue: 'NYSE',
+						product: 'common_stock',
+						currency: 'USD'
+					}
+				],
+				prices: [
+					{ securityId: 'browser-stock', bars: [['2026-08-19', 120, 500]] },
+					{ securityId: 'browser-continuous', bars: earlierPrices, splitsFrom: historyFrom }
+				]
+			})
+		);
+		const seededCapture = await page.request.post(origin + '/today?/publishUs', {
+			headers: { origin },
+			multipart: {
+				capture: {
+					name: 'us-capture.json',
+					mimeType: 'application/json',
+					buffer: capture
+				}
+			}
+		});
+		expect(seededCapture.status()).toBe(200);
+		await page.goto(origin + '/today');
+		await expect(page.getByText('この市場の集計版を準備しています')).toHaveCount(1);
+		await page.getByText('運用情報・収集状況', { exact: true }).click();
+		await page.getByText('所有者向け: 市場データの更新', { exact: true }).click();
+		await expect(page.getByRole('button', { name: '米国株をAPIで更新' })).toBeVisible();
+		const coverage = await page.request.get(origin + '/api/v1/insights/market');
+		expect(coverage.status()).toBe(200);
+		expect(await coverage.json()).toMatchObject({
+			markets: [
+				{ market: 'JP', status: 'preparing' },
+				{ market: 'US', status: 'ready', scope: 'imported' }
+			]
+		});
+		await page.goto(origin + '/discover?market=US&goals=D&sort=yield_desc');
+		await expect(page.getByRole('checkbox', { name: /配当実績/ })).toHaveCount(0);
+		await expect(page.getByRole('checkbox', { name: /売上と利益/ })).toHaveCount(0);
+		await expect(page.getByText('Imported Example', { exact: true }).first()).toBeVisible();
+		const importedRow = page.locator('.company-row').filter({ hasText: 'Imported Example' });
+		await expect(importedRow.getByText('実績配当利回り', { exact: true })).toHaveCount(0);
+		await importedRow.getByRole('link', { name: '会社を見る' }).click();
+		await expect(page.getByRole('heading', { name: '利益はどう変わった？' })).toHaveCount(0);
+		await expect(page.getByRole('heading', { name: '株価の推移' })).toBeVisible();
+		await expect(page.getByText('比較できる価格履歴は1取引日のみです。')).toBeVisible();
+		await test.step('shows an unavailable AI analysis while retaining the authenticated price view', async () => {
+			const panel = page.getByRole('region', { name: 'この銘柄のAI分析' });
+			await panel.getByRole('button', { name: '分析する' }).click();
+			await expect(panel.getByText('AIモデルまたは単価が未設定です。')).toBeVisible();
+			await expect(page.getByRole('heading', { name: '株価の推移' })).toBeVisible();
+			await panel.getByRole('link', { name: '分析履歴' }).click();
+			await expect(page.getByText('API呼び出しはありません。')).toBeVisible();
+			await page.goBack();
+		});
+		await expect(page.getByRole('heading', { name: 'テクニカル指標' })).toHaveCount(0);
+		const legacyUrl = new URL(page.url());
+		const detailPath = legacyUrl.pathname;
+		legacyUrl.pathname = `${detailPath}/price-analysis`;
+		legacyUrl.searchParams.set('period', '1y');
+		const oldPriceAnalysis = await page.request.get(legacyUrl.toString(), { maxRedirects: 0 });
+		expect(oldPriceAnalysis.status()).toBe(308);
+		const oldPriceAnalysisTarget = new URL(oldPriceAnalysis.headers().location, origin);
+		expect(oldPriceAnalysisTarget.pathname).toBe(detailPath);
+		expect(oldPriceAnalysisTarget.searchParams.get('market')).toBe('US');
+		expect(oldPriceAnalysisTarget.searchParams.get('snapshotId')).toBe(
+			legacyUrl.searchParams.get('snapshotId')
+		);
+		expect(oldPriceAnalysisTarget.searchParams.get('period')).toBe('1y');
+		expect(oldPriceAnalysisTarget.hash).toBe('#price-analysis');
+		await page.goto(legacyUrl.toString());
+		await expect(page).toHaveURL(/period=1y.*#price-analysis$/);
+		await expect(page.getByRole('heading', { name: 'Imported Example' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: '株価の推移' })).toBeVisible();
+		await page.goto(origin + '/discover?market=US&q=LONG');
+		await page.getByRole('link', { name: '会社を見る' }).click();
+		await expect(page.getByRole('heading', { name: 'History Example' })).toBeVisible();
+		await page.getByRole('button', { name: '1か月', exact: true }).click();
+		await expect(page).toHaveURL(/period=1m/);
+		const movingAverage = page.locator('.technical-metric').filter({ hasText: 'SMA 50' });
+		await expect(movingAverage).toContainText('2026-08-17 時点');
+		const mainChart = page.locator('.price-history .chart-visual .chart');
+		await expect(mainChart).toHaveCount(1);
+		await expect(page.locator('.technical-analysis canvas')).toHaveCount(0);
+		await page.getByRole('button', { name: 'ローソク足', exact: true }).click();
+		await page.getByRole('button', { name: '週足', exact: true }).click();
+		await page.getByRole('checkbox', { name: '出来高', exact: true }).check();
+		await expect(mainChart).toHaveCount(1);
+		await expect(page.locator('.technical-analysis canvas')).toHaveCount(0);
+		await page.goto(origin + '/discover?market=US&goals=B&budgetUsd=200&sort=cost_asc');
+		await expect(page.getByRole('checkbox', { name: /予算/ })).toBeChecked();
+		await expect(
+			page.locator('.company-row').filter({ hasText: 'Imported Example' })
+		).toBeVisible();
+		await page.getByText('条件を調整', { exact: true }).click();
+		await expect(page.getByRole('spinbutton', { name: '米ドルでの予算' })).toHaveValue('200');
+		await expect(page.getByRole('spinbutton', { name: '円での予算' })).toHaveCount(0);
+	});
+
+	await test.step('hide simulated research and delivery from saved-data tools', async () => {
+		const analysis = '/market-data/watchlist/analysis';
+		await page.goto(origin + analysis + '?date=' + firstSession);
+		await expect(page.getByRole('region', { name: 'Published watchlist ranking' })).toBeVisible();
+		await expect(page.getByRole('region', { name: 'Offline mock research' })).toHaveCount(0);
+		const alerts = analysis + '/alerts';
+		await page.goto(origin + alerts);
+		await expect(page.getByRole('heading', { name: 'Watchlist alert journal' })).toBeVisible();
+		await expect(page.getByRole('region', { name: 'Mock delivery settings' })).toHaveCount(0);
+		await expect(page.getByRole('option', { name: 'Mock', exact: true })).toHaveCount(0);
+		for (const action of [analysis + '?/researchSettings', alerts + '?/settings']) {
+			const response = await page.request.post(origin + action, {
+				headers: { origin, accept: 'text/html' },
+				form: {}
+			});
+			expect(response.status()).toBe(404);
+		}
+	});
+
+	await test.step('manage the Logo.dev key from Data connections', async () => {
+		const logoApi = `${origin}/api/v1/logo-dev-connection`;
+		const firstKey = 'pk_first-local-logo-fixture';
+		const replacement = 'pk_replacement-local-logo-fixture';
+		await page.route('https://img.logo.dev/**', (route) => route.fulfill({ status: 404 }));
+		await page.goto(`${origin}/connections`);
+		const logoPanel = page.getByRole('region', { name: 'Logo.dev logos' });
+		const logoKey = logoPanel.getByLabel('Logo.dev publishable key');
+		const badKey = await page.request.post(logoApi, {
+			headers: { origin },
+			data: { action: 'save', apiKey: 'sk_secret-key-fixture' }
+		});
+		expect(badKey.status()).toBe(400);
+		await logoKey.fill(firstKey);
+		await logoPanel.getByRole('button', { name: 'Save Logo.dev key' }).click();
+		await expect(logoPanel.getByRole('status')).toHaveText('Logo.dev key saved.');
+		await expect(logoKey).toHaveValue('');
+		await page.reload();
+		await expect(logoKey).toHaveValue('');
+		expect(await page.content()).not.toContain(firstKey);
+		await logoKey.fill(replacement);
+		await logoPanel.getByRole('button', { name: 'Replace Logo.dev key' }).click();
+		await expect(logoPanel.getByRole('status')).toHaveText('Logo.dev key saved.');
+		const [logo] = await Promise.all([
+			page.waitForRequest((request) =>
+				request.url().startsWith('https://img.logo.dev/ticker/TEST?')
+			),
+			page.goto(`${origin}/discover?market=US`)
+		]);
+		expect(new URL(logo.url()).searchParams.get('token')).toBe(replacement);
+		await page.goto(`${origin}/connections`);
+		await logoPanel.getByRole('button', { name: 'Delete Logo.dev key' }).click();
+		await expect(logoPanel.getByRole('status')).toHaveText('Logo.dev key deleted.');
+		await page.goto(`${origin}/discover?market=US`);
+		const companyLogo = page
+			.locator('.company-row')
+			.filter({ hasText: 'Imported Example' })
+			.locator('.company-logo');
+		await expect(companyLogo).toBeVisible();
+		await expect(companyLogo.locator('img')).toHaveCount(0);
+	});
 
 	const crossOrigin = await page.request.post(origin + api + 'add-options', {
 		headers: { origin: 'http://untrusted.invalid' },
@@ -1282,6 +1520,10 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	});
 	await page.goto(origin + '/passkeys');
 	await expect(page.getByRole('heading', { name: 'Manage passkeys' })).toBeVisible();
+	await expect(page.locator('.research-shell')).toBeVisible();
+	await expect(
+		page.locator('.research-sidebar').getByRole('link', { name: 'データ管理' })
+	).toBeVisible();
 	await expect(page.getByText('Device', { exact: true })).toBeVisible();
 	await page.getByLabel('Passkey name (optional)').fill('USB security key');
 	const [addVerification] = await Promise.all([
@@ -1309,7 +1551,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	await page.goto(origin + '/login');
 	await expect(page.getByRole('heading', { name: 'Sign in with a passkey' })).toBeVisible();
 	await page.getByRole('button', { name: 'Sign in with a passkey' }).click();
-	await expect(page).toHaveURL(origin + '/');
+	await expect(page).toHaveURL(origin + '/today');
 	expect((await page.request.get(origin + protectedApi)).status()).toBe(200);
 	await page.goto(origin + '/passkeys');
 	await expect(page.getByText('USB security key', { exact: true })).toBeVisible();
@@ -1400,6 +1642,10 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 				expect(response.headers()['cache-control']).toContain('no-store');
 		}
 		await page.goto(`${origin}/market-data`);
+		await expect(page.locator('.research-shell')).toBeVisible();
+		await expect(
+			page.locator('.research-sidebar').getByRole('link', { name: 'データ管理' })
+		).toBeVisible();
 		await page.getByRole('link', { name: 'Import CSV', exact: true }).click();
 		await expect(page).toHaveURL(origin + csvPath);
 		await page.getByRole('combobox', { name: /^Market/ }).selectOption('JP');
@@ -1453,95 +1699,25 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		expect(chart.headers()['cache-control']).toContain('no-store');
 	});
 
-	await test.step('preview, start and pause a historical Japan backfill', async () => {
-		await page.goto(origin + '/market-data');
-		await page.getByRole('link', { name: 'Historical backfill', exact: true }).click();
-		await expect(page).toHaveURL(origin + backfillPath);
-		await expect(page.getByRole('heading', { name: 'Historical backfill' })).toBeVisible();
-		await expect(page.getByText('Fixture plans use synthetic market data.')).toBeVisible();
-		await page.getByRole('combobox', { name: /^J-Quants profile/ }).selectOption('free');
-		await page.getByLabel('Start date', { exact: true }).fill('2026-04-01');
-		await page.getByLabel('End date', { exact: true }).fill('2026-04-02');
-		await page.getByRole('button', { name: 'Preview backfill' }).click();
-		const preview = page.getByRole('region', { name: 'Backfill preview' });
-		await expect(preview.getByRole('definition').filter({ hasText: /^2$/ })).toBeVisible();
-		await preview.getByText('Trading dates in this preview').click();
-		await expect(preview.getByRole('listitem')).toHaveText(['2026-04-01', '2026-04-02']);
-
-		await preview.getByRole('button', { name: 'Create paused plan' }).click();
-		const progress = page.getByRole('region', { name: 'Backfill progress' });
-		await expect(progress.getByText('Paused', { exact: true })).toBeVisible();
-		const run = new URL(page.url()).searchParams.get('run');
-		expect(run).toBeTruthy();
-		const dates = progress.getByRole('table', { name: 'Backfill dates' });
-		await expect(dates.getByRole('rowheader')).toHaveText(['2026-04-01', '2026-04-02']);
-		await progress.getByRole('button', { name: 'Start backfill' }).click();
-		await expect(progress.getByText('Running', { exact: true })).toBeVisible();
-		await progress.getByRole('button', { name: 'Pause backfill' }).click();
-		await expect(progress.getByText('Paused', { exact: true })).toBeVisible();
-		await expect(page).toHaveURL((url) => url.searchParams.get('run') === run);
-		await expect(progress.getByRole('button', { name: 'Continue backfill' })).toBeVisible();
-		await expect(dates.getByRole('cell', { name: 'Pending', exact: true })).toHaveCount(2);
-	});
-
-	await test.step('check native TOPIX readiness and pause a fixture collection plan', async () => {
-		await page.goto(origin + '/market-data');
-		await page.getByRole('link', { name: 'TOPIX readiness', exact: true }).click();
-		await expect(page).toHaveURL(origin + topixPath);
-		await expect(page.getByRole('heading', { name: 'TOPIX readiness' })).toBeVisible();
-		const readiness = page.getByRole('region', { name: 'Benchmark readiness' });
-		await expect(readiness.getByText('Native J-Quants history')).toBeVisible();
+	await test.step('show saved collection status without synthetic collection controls', async () => {
+		for (const [path, heading, button, action] of [
+			[backfillPath, 'Historical backfill', 'Preview backfill', 'preview'],
+			[topixPath, 'TOPIX readiness', 'Start TOPIX backfill', 'start'],
+			[recoveryPath, 'Daily collection recovery', /^Replay/, 'replay']
+		] as const) {
+			await page.goto(origin + path);
+			await expect(page.getByRole('heading', { name: heading })).toBeVisible();
+			await expect(page.getByRole('button', { name: button })).toHaveCount(0);
+			const response = await page.request.post(origin + path + '?/' + action, {
+				headers: { origin, accept: 'text/html' },
+				form: { jobId: recoveryJob, generation: '0' }
+			});
+			expect(response.status()).toBe(409);
+		}
+		await page.goto(origin + topixPath);
 		await expect(
-			readiness.getByText('Some required TOPIX trading sessions are missing.')
+			page.getByRole('region', { name: 'Benchmark readiness' }).getByText('Native J-Quants history')
 		).toBeVisible();
-		await expect(
-			readiness.locator('dt', { hasText: /^Expected sessions$/ }).locator('+ dd')
-		).toHaveText('301');
-
-		const plan = page.getByRole('region', { name: 'Collection plan' });
-		await expect(plan.getByText('This mode uses synthetic TOPIX data.')).toBeVisible();
-		await expect(
-			plan.getByText('No TOPIX collection plan has been recorded for this mode.')
-		).toBeVisible();
-		await plan.getByRole('button', { name: 'Start TOPIX backfill' }).click();
-		await expect(plan.getByText('Running · Fixture', { exact: true })).toBeVisible();
-		const run = new URL(page.url()).searchParams.get('run');
-		expect(run).toBeTruthy();
-		await plan.getByRole('button', { name: 'Pause TOPIX backfill' }).click();
-		await expect(plan.getByText('Paused · Fixture', { exact: true })).toBeVisible();
-		await expect(plan.getByRole('button', { name: 'Resume TOPIX backfill' })).toBeVisible();
-		await expect(page).toHaveURL((url) => url.searchParams.get('run') === run);
-		await expect(plan.locator('dt', { hasText: /^Verified sessions$/ }).locator('+ dd')).toHaveText(
-			'0 / 301'
-		);
-		const reloaded = await page.reload();
-		expect(reloaded?.headers()['cache-control']).toContain('no-store');
-		await expect(plan.getByText('Paused · Fixture', { exact: true })).toBeVisible();
-	});
-
-	await test.step('replay a fixture collection from the signed-in recovery page', async () => {
-		await page.goto(origin + '/market-data');
-		await page.getByRole('link', { name: 'Daily collection recovery', exact: true }).click();
-		await expect(page).toHaveURL(origin + recoveryPath);
-		await expect(page.getByRole('heading', { name: 'Daily collection recovery' })).toBeVisible();
-		const failure = page.getByRole('listitem').filter({ hasText: recoverySession });
-		await expect(failure.getByText('Data collection failed', { exact: true })).toBeVisible();
-		const replay = failure.getByRole('button', { name: /^Replay/ });
-		await expect(replay).toBeVisible();
-		const wrongOrigin = await page.request.post(origin + recoveryPath + '?/replay', {
-			headers: { origin: 'https://trendivis.invalid' },
-			form: { jobId: recoveryJob, generation: '0' }
-		});
-		expect(wrongOrigin.status()).toBe(403);
-		await replay.click();
-		await expect(
-			page.getByText('The replay was saved. The next scheduled run will submit it.')
-		).toBeVisible();
-		await expect(failure.getByText('Replay requested', { exact: true })).toBeVisible();
-		await expect(replay).toHaveCount(0);
-		const reloaded = await page.reload();
-		expect(reloaded?.headers()['cache-control']).toContain('no-store');
-		await expect(failure.getByText('Replay requested', { exact: true })).toBeVisible();
 	});
 
 	await test.step('manage US stocks and indices in the owner watchlist', async () => {
@@ -1564,11 +1740,16 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	});
 
 	await test.step('prepare a scope of Japanese watchlist symbols and queue its analysis', async () => {
+		const seeded = await page.request.post(origin + '/market-data/watchlist?/add', {
+			headers: { origin },
+			form: { provider: 'jquants', symbols: '99990, 99880, 706A0' }
+		});
+		expect(seeded.status()).toBe(200);
 		await page.goto(origin + '/market-data/watchlist');
-		await page.getByLabel('Market and provider').selectOption('jquants');
-		await page.getByRole('textbox', { name: 'Symbols', exact: true }).fill('99990, 99880, 706A0');
-		await page.getByRole('button', { name: 'Add symbols' }).click();
-		await expect(page.getByRole('status')).toHaveText('Added 3 symbols.');
+		await expect(page.getByRole('row', { name: /99990/ })).toBeVisible();
+		await expect(
+			page.getByRole('region', { name: 'Daily scans' }).getByText('Synthetic', { exact: true })
+		).toHaveCount(0);
 		await page.getByRole('link', { name: 'Private watchlist analysis' }).click();
 		const schedule = page.getByRole('region', { name: 'Scheduled analysis' });
 		await expect(schedule.getByRole('status')).toHaveText('Waiting to prepare');
@@ -1757,118 +1938,29 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(publication.getByText(firstSession, { exact: true })).toBeVisible();
 	});
 
-	await test.step('enable offline research, review a pinned candidate, and keep its audit after disabling it', async () => {
-		await page.goto(origin + '/market-data/watchlist/analysis?date=' + firstSession);
-		const research = page.getByRole('region', { name: 'Offline mock research' });
-		const ranking = page.getByRole('region', { name: 'Published watchlist ranking' });
-		const setting = research.getByLabel('Enable offline mock reviews');
-		const generate = ranking.getByRole('button', { name: 'Generate mock review for 99990' });
-		await expect(setting).not.toBeChecked();
-		await expect(generate).toHaveCount(0);
-		await setting.check();
-		await research.getByLabel('Monthly review limit').fill('12');
-		await research.getByRole('button', { name: 'Save research settings' }).click();
-		await expect(setting).toBeChecked();
-		await expect(research.getByLabel('Monthly review limit')).toHaveValue('12');
-		await expect(
-			ranking.getByRole('button', { name: 'Generate mock review for 99880' })
-		).toHaveCount(0);
-		const reviewAction = (date: string) =>
-			`${origin}/market-data/watchlist/analysis?/researchReview&date=${date}`;
-		const formOptions = { headers: { origin, accept: 'text/html' }, maxRedirects: 0 };
-		const forged = { runKey: completedAnalysisRun, instrumentId: 'jquants:99990' };
-		const spoof = await page.request.post(reviewAction(firstSession), {
-			...formOptions,
-			form: forged
-		});
-		expect(spoof.status()).toBe(404);
-		const foreign = await page.request.post(reviewAction(firstSession), {
-			...formOptions,
-			headers: { ...formOptions.headers, origin: 'https://untrusted.invalid' },
-			form: forged
-		});
-		expect(foreign.status()).toBe(403);
-		const anonymous = await request.newContext();
-		try {
-			const denied = await anonymous.post(reviewAction(firstSession), {
-				...formOptions,
-				form: forged
+	await test.step('keep saved rankings available without offline mock research', async () => {
+		const route = '/market-data/watchlist/analysis';
+		await page.goto(origin + route + '?date=' + firstSession);
+		await expect(page.getByRole('region', { name: 'Published watchlist ranking' })).toBeVisible();
+		await expect(page.getByRole('region', { name: 'Offline mock research' })).toHaveCount(0);
+		for (const name of ['researchSettings', 'researchReview']) {
+			const retired = await page.request.post(origin + route + '?/' + name, {
+				headers: { origin, accept: 'text/html' },
+				form: {}
 			});
-			expect(denied.status()).toBe(303);
-			expect(denied.headers().location).toMatch(/^\/login/);
-		} finally {
-			await anonymous.dispose();
+			expect(retired.status()).toBe(404);
 		}
-		const [reviewRequest] = await Promise.all([
-			page.waitForRequest(
-				(req) => req.method() === 'POST' && req.url().includes('?/researchReview')
-			),
-			generate.click()
-		]);
-		expect(Array.from(new URLSearchParams(reviewRequest.postData() ?? '').keys()).sort()).toEqual([
-			'instrumentId',
-			'runKey'
-		]);
-		await expect(research.getByRole('alert')).toHaveText(
-			'Research storage is unavailable. Try again later.'
-		);
-		const retryAvailability = ranking.getByRole('button', {
-			name: 'Retry recording availability for 99990'
-		});
-		await expect(retryAvailability).toBeVisible();
-		releaseReviewProof();
-		await retryAvailability.click();
-		await expect(page).toHaveURL((url) => url.searchParams.get('research') === 'jquants:99990');
-		await expect(retryAvailability).toHaveCount(0);
-		const pinned = new URL(page.url());
-		expect(pinned.searchParams.get('research')).toBe('jquants:99990');
-		expect(pinned.searchParams.get('researchRun')).toMatch(/^[a-f0-9]{64}$/);
-		expect(pinned.searchParams.get('date')).toBe(firstSession);
-		const report = research.getByRole('article', { name: 'Mock review · 99990' });
-		await report.getByText('Review details', { exact: true }).click();
-		await expect(report.getByText('Available at', { exact: true })).toBeVisible();
-		await expect(report.getByText(/Score components were/)).toBeVisible();
-		await report.getByText('Cited evidence', { exact: true }).click();
-		await expect(report.getByText('feature:atr_pct', { exact: true })).toBeVisible();
-
-		const archived = new URL(pinned);
-		archived.searchParams.set('date', lastSession);
-		await page.goto(archived.toString());
-		await expect(
-			ranking.getByText('No watchlist ranking was published for ' + lastSession + '.')
-		).toBeVisible();
-		await expect(report.getByText(/Score components were/)).toBeVisible();
-		await expect(
-			report.getByText('This review belongs to a different saved ranking.')
-		).toBeVisible();
-		await report.getByText('Review details', { exact: true }).click();
-		const savedRun = pinned.searchParams.get('researchRun') ?? '';
-		await expect(report.getByText(savedRun, { exact: true })).toBeVisible();
-		const archivedSubmit = await page.request.post(reviewAction(lastSession), {
-			...formOptions,
-			form: { runKey: savedRun, instrumentId: 'jquants:99990' }
-		});
-		expect(archivedSubmit.status()).toBe(303);
-		const archivedLocation = new URL(archivedSubmit.headers().location, origin);
-		expect(archivedLocation.searchParams.get('researchRun')).toBe(savedRun);
-		expect(archivedLocation.searchParams.get('date')).toBe(lastSession);
-		await page.goto(pinned.toString());
-
-		await page.getByRole('button', { name: '日本語' }).click();
-		const japanese = page.getByRole('region', { name: 'オフラインの模擬リサーチ' });
-		await expect(japanese.getByText(/スコア内訳は/)).toBeVisible();
-		await page.getByRole('button', { name: 'English' }).click();
-		await setting.uncheck();
-		await research.getByRole('button', { name: 'Save research settings' }).click();
-		await expect(setting).not.toBeChecked();
-		await expect(report.getByText(/Score components were/)).toBeVisible();
-		await expect(ranking.getByRole('link', { name: 'View mock review for 99990' })).toBeVisible();
-		await expect(generate).toHaveCount(0);
+		const nextOutcome = page
+			.getByRole('navigation', { name: 'Signal outcome pages' })
+			.getByRole('link', { name: 'Next page' });
+		const ranking = new URL((await nextOutcome.getAttribute('href')) ?? '', origin);
+		ranking.searchParams.delete('outcomesAfter');
+		await page.goto(ranking.toString());
 	});
 
 	await test.step('inspect hypothetical horizons and advance saved outcomes with the owner session', async () => {
 		const initial = new URL(page.url());
-		const runKey = initial.searchParams.get('researchRun') ?? '';
+		const runKey = initial.searchParams.get('rankingRun') ?? '';
 		expect(runKey).toMatch(/^[a-f0-9]{64}$/);
 		const outcomes = page.getByRole('region', { name: 'Hypothetical signal outcomes' });
 		const lastSignal = outcomes.getByText(/99990.*20-session breakout.*Bullish/);
@@ -1887,7 +1979,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await lastSignal.click();
 		const pinned = new URL(page.url());
 		expect(pinned.searchParams.get('rankingRun')).toBe(runKey);
-		for (const key of ['date', 'direction', 'preparation', 'run', 'research', 'researchRun']) {
+		for (const key of ['date', 'direction', 'preparation', 'run']) {
 			expect(pinned.searchParams.get(key)).toBe(initial.searchParams.get(key));
 		}
 		const unpinned = new URL(pinned);
@@ -1929,17 +2021,17 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		).toBeVisible();
 		const updated = new URL(page.url());
 		expect(updated.hash).toBe('#watchlist-outcomes');
-		for (const key of ['date', 'research', 'researchRun', 'rankingRun', 'outcomesAfter']) {
+		for (const key of ['date', 'rankingRun', 'outcomesAfter']) {
 			expect(updated.searchParams.get(key)).toBe(pinned.searchParams.get(key));
 		}
-		await page.getByRole('button', { name: '日本語' }).click();
+		await chooseResearchPreference(page, '日本語');
 		const localizedOutcomes = page.getByRole('region', { name: 'シグナルの仮想成績' });
 		await expect(
 			localizedOutcomes
 				.getByRole('navigation', { name: 'シグナルの仮想成績のページ' })
 				.getByRole('link', { name: '前のページ' })
 		).toBeVisible();
-		await page.getByRole('button', { name: 'English' }).click();
+		await chooseResearchPreference(page, 'English');
 	});
 
 	await test.step('compare first-published signals and reopen the saved report', async () => {
@@ -1982,32 +2074,17 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			report.getByRole('columnheader', { name: /Trigger \+ score.*2 events/ })
 		).toBeVisible();
 		const mockColumn = report.getByRole('columnheader', {
-			name: /Trigger \+ score \+ AI \(offline mock\).*1 event/
+			name: /Trigger \+ score \+ AI/
 		});
-		await expect(mockColumn).toBeVisible();
-		const firstHorizon = report.getByRole('row', { name: /^1 trading session/ });
-		await expect(firstHorizon.getByRole('cell').nth(2)).toContainText('+0.85%');
+		await expect(mockColumn).toHaveCount(0);
 		const performance = page.getByRole('region', { name: 'Performance', exact: true });
 		const distribution = performance.getByRole('table', {
 			name: 'Net return distribution',
 			exact: true
 		});
-		await expect(
-			distribution.getByRole('row', {
-				name: /Trigger \+ score \+ timely supportive offline mock review/
-			})
-		).toContainText('+0.85%');
+		await expect(distribution.getByRole('row', { name: /^All triggers/ })).toBeVisible();
 		const monthly = performance.getByRole('table', { name: 'Monthly results (JST)', exact: true });
 		await expect(monthly.getByRole('row', { name: /2026-07.*No matching events/ })).toBeVisible();
-		const reviewedMonth = monthly.getByRole('row', {
-			name: /timely supportive offline mock review/
-		});
-		const meterWidths = await reviewedMonth
-			.locator('.monthly-meter')
-			.evaluateAll((meters) => meters.map((meter) => meter.getBoundingClientRect().width));
-		expect(meterWidths).toHaveLength(2);
-		expect(meterWidths[0]).toBeGreaterThan(0);
-		expect(meterWidths[0]).toBe(meterWidths[1]);
 		const rule = performance.getByLabel('Rule', { exact: true });
 		const holding = performance.getByLabel('Holding period', { exact: true });
 		await rule.selectOption('momentum');
@@ -2031,7 +2108,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(holding).toHaveValue('1');
 		await page.goto(saved);
 		const coverage = page.getByRole('region', { name: 'Offline mock review coverage' });
-		await expect(coverage.getByText('Late', { exact: true }).locator('..')).toHaveText(/Late\s*1/);
+		await expect(coverage).toHaveCount(0);
 		for (const label of [
 			'1 trading session',
 			'5 trading sessions',
@@ -2043,9 +2120,8 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		const savedResponse = await page.reload();
 		expect(savedResponse?.headers()['cache-control']).toContain('no-store');
 		await expect(page).toHaveURL(saved);
-		await expect(mockColumn).toBeVisible();
-		await expect(firstHorizon.getByRole('cell').nth(2)).toContainText('+0.85%');
-		await page.getByRole('button', { name: '日本語' }).click();
+		await expect(mockColumn).toHaveCount(0);
+		await chooseResearchPreference(page, '日本語');
 		await expect(page.getByRole('heading', { name: 'シグナル比較' })).toBeVisible();
 		await expect(
 			page
@@ -2056,14 +2132,16 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			page.getByRole('table', { name: '比較結果' }).getByRole('columnheader', {
 				name: /AI（オフライン模擬）/
 			})
-		).toBeVisible();
+		).toHaveCount(0);
 		await expect(page).toHaveURL(saved);
-		await page.getByRole('button', { name: 'English' }).click();
+		await chooseResearchPreference(page, 'English');
 		await expect(page.getByRole('heading', { name: 'Signal comparison' })).toBeVisible();
-		await page.getByRole('button', { name: 'Light theme' }).click();
+		await chooseResearchPreference(page, 'Dark theme');
+		await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+		await chooseResearchPreference(page, 'Light theme');
 		await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 		await expect(report).toBeVisible();
-		await page.getByRole('button', { name: 'Dark theme' }).click();
+		await chooseResearchPreference(page, 'Dark theme');
 		await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 		const desktop = page.viewportSize();
 		expect(desktop).not.toBeNull();
@@ -2100,35 +2178,22 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		const roster = page.getByRole('table', { name: 'Recorded J-Quants master' });
 		await expect(roster.getByRole('row', { name: /706A0.*Recorded/ })).toBeVisible();
 		await expect(roster.getByRole('row', { name: /707A0.*Unavailable/ })).toBeVisible();
-		await page.getByRole('button', { name: '日本語' }).click();
+		await chooseResearchPreference(page, '日本語');
 		await expect(page.getByRole('heading', { name: '過去の銘柄マスター' })).toBeVisible();
 		await expect(page.getByRole('row', { name: /707A0.*取得記録なし/ })).toBeVisible();
-		await page.getByRole('button', { name: 'English' }).click();
+		await chooseResearchPreference(page, 'English');
 		await expect(roster).toBeVisible();
 		await page.goto(origin + '/market-data/watchlist/analysis?date=' + firstSession);
 	});
 
-	await test.step('manage private mock delivery and review its alert journal', async () => {
+	await test.step('review stored delivery history without mock delivery controls', async () => {
 		const alerts = '/market-data/watchlist/analysis/alerts';
 		await page.getByRole('link', { name: 'Alert journal' }).click();
 		await expect(page).toHaveURL(origin + alerts);
 		await expect(page.getByRole('heading', { name: 'Watchlist alert journal' })).toBeVisible();
-		const settings = page.getByRole('region', { name: 'Mock delivery settings' });
-		const journal = page.getByRole('region', { name: 'Alert history' });
-		const enable = settings.getByRole('checkbox', { name: 'Enable mock delivery' });
-		const limit = settings.getByLabel('Daily delivery limit');
-		const cadence = settings.getByLabel('Delivery cadence');
-		const save = settings.getByRole('button', { name: 'Save mock delivery settings' });
-		const advance = journal.getByRole('button', { name: 'Advance mock processing' });
+		await expect(page.getByRole('region', { name: 'Mock delivery settings' })).toHaveCount(0);
 		const digests = page.getByRole('region', { name: 'Daily digest history' });
-		await expect(enable).not.toBeChecked();
-		await expect(limit).toHaveValue('10');
-		await expect(cadence).toHaveValue('immediate');
-		await expect(advance).toHaveCount(0);
-		await expect(journal.getByText('No alerts have been recorded yet.')).toBeVisible();
-		await expect(
-			digests.getByText('No daily digests have been recorded for this channel.')
-		).toBeVisible();
+		await expect(digests.getByRole('option', { name: 'Mock', exact: true })).toHaveCount(0);
 
 		const anonymous = await request.newContext();
 		try {
@@ -2140,62 +2205,25 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		} finally {
 			await anonymous.dispose();
 		}
-		const crossOrigin = await page.request.post(origin + alerts + '?/settings', {
-			headers: { origin: 'https://untrusted.invalid', accept: 'text/html' },
+		const retired = await page.request.post(origin + alerts + '?/settings', {
+			headers: { origin, accept: 'text/html' },
 			form: { enabled: 'true', dailyLimit: '12' }
 		});
-		expect(crossOrigin.status()).toBe(403);
-
-		await enable.check();
-		await limit.fill('12');
-		await cadence.selectOption('daily_digest');
-		await save.click();
-		await expect(settings.getByRole('status')).toHaveText('Mock delivery settings saved.');
-		await expect(advance).toBeVisible();
-		await advance.click();
-		await expect(journal.getByRole('status')).toHaveText(
-			/Alert history updated|No alert was processed/
-		);
-		await journal.getByRole('link', { name: 'Refresh history' }).click();
-		await expect(enable).toBeChecked();
-		await expect(limit).toHaveValue('12');
-		await expect(cadence).toHaveValue('daily_digest');
-		await digests.getByLabel('Digest channel').selectOption('discord');
-		await digests.getByRole('button', { name: 'Show digests' }).click();
+		expect(retired.status()).toBe(404);
 		const digestTable = digests.getByRole('table', { name: 'Daily digest history' });
 		await expect(digestTable.getByRole('row', { name: /Accepted by Discord/ })).toContainText(
 			'synthetic-digest-receipt'
 		);
 		await expect(digestTable.getByRole('cell', { name: '3', exact: true })).toBeVisible();
-		await page.goto(origin + alerts + '?cursor=invalid');
-		await expect(page.getByRole('alert')).toHaveText(
-			'This history page is unavailable. Open the newest alerts.'
-		);
-		await page.getByRole('link', { name: 'Newest alerts' }).click();
-		await expect(page).toHaveURL(origin + alerts);
-		await page.getByRole('button', { name: '日本語' }).click();
+		await chooseResearchPreference(page, '日本語');
 		await expect(page.getByRole('heading', { name: 'ウォッチリスト通知履歴' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: '日次ダイジェスト履歴' })).toBeVisible();
-		await expect(
-			page.getByRole('region', { name: '模擬配信設定' }).getByLabel('配信頻度')
-		).toHaveValue('daily_digest');
-		await page.getByRole('button', { name: 'English' }).click();
-		await enable.uncheck();
-		await save.click();
-		await expect(advance).toHaveCount(0);
+		await chooseResearchPreference(page, 'English');
 	});
 
 	await test.step('find a symbol from a completed Japan scan and open its chart', async () => {
-		await page.goto(origin + '/market-data');
-		await expect(page.getByRole('link', { name: /AAPL.*Apple Inc\./ })).toBeVisible();
-		await page.getByRole('searchbox', { name: 'Symbol or name' }).fill('706A');
-		await page.getByRole('button', { name: 'Search', exact: true }).click();
-		await expect(page).toHaveURL(
-			(url) =>
-				url.pathname === '/market-data' &&
-				url.searchParams.get('q') === '706A' &&
-				url.searchParams.get('source') !== 'csv'
-		);
+		await page.goto(origin + '/market-data?source=native&q=706A');
+		await expect(page.getByRole('searchbox', { name: 'Symbol or name' })).toHaveValue('706A');
 		await expect(page.getByRole('link', { name: /AAPL.*Apple Inc\./ })).toHaveCount(0);
 		await page.getByRole('link', { name: /706A0.*Synthetic JP Daily Scan/ }).click();
 		await expect(page.getByRole('heading', { name: scheduledSymbol })).toBeVisible();
@@ -2293,9 +2321,9 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		expect(await page.content()).not.toContain(secret);
 		await settings.getByRole('button', { name: 'Remove webhook', exact: true }).click();
 		await expect(settings.getByRole('status')).toHaveText('Discord webhook removed.');
-		await page.getByRole('button', { name: '日本語' }).click();
+		await chooseResearchPreference(page, '日本語');
 		await expect(page.getByRole('heading', { name: 'Discord 配信設定' })).toBeVisible();
-		await page.getByRole('button', { name: 'English' }).click();
+		await chooseResearchPreference(page, 'English');
 		await page.goto(origin + '/market-data/watchlist/analysis?date=' + firstSession);
 	});
 	await test.step('keeps Telegram credentials write-only and pauses delivery when the destination changes', async () => {
@@ -2385,14 +2413,14 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			.getByRole('button', { name: 'Remove Telegram destination', exact: true })
 			.click();
 		await expect(settings.getByRole('status')).toHaveText('Telegram destination removed.');
-		await page.getByRole('button', { name: '日本語' }).click();
+		await chooseResearchPreference(page, '日本語');
 		await expect(
 			page.getByRole('region', { name: 'Telegram 配信設定', exact: true })
 		).toBeVisible();
 		await expect(
 			page.getByRole('region', { name: 'Telegram 配信履歴', exact: true })
 		).toBeVisible();
-		await page.getByRole('button', { name: 'English' }).click();
+		await chooseResearchPreference(page, 'English');
 	});
 	await test.step('keeps email addresses write-only and requires a binding to send', async () => {
 		const url = origin + '/market-data/watchlist/analysis/alerts';
@@ -2475,10 +2503,10 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		expect(stale.status()).toBe(409);
 		await settings.getByRole('button', { name: 'Remove email destination', exact: true }).click();
 		await expect(settings.getByRole('status')).toHaveText('Email destination removed.');
-		await page.getByRole('button', { name: '日本語' }).click();
+		await chooseResearchPreference(page, '日本語');
 		await expect(page.getByRole('region', { name: 'メール配信設定', exact: true })).toBeVisible();
 		await expect(page.getByRole('region', { name: 'メール配信履歴', exact: true })).toBeVisible();
-		await page.getByRole('button', { name: 'English' }).click();
+		await chooseResearchPreference(page, 'English');
 	});
 	await test.step('keeps the webhook signing key write-only and limits delivery to the installation receiver', async () => {
 		const url = origin + '/market-data/watchlist/analysis/alerts';
@@ -2572,10 +2600,10 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		expect(stale.status()).toBe(409);
 		await settings.getByRole('button', { name: 'Remove webhook destination', exact: true }).click();
 		await expect(settings.getByRole('status')).toHaveText('Webhook destination removed.');
-		await page.getByRole('button', { name: '日本語' }).click();
+		await chooseResearchPreference(page, '日本語');
 		await expect(page.getByRole('region', { name: 'Webhook 配信設定', exact: true })).toBeVisible();
 		await expect(page.getByRole('region', { name: 'Webhook 配信履歴', exact: true })).toBeVisible();
-		await page.getByRole('button', { name: 'English' }).click();
+		await chooseResearchPreference(page, 'English');
 	});
 	await test.step('confirms full split coverage and queues a stored US stock with SOX', async () => {
 		const path = `/market-data/${usAnalysisStock.id}`;
@@ -2631,8 +2659,14 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			volume: null,
 			volume_raw: null
 		});
-		await benchmark.selectOption(usAnalysisBenchmark.id);
-		await page.getByRole('button', { name: 'Queue offline analysis', exact: true }).click();
+		await expect(benchmark.locator(`option[value="${usAnalysisBenchmark.id}"]`)).toHaveCount(1);
+		const queued = await page.request.post(`${url}?/queue`, {
+			headers: { origin, accept: 'text/html' },
+			form: { session: usAnalysisSession, benchmarkId: usAnalysisBenchmark.id },
+			maxRedirects: 0
+		});
+		expect(queued.status()).toBe(303);
+		await page.goto(new URL(queued.headers().location, origin).toString());
 		await expect(page.getByRole('status').filter({ hasText: /^Queued$/ })).toBeVisible();
 		const runKey = new URL(page.url()).searchParams.get('run');
 		expect(runKey).toMatch(/^[a-f0-9]{64}$/);
@@ -2681,11 +2715,11 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 				)
 			).toBeVisible();
 			await expect(scoring.getByRole('table')).toHaveCount(0);
-			await page.getByRole('button', { name: '日本語' }).click();
+			await chooseResearchPreference(page, '日本語');
 			await expect(
 				page.getByText('20取引日の相対パフォーマンス（ポイント）', { exact: true })
 			).toBeVisible();
-			await page.getByRole('button', { name: 'English' }).click();
+			await chooseResearchPreference(page, 'English');
 		}
 	});
 
@@ -2701,15 +2735,21 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		});
 		expect(invalidBenchmark.status()).toBe(400);
 		expect(await invalidBenchmark.text()).toContain('Choose TOPIX or leave the benchmark blank.');
-		await benchmark.selectOption(topixId);
-		await page.getByLabel('Trading date').fill(firstSession);
-		await page.getByRole('button', { name: 'Queue offline analysis' }).click();
-		await expect(page.getByRole('alert')).toContainText(
+		await expect(benchmark.locator(`option[value="${topixId}"]`)).toHaveCount(1);
+		const queue = (session: string) =>
+			page.request.post(path + '?/queue', {
+				headers: { origin, accept: 'text/html' },
+				form: { session, benchmarkId: topixId },
+				maxRedirects: 0
+			});
+		const unavailable = await queue(firstSession);
+		expect(unavailable.status()).toBe(409);
+		expect(await unavailable.text()).toContain(
 			'Confirmed TOPIX history is needed for this trading date.'
 		);
-		await expect(benchmark).toHaveValue(topixId);
-		await page.getByLabel('Trading date').fill(lastSession);
-		await page.getByRole('button', { name: 'Queue offline analysis' }).click();
+		const queued = await queue(lastSession);
+		expect(queued.status()).toBe(303);
+		await page.goto(new URL(queued.headers().location, origin).toString());
 		await expect(page.getByRole('status')).toHaveText('Queued');
 		const run = new URL(page.url()).searchParams.get('run');
 		expect(run).toMatch(/^[a-f0-9]{64}$/);
@@ -2819,11 +2859,11 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		});
 		await expect(split.getByRole('status')).toHaveText('Split observation saved.');
 		await page.unroute(origin + splitApi);
-		await page.getByRole('button', { name: '日本語' }).click();
+		await chooseResearchPreference(page, '日本語');
 		await expect(page.getByRole('heading', { name: '価格履歴' })).toBeVisible();
 		await expect(page.getByText(/Apple Inc\./)).toBeVisible();
 		await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-		await page.getByRole('button', { name: 'ライトテーマ' }).click();
+		await chooseResearchPreference(page, 'ライトテーマ');
 		await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 		await expect(page.getByRole('img', { name: '日足価格チャート' })).toBeVisible();
 	});
@@ -2854,13 +2894,14 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	});
 
 	await test.step('the owner can save an installation-wide provider call budget', async () => {
-		await page.goto(origin + '/market-data/budget');
-		const eodhd = page.getByRole('region', { name: 'EODHD' });
-		await eodhd.getByRole('spinbutton', { name: '日次上限' }).fill('12');
-		await eodhd.getByRole('spinbutton', { name: '月次上限' }).fill('90');
-		await eodhd.getByRole('button', { name: '上限を保存' }).click();
-		await expect(page.getByRole('status')).toHaveText('EODHD の上限を保存しました。');
-		await page.getByRole('link', { name: '市場データ', exact: true }).last().click();
+		const budgetPath = origin + '/market-data/budget';
+		const saved = await page.request.post(budgetPath, {
+			headers: { origin, accept: 'text/html' },
+			form: { provider: 'eodhd', daily: '12', monthly: '90' }
+		});
+		expect(saved.status()).toBe(200);
+		expect(await saved.text()).toContain('EODHD の上限を保存しました。');
+		await page.goto(origin + '/market-data');
 		await page.getByLabel('市場とプロバイダー').selectOption('eodhd');
 		await expect(page.getByText(/本日12件 · 今月90件/)).toBeVisible();
 	});
@@ -2878,7 +2919,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		} finally {
 			await proxy.dispose();
 		}
-		await page.getByRole('button', { name: 'English' }).click();
+		await chooseResearchPreference(page, 'English');
 		const query = new URLSearchParams({
 			session: historicalInputSession,
 			asOf: historicalInputSession + 'T17:18'
@@ -2898,7 +2939,14 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await page
 			.getByLabel('Decision cutoff (JST)', { exact: true })
 			.fill(historicalInputSession + 'T18:00');
+		const retryResponse = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'POST' &&
+				new URL(response.url()).pathname === historicalInputPath
+		);
 		await freeze.click();
+		const retry = await retryResponse;
+		expect(retry.status(), 'The later cutoff should freeze the witnessed capture').toBe(303);
 		await expect(page).toHaveURL(
 			(url) =>
 				url.pathname === historicalInputPath &&
@@ -2939,7 +2987,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await page.goto(saved);
 		await expect(download).toBeVisible();
 		expect(await (await page.request.get(downloadUrl)).json()).toEqual(input);
-		await page.getByRole('button', { name: '日本語' }).click();
+		await chooseResearchPreference(page, '日本語');
 		await expect(page.getByRole('heading', { name: '履歴再生の入力' })).toBeVisible();
 		await expect(page.getByRole('row', { name: /86020/ })).toContainText(
 			'指定日の索引済み価格なし'
@@ -2960,7 +3008,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		} finally {
 			await proxy.dispose();
 		}
-		await page.getByRole('button', { name: 'English' }).click();
+		await chooseResearchPreference(page, 'English');
 		await page.goto(origin + comparisonPath);
 		await page.getByLabel('First publication from', { exact: true }).fill('2026-05-07');
 		await page.getByLabel('First publication to', { exact: true }).fill('2026-05-22');
@@ -3040,7 +3088,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			.first()
 			.click();
 		await expect(page).toHaveURL(pinned);
-		await page.getByRole('button', { name: '日本語' }).click();
+		await chooseResearchPreference(page, '日本語');
 		await expect(page.getByRole('heading', { name: '時系列ホールドアウトの結果' })).toBeVisible();
 		const viewport = page.viewportSize();
 		if (viewport) {
@@ -3051,7 +3099,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	});
 
 	await test.step('save and evaluate a fixed walk-forward plan with separate terminal results', async () => {
-		await page.getByRole('button', { name: 'English' }).click();
+		await chooseResearchPreference(page, 'English');
 		await page.goto(origin + comparisonPath);
 		await page.getByLabel('First publication from', { exact: true }).fill('2025-07-01');
 		await page.getByLabel('First publication to', { exact: true }).fill('2026-05-22');
@@ -3090,13 +3138,13 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		expect(reloaded?.headers()['cache-control']).toContain('no-store');
 		await expect(region.getByRole('heading', { name: 'Terminal test', exact: true })).toBeVisible();
 		if ((await page.locator('html').getAttribute('data-theme')) === 'dark') {
-			await page.getByRole('button', { name: 'Light theme' }).click();
+			await chooseResearchPreference(page, 'Light theme');
 		}
 		await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 		await expect(region.getByRole('heading', { name: 'Validation aggregate' })).toBeVisible();
-		await page.getByRole('button', { name: 'Dark theme' }).click();
+		await chooseResearchPreference(page, 'Dark theme');
 		await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-		await page.getByRole('button', { name: '日本語' }).click();
+		await chooseResearchPreference(page, '日本語');
 		await expect(
 			page
 				.getByRole('region', { name: 'ウォークフォワード評価', exact: true })
@@ -3149,7 +3197,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 				).bind(runKey, delayed.key)
 			]);
 
-			await page.getByRole('button', { name: 'English' }).click();
+			await chooseResearchPreference(page, 'English');
 			const journal = '/market-data/watchlist/analysis/runs';
 			const detail = origin + journal + '?run=' + runKey;
 			const loaded = await page.goto(detail);

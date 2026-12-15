@@ -198,7 +198,8 @@ async function deliveryOverview<T>(
 
 export const load: PageServerLoad = async (event) => {
 	const { env } = requireMarketData(event);
-	const cursor = event.url.searchParams.get('cursor');
+	const allowMock = env.INSIGHTS_MODE !== 'private';
+	const cursor = allowMock ? event.url.searchParams.get('cursor') : null;
 	const discordCursors = event.url.searchParams.getAll('discordCursor');
 	const telegramCursors = event.url.searchParams.getAll('telegramCursor');
 	const emailCursors = event.url.searchParams.getAll('emailCursor');
@@ -215,14 +216,20 @@ export const load: PageServerLoad = async (event) => {
 		webhook: new PrivateWatchlistWebhookAlerts(env.DB, env.HISTORY, { key, origin, ...receiver })
 	};
 	const channels = event.url.searchParams.getAll('digestChannel');
-	const [channel] = channels;
+	const [requestedChannel] = channels;
+	const channel = requestedChannel === 'mock' && !allowMock ? undefined : requestedChannel;
 	const validChannel =
 		channels.length <= 1 && (channel === undefined || Object.hasOwn(alerts, channel));
 	const digestChannel =
-		validChannel && channel !== undefined ? (channel as keyof typeof alerts) : 'mock';
-	const digestCursors = event.url.searchParams.getAll('digestCursor');
+		validChannel && channel !== undefined
+			? (channel as keyof typeof alerts)
+			: allowMock
+				? 'mock'
+				: 'discord';
+	const digestCursors =
+		requestedChannel === 'mock' && !allowMock ? [] : event.url.searchParams.getAll('digestCursor');
 	const [mock, discord, telegram, email, webhook, digest] = await Promise.all([
-		mockOverview(alerts.mock, cursor),
+		allowMock ? mockOverview(alerts.mock, cursor) : { journal: null, loadError: null },
 		deliveryOverview((cursor) => alerts.discord.overview(cursor), discordCursors),
 		deliveryOverview((cursor) => alerts.telegram.overview(cursor), telegramCursors),
 		deliveryOverview((cursor) => alerts.email.overview(cursor), emailCursors),
@@ -249,6 +256,7 @@ export const load: PageServerLoad = async (event) => {
 	]);
 	return {
 		...mock,
+		allowMock,
 		cursor,
 		discord: discord.journal,
 		discordLoadError: discord.error,
@@ -278,6 +286,7 @@ export const load: PageServerLoad = async (event) => {
 
 export const actions = {
 	settings: async (event) => {
+		if (event.platform?.env.INSIGHTS_MODE === 'private') error(404);
 		const alerts = alertsForAction(event);
 		const form = await event.request.formData().catch(() => null);
 		const cadence = deliveryCadence(form);
@@ -311,6 +320,7 @@ export const actions = {
 		}
 	},
 	advance: async (event) => {
+		if (event.platform?.env.INSIGHTS_MODE === 'private') error(404);
 		const alerts = alertsForAction(event);
 		try {
 			return { journalNotice: (await alerts.advance()) ? 'advanced' : 'idle' } as const;

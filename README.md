@@ -1,6 +1,6 @@
 # Trendivis
 
-Trendivis is a market research workspace for reviewing technical signals, their inputs, and their historical outcomes. The offline demo includes reproducible synthetic stock and index data for the US and Japan. It provides a dashboard, a filterable signal list, and a detail view with daily charts, complete weekly and monthly bars, scoring evidence, notification previews, and forward outcomes. The interface supports Japanese and English and light and dark themes.
+Trendivis helps people learning about investing review Japanese and US market data, discover companies by research goal, and save questions to revisit. The private installation uses collected and saved market data; synthetic data is limited to local preview and fixture workflows.
 
 ## Run locally
 
@@ -12,15 +12,17 @@ pnpm db:migrate
 pnpm dev
 ```
 
-Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The first visit seeds fixture runs in local D1 and R2. The dashboard's scan control replays the selected market or both markets. Replaying the same fixture, revision, and ruleset preserves run and signal IDs.
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173). For the private data-backed experience, configure passkey sign-in and provider connections as described below, then open **Market today**. Synthetic previews and fixture workflows are intended for local development only.
 
-This demo uses loopback access with an explicit fixture flag. External market data, AI requests, and notification delivery are disabled. The chart is bounded by the signal's as-of time. Forward outcomes use the next scheduled session's open and distinguish completed, pending, missing, and censored cases. All displayed prices are synthetic.
+## v1.1 research preview
 
-## v0.3 analysis
+After applying the local migrations, set `INSIGHTS_MODE=demo` in `apps/web/.dev.vars` and restart the development server. Open [Market today](http://127.0.0.1:5173/today), then try the ¥100,000 budget and dividend filters across both markets. Company details show the inputs behind the filters. Use Saved companies to write and revisit research notes.
 
-The [analysis workspace](http://127.0.0.1:5173/analysis) adds daily JP and US rankings, saved screens, mock research, and configurable backtests over the synthetic data. Build the local analysis image with `pnpm analysis:build`, then run `pnpm analysis:fixture` while the development server is running. The [analysis worker guide](workers/analysis/README.md) includes the worker setup and reproducible benchmark.
+The preview is disabled by default. Its saved companies are stored independently from the technical-analysis watchlist. See the [data collection readiness notes](docs/insights-readiness.md) for the status of live market coverage.
 
-Terminal fixture runs can be previewed and deleted in the operations panel. The deletion workflow requires the run-specific confirmation shown in the preview. It removes that run's private analysis artifacts and restores the prior complete publication when available. Shared raw manifests and normalized Parquet partitions are retained.
+The [owner data workflow](docs/insights-readiness.md#owner-archive-workflow) automatically publishes completed J-Quants captures and obtains a year of prices and splits for the eligible US roster from EODHD. Both markets support resumable historical acquisition. The US update supports Free accounts, including purchased extra calls.
+
+The private market view includes evidence-based AI analysis, saved analysis history, and a separate usage ledger. See the [AI market operations guide](docs/ai-market-operations.md) and [implementation report](docs/implementation-report.md).
 
 ## Owner sign-in with passkeys
 
@@ -35,7 +37,7 @@ Apply the local migrations with `pnpm db:migrate`, start `pnpm dev`, and open [h
 
 After sign-in, open **Passkeys** to add or remove credentials. A platform passkey and a FIDO2 security key such as a YubiKey can both be registered. Credential changes require passkey sign-in within the last five minutes. Register a second credential on a separate authenticator so you can sign in if you lose the first one.
 
-For a hosted installation, configure the exact HTTPS origin and use a Worker secret for the setup key. Credentials are bound to that origin's hostname. Use separate credentials for localhost and the hosted installation. This repository currently runs the workbench with synthetic data.
+For a hosted installation, configure the exact HTTPS origin and use a Worker secret for the setup key. Credentials are bound to that origin's hostname. Use separate credentials for localhost and the hosted installation. Private pages use saved market history and owner-configured connections.
 
 ## Save market data credentials
 
@@ -61,19 +63,14 @@ Open **Market data → Import CSV** to import prices from your own file. Select 
 
 Open **Watchlist** from **Market data** to add symbols in bulk and pause or remove entries. For an imported EODHD stock or ETF, the symbol detail also lets you fetch and save split history with one provider request.
 
-Manual imports run when the owner submits the form. The separate scheduled Worker can import the US watchlist or collect Japan's dated market pages after the operator enables the provider. **Market data** lists manually imported symbols and symbols with prices in the latest successfully completed Japanese market scan. Search by code or name to open a chart. Each symbol's chart and offline analysis input combine its manually imported bars and completed scheduled history. Prices stay in a private R2 bucket, and D1 records observations and revisions. The analysis and signals workspace uses synthetic data. See the [provider guide](packages/providers/README.md) for request limits and data semantics.
+Manual imports run when the owner submits the form. The separate scheduled Worker can import the US watchlist or collect Japan's dated market pages after the operator enables the provider. **Market data** lists manually imported symbols and symbols with prices in the latest successfully completed Japanese market scan. Search by code or name to open a chart. Each symbol's chart and offline analysis input combine its manually imported bars and completed scheduled history. Prices stay in a private R2 bucket, and D1 records observations and revisions. See the [provider guide](packages/providers/README.md) for request limits and data semantics.
 
 The symbol detail can queue a private run for a Japanese or US stock or ETF with 301 confirmed trading sessions. US price analysis requires confirmation of the saved split coverage. It supports an optional `SOX.INDX` or `GSPC.INDX` benchmark. A trusted local process computes the result with the offline Python engine. [Japanese prices and worker setup](workers/analysis/README.md#run-private-analysis-on-saved-japanese-prices) · [US prices and split coverage](workers/analysis/README.md#analyze-a-saved-us-stock-or-etf) · [Private analysis API](docs/private-analysis-api.md)
 
 Open the private analysis from **Market data → Watchlist** to rank up to 100 enabled Japanese symbols against TOPIX. Preparation fixes the symbols, trading date, and data cutoff. Runs prepared from six to 100 symbols compute groups of up to five and resume from saved results. The completed run stores one ranking and its coverage, including the symbols excluded for missing or unverified data.
 
-The private ranking also offers an optional offline mock review of eligible S and A candidates. Enable it from the ranking page, select a candidate, and open the saved report to inspect its evidence alongside the technical score. Reports use the selected publication and are available in Japanese and English. The workspace allows five new reviews per UTC day and defaults to a configurable 50 per UTC month. The mock uses local templates and makes no model or market data requests.
-
 For newly published Japanese watchlist signals, **Hypothetical outcomes** tracks 1, 5, 20, and 60 trading sessions from the first scheduled open strictly after publication. The section reports whether stored, confirmed prices support evaluation and displays directional returns and TOPIX excess when available. The separate change from the observed signal-day close is a descriptive measure. Evaluation uses price observations received within 48 hours of each session's close. Advance a due evaluation from the owner page or enable scheduled evaluation in the self-hosting guide.
-
-The owner-only **Mock alert journal** records which newly published, non-conflicting S/A signals qualified for a Discord-style preview and how each mock delivery progressed. Mock alerts are off by default. The journal shows suppressions, retries, and local receipts. Configure the daily limit in the journal and optionally enable scheduled processing. [Mock alert setup](docs/self-hosting.md#process-private-watchlist-mock-alerts-on-a-schedule)
-
-The same journal provides opt-in Discord, Telegram, Cloudflare email, and signed Webhook delivery on an HTTPS installation. Verify with a passkey to save the destination in the encrypted vault, then confirm sharing and enable the channel. Each channel records confirmed, deferred, and uncertain attempts. [Discord setup](docs/self-hosting.md#deliver-private-watchlist-alerts-to-discord) · [Telegram setup](docs/self-hosting.md#deliver-private-watchlist-alerts-to-telegram) · [Email setup](docs/self-hosting.md#deliver-private-watchlist-alerts-by-email) · [Signed Webhook setup](docs/self-hosting.md#deliver-private-watchlist-alerts-by-signed-webhook)
+The private watchlist provides opt-in Discord, Telegram, Cloudflare email, and signed Webhook delivery on an HTTPS installation. Verify with a passkey to save the destination in the encrypted vault, then confirm sharing and enable the channel. Each channel records confirmed, deferred, and uncertain attempts. [Discord setup](docs/self-hosting.md#deliver-private-watchlist-alerts-to-discord) · [Telegram setup](docs/self-hosting.md#deliver-private-watchlist-alerts-to-telegram) · [Email setup](docs/self-hosting.md#deliver-private-watchlist-alerts-by-email) · [Signed Webhook setup](docs/self-hosting.md#deliver-private-watchlist-alerts-by-signed-webhook)
 
 Each channel can send eligible signals immediately or collect them into a daily digest. The digest counts its signals and includes up to five highlights with links to the original protected rankings. Review grouped messages and receipts in **Daily digest history**. [Daily digest setup](docs/self-hosting.md#schedule-daily-digests)
 
@@ -91,6 +88,7 @@ pnpm lint
 pnpm test
 pnpm exec playwright install chromium
 pnpm test:e2e
+pnpm test:e2e:insights
 pnpm test:e2e:auth
 pnpm build
 ```

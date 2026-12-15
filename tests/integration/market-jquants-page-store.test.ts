@@ -53,7 +53,8 @@ before(async () => {
 	for (const filename of [
 		'014_market_daily_scans.sql',
 		'016_market_jquants_pages.sql',
-		'018_market_jquants_symbol_index.sql'
+		'018_market_jquants_symbol_index.sql',
+		'080_market_jquants_compact_master.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${filename}`, import.meta.url), 'utf8');
 		await db.batch(
@@ -130,6 +131,18 @@ test('recovers each durable checkpoint and keeps source rows in scoped, verified
 			{ code: '89730', instrument_json: null }
 		]
 	);
+	assert.equal(
+		await db
+			.prepare('SELECT count(*) AS count FROM market_jquants_master_entry_refs')
+			.first('count'),
+		2
+	);
+	assert.equal(
+		await db
+			.prepare('SELECT count(*) AS count FROM market_jquants_instrument_catalog')
+			.first('count'),
+		1
+	);
 	assert.deepEqual(
 		(
 			await db
@@ -195,6 +208,52 @@ test('indexes a whole-market master page with multibyte listing names', async ()
 	);
 });
 
+test('deduplicates unchanged instrument metadata across dated master snapshots', async () => {
+	const secondJob = 'jp-live-run-next';
+	await store.savePage({
+		...master,
+		items: [{ code: instrument.symbol, instrument }],
+		nextCursor: null
+	});
+	now = Date.parse('2026-05-13T10:00:00.000Z');
+	await db
+		.prepare(
+			`INSERT INTO market_daily_scans
+			 (id, mode, provider, exchange, session_date, status, available_at, lease_token)
+			 VALUES (?, 'live', 'jquants', 'JP', ?, 'active', ?, ?)`
+		)
+		.bind(secondJob, '2026-05-13', now + 10, leaseToken)
+		.run();
+	await store.savePage({
+		...master,
+		jobId: secondJob,
+		sessionDate: '2026-05-13',
+		observedAt: '2026-05-13T09:00:00.000Z',
+		items: [{ code: instrument.symbol, instrument }],
+		nextCursor: null
+	});
+
+	assert.equal(
+		await db
+			.prepare('SELECT count(*) AS count FROM market_jquants_master_entry_refs')
+			.first('count'),
+		2
+	);
+	assert.equal(
+		await db
+			.prepare(
+				'SELECT count(*) AS count FROM market_jquants_instrument_catalog WHERE instrument_json = ?'
+			)
+			.bind(JSON.stringify(instrument))
+			.first('count'),
+		1
+	);
+	assert.equal(
+		await db.prepare('SELECT count(*) AS count FROM market_jquants_master_entries').first('count'),
+		2
+	);
+});
+
 test('repairs a legacy checkpoint from its immutable artifact when resuming the scan', async () => {
 	const part = await store.savePage({
 		...master,
@@ -202,7 +261,7 @@ test('repairs a legacy checkpoint from its immutable artifact when resuming the 
 		nextCursor: null
 	});
 	await db.batch([
-		db.prepare('DELETE FROM market_jquants_master_entries'),
+		db.prepare('DELETE FROM market_jquants_master_entry_refs'),
 		db.prepare('UPDATE market_jquants_pages SET symbols_indexed = 0')
 	]);
 	const [first, duplicate] = await Promise.all([store.getPage(master), store.getPage(master)]);
@@ -232,7 +291,7 @@ test('limits completed-job repair and leaves corrupt and active checkpoints unin
 		nextCursor: null
 	});
 	await db.batch([
-		db.prepare('DELETE FROM market_jquants_master_entries'),
+		db.prepare('DELETE FROM market_jquants_master_entry_refs'),
 		db.prepare('DELETE FROM market_jquants_price_entries'),
 		db.prepare('UPDATE market_jquants_pages SET symbols_indexed = 0')
 	]);
@@ -285,7 +344,7 @@ test('completed-job repair makes progress past a newer corrupt page', async () =
 	await store.savePage({ ...prices, ...newer, items: [], skipped: 0, nextCursor: null });
 
 	await db.batch([
-		db.prepare('DELETE FROM market_jquants_master_entries'),
+		db.prepare('DELETE FROM market_jquants_master_entry_refs'),
 		db.prepare("UPDATE market_jquants_pages SET symbols_indexed = 0 WHERE phase = 'master'"),
 		db
 			.prepare(

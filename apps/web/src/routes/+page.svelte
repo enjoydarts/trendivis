@@ -96,11 +96,6 @@
 		<dd class="metric-value positive">{number(strong, locale)}</dd>
 		<dd class="metric-note">{t.score80}</dd>
 	</dl>
-	<dl>
-		<dt>{t.aiQueue}</dt>
-		<dd class="metric-value">{number(0, locale)}</dd>
-		<dd class="metric-note">{t.disabled}</dd>
-	</dl>
 </div>
 
 <div class="data-layout">
@@ -204,7 +199,6 @@
 							</p>
 						</div>
 					{/each}
-					<div class="usage"><span>{t.calls}</span><strong class="numeric">0</strong></div>
 				{:else}
 					<p class="muted small">{t.noRun}</p>
 				{/if}
@@ -238,7 +232,7 @@
 	}
 	.metrics {
 		display: grid;
-		grid-template-columns: repeat(4, minmax(0, 1fr));
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 		margin-bottom: 16px;
 	}
 	.metrics dl {
@@ -270,8 +264,7 @@
 		color: var(--muted);
 		font-size: 11px;
 	}
-	.breadth-title,
-	.usage {
+	.breadth-title {
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
@@ -343,13 +336,6 @@
 	}
 	progress::-moz-progress-bar {
 		background: var(--brand);
-	}
-	.usage {
-		margin-top: 15px;
-		padding-top: 10px;
-		border-top: 1px solid var(--border);
-		font-size: 12px;
-		color: var(--muted);
 	}
 	@media (max-width: 767px) {
 		.metrics {

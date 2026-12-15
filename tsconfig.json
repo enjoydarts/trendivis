@@ -7,6 +7,7 @@
 		"scripts/**/*.ts",
 		"playwright.config.ts",
 		"playwright.auth.config.ts",
+		"playwright.insights.config.ts",
 		"apps/web/worker-configuration.d.ts"
 	]
 }

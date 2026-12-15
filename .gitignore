@@ -2,6 +2,7 @@ node_modules/
 .svelte-kit/
 .wrangler/
 .cloudflare/
+.production/
 playwright-report/
 test-results/
 coverage/

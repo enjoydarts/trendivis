@@ -115,6 +115,25 @@ test('an empty snapshot stays complete after symbols are added', async () => {
 	assert.equal(await store.claim(job.id), null);
 });
 
+test('seeds the independent US benchmark in live mode without an enabled watchlist', async () => {
+	const job = await store.ensure({ ...session, includeUsBenchmark: true });
+	assert.equal(job.status, 'queued');
+	assert.deepEqual(
+		(await store.listSymbols(job.id)).map(({ symbol }) => symbol),
+		['GSPC.INDX']
+	);
+	await watchlist.add('eodhd', 'GSPC.INDX');
+	const next = await store.ensure({
+		...session,
+		sessionDate: '2026-12-02',
+		includeUsBenchmark: true
+	});
+	assert.deepEqual(
+		(await store.listSymbols(next.id)).map(({ symbol }) => symbol),
+		['GSPC.INDX']
+	);
+});
+
 test('a budget reset pauses the current cursor without consuming a page attempt', async () => {
 	await watchlist.add('eodhd', 'AAPL');
 	const job = await store.ensure(session);
