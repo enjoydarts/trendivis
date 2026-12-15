@@ -915,6 +915,26 @@ async function seedImportedHistory(configPath: string, directory: string) {
 			revision: 'browser-test-' + index
 		}));
 		await seedUsAnalysisHistory(proxy.env);
+		const benchmarkStart = '2026-08-18';
+		await store.save({
+			instrument: {
+				...stock,
+				id: 'eodhd:INDX:GSPC',
+				symbol: 'GSPC.INDX',
+				name: 'S&P 500',
+				mic: 'XXXX',
+				asset: 'index'
+			},
+			bars: [benchmarkStart, firstSession].map((session, index) => ({
+				...bars[index],
+				session,
+				volume: null
+			})),
+			from: benchmarkStart,
+			to: firstSession,
+			requests: 0,
+			observedAt
+		});
 		const usHistorySchedule = exchangeSessions('US', '2025-08-19', '2026-08-19');
 		if (!usHistorySchedule?.length) throw new Error('Missing synthetic US OHLC schedule');
 		const usHistoryBars = usHistorySchedule
@@ -1447,6 +1467,31 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 				{ market: 'JP', status: 'preparing' },
 				{ market: 'US', status: 'ready', scope: 'imported' }
 			]
+		});
+		await test.step('keeps the index chart controls above the analysis panel', async () => {
+			await page.goto(origin + '/markets?market=US');
+			const index = page.getByRole('region', { name: 'S&P 500の推移' });
+			const chart = index.getByRole('img', { name: 'S&P 500 の終値推移' });
+			const slider = index.getByRole('slider', { name: '表示日' });
+			const credit = index.getByRole('link', { name: /TradingView Lightweight Charts/ });
+			const analysis = index.getByRole('region', { name: 'S&P 500 のAI分析' });
+			const viewport = page.viewportSize()!;
+			try {
+				for (const width of [viewport.width, 320]) {
+					await page.setViewportSize({ width, height: viewport.height });
+					await expect(chart.locator('canvas').first()).toBeVisible();
+					await expect(slider).toBeVisible();
+					await expect(analysis).toBeVisible();
+					const creditBox = (await credit.boundingBox())!;
+					const analysisBox = (await analysis.boundingBox())!;
+					expect(analysisBox.y).toBeGreaterThanOrEqual(creditBox.y + creditBox.height);
+					expect(
+						await page.evaluate(() => document.documentElement.scrollWidth)
+					).toBeLessThanOrEqual(width);
+				}
+			} finally {
+				await page.setViewportSize(viewport);
+			}
 		});
 		await page.goto(origin + '/discover?market=US&goals=D&sort=yield_desc');
 		await expect(page.getByRole('checkbox', { name: /配当実績/ })).toHaveCount(0);

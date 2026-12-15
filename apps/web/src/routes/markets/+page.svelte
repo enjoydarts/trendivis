@@ -2,6 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { formatChange } from '$lib/insights/types.ts';
 	import { explainMarketBreadth } from '$lib/insights/learning-explanations.ts';
+	import MarketTabs from '$lib/insights/MarketTabs.svelte';
 	import StoredCloseChart from '$lib/insights/StoredCloseChart.svelte';
 	import MarketHorizontalBar from '$lib/insights/MarketHorizontalBar.svelte';
 	import AiAnalysisPanel from '$lib/insights/AiAnalysisPanel.svelte';
@@ -14,44 +15,71 @@
 		...new Map([...data.report.top, ...data.report.bottom].map((row) => [row.code, row])).values()
 	]);
 	const sectorScale = $derived(Math.max(0.0001, ...sectors.map(({ median }) => Math.abs(median))));
-	let selectedSector = $state<string | null>(null);
+	let selectedSectorByMarket = $state<Record<'JP' | 'US', string | null>>({ JP: null, US: null });
+	const selectedSector = $derived(selectedSectorByMarket[market]);
 	const selectedSectorName = $derived(
 		sectors.find((row) => row.code === selectedSector)?.name ?? null
 	);
 	const indexSubject = $derived(market === 'JP' ? 'TOPIX' : 'SP500');
+	const sessionDate = $derived(
+		data.report.session
+			? new Intl.DateTimeFormat('ja-JP', {
+					timeZone: 'UTC',
+					year: 'numeric',
+					month: 'long',
+					day: 'numeric',
+					weekday: 'short'
+				}).format(new Date(`${data.report.session}T12:00:00Z`))
+			: '—'
+	);
+	const cutoffTime = $derived(
+		data.report.cutoff
+			? new Intl.DateTimeFormat('ja-JP', {
+					timeZone: data.report.timeZone,
+					year: 'numeric',
+					month: 'numeric',
+					day: 'numeric',
+					hour: '2-digit',
+					minute: '2-digit',
+					timeZoneName: 'short'
+				}).format(new Date(data.report.cutoff))
+			: null
+	);
+	function toggleSector(code: string) {
+		selectedSectorByMarket[market] = selectedSector === code ? null : code;
+	}
 </script>
 
 <svelte:head><title>マーケット · Trendivis</title></svelte:head>
 
-<header>
+<header class="page-heading">
 	<h1>マーケット</h1>
 	<p>どのくらいの銘柄が値上がりし、どの業種で動きが大きかったかを確認できます。</p>
-	<nav aria-label="市場を選ぶ">
-		<a
-			class="button"
-			href={resolve('/markets?market=JP')}
-			aria-current={data.market === 'JP' ? 'page' : undefined}>日本</a
-		>
-		<a
-			class="button"
-			href={resolve('/markets?market=US')}
-			aria-current={data.market === 'US' ? 'page' : undefined}>米国</a
-		>
-	</nav>
+	<MarketTabs value={market} path="/markets" ariaLabel="市場を選ぶ" />
 </header>
 {#if data.report.status === 'ready'}
-	<p class="source">
-		取引日 {data.report.session}（{data.report.timeZone}） · 取得時点 {data.report.cutoff} · {data.market ===
-		'JP'
-			? 'J-Quants'
-			: 'EODHD'}
-	</p>
+	<dl class="data-context" aria-label="データの対象と取得元">
+		<div>
+			<dt>対象取引日</dt>
+			<dd><time datetime={data.report.session}>{sessionDate}</time></dd>
+		</div>
+		{#if cutoffTime}
+			<div>
+				<dt>取得時点</dt>
+				<dd><time datetime={data.report.cutoff}>{cutoffTime}</time></dd>
+			</div>
+		{/if}
+		<div>
+			<dt>データ提供元</dt>
+			<dd>{market === 'JP' ? 'J-Quants' : 'EODHD'}</dd>
+		</div>
+	</dl>
 	{#if data.report.sessionState === 'delayed' || data.report.sessionState === 'waiting'}
 		<p>次の確定データを待っています。最後に保存した取引日を表示しています。</p>
 	{/if}
 	<section aria-labelledby="breadth">
 		<h2 id="breadth">値上がり・値下がりの広がり</h2>
-		<p>
+		<p class="coverage-description">
 			{data.report.scope === 'imported'
 				? '取り込み済み銘柄'
 				: data.market === 'JP'
@@ -61,9 +89,20 @@
 		</p>
 		{#if coverage.comparable > 0}
 			{#if explanation}<p><strong>{explanation.state}</strong></p>{/if}
-			<p>
-				上昇 {coverage.rising.toLocaleString()} ｜ 横ばい {coverage.flat.toLocaleString()} ｜ 下落 {coverage.falling.toLocaleString()}
-			</p>
+			<dl class="breadth-counts" aria-label="値上がり・横ばい・値下がりの銘柄数">
+				<div>
+					<dt>上昇</dt>
+					<dd>{coverage.rising.toLocaleString()}</dd>
+				</div>
+				<div>
+					<dt>横ばい</dt>
+					<dd>{coverage.flat.toLocaleString()}</dd>
+				</div>
+				<div>
+					<dt>下落</dt>
+					<dd>{coverage.falling.toLocaleString()}</dd>
+				</div>
+			</dl>
 			<MarketHorizontalBar
 				mode="breadth"
 				limit={coverage.comparable}
@@ -94,12 +133,14 @@
 					label={data.indexName + ' の終値推移'}
 				/>
 			</div>
-			{#if data.insightsMode === 'private'}<AiAnalysisPanel
-					kind="index"
-					{market}
-					subjects={[indexSubject]}
-					title={`${data.indexName} のAI分析`}
-				/>{/if}
+			{#if data.insightsMode === 'private'}<div class="analysis-panel">
+					<AiAnalysisPanel
+						kind="index"
+						{market}
+						subjects={[indexSubject]}
+						title={`${data.indexName} のAI分析`}
+					/>
+				</div>{/if}
 		</section>
 	{:else if data.report.benchmark?.change != null}
 		<section aria-labelledby="index">
@@ -118,33 +159,35 @@
 							type="button"
 							disabled={data.insightsMode !== 'private'}
 							aria-pressed={selectedSector === sector.code}
-							onclick={() => (selectedSector = selectedSector === sector.code ? null : sector.code)}
+							onclick={() => toggleSector(sector.code)}
 						>
 							<span>{sector.name}</span><strong>{formatChange(sector.median)}</strong>
-							<MarketHorizontalBar
-								mode="change"
-								limit={sectorScale}
-								theme={data.researchTheme}
-								values={[
-									{
-										value: sector.median,
-										tone: sector.median > 0 ? 'up' : sector.median < 0 ? 'down' : 'flat'
-									}
-								]}
-							/>
-							<span class="small muted"
-								>{sector.comparable.toLocaleString()} 銘柄 · 業種コード {sector.code}</span
+							<span class="sector-chart"
+								><MarketHorizontalBar
+									mode="change"
+									limit={sectorScale}
+									theme={data.researchTheme}
+									values={[
+										{
+											value: sector.median,
+											tone: sector.median > 0 ? 'up' : sector.median < 0 ? 'down' : 'flat'
+										}
+									]}
+								/></span
 							>
+							<span class="small muted">{sector.comparable.toLocaleString()} 銘柄で比較</span>
 						</button>
 					</li>{/each}
 			</ul>
 			{#if selectedSector && selectedSectorName}
-				<AiAnalysisPanel
-					kind="sector"
-					{market}
-					subjects={[selectedSector]}
-					title={`${selectedSectorName} のAI分析`}
-				/>
+				<div class="analysis-panel">
+					<AiAnalysisPanel
+						kind="sector"
+						{market}
+						subjects={[selectedSector]}
+						title={`${selectedSectorName} のAI分析`}
+					/>
+				</div>
 			{/if}
 		</section>
 	{/if}
@@ -165,9 +208,12 @@
 {/if}
 
 <style>
-	header,
-	section {
+	.page-heading {
+		display: grid;
+		justify-items: start;
+		gap: 10px;
 		margin-bottom: 24px;
+		min-width: 0;
 	}
 	h1,
 	h2 {
@@ -176,39 +222,82 @@
 	p {
 		margin-block: 8px;
 	}
-	nav {
-		display: flex;
-		gap: 8px;
-		margin-top: 14px;
-	}
-	[aria-current] {
-		color: var(--brand);
-		border-color: var(--brand);
-	}
 	section {
+		margin-bottom: 24px;
+		min-width: 0;
 		padding: 20px;
 		background: var(--surface);
 		border: 1px solid var(--border);
 		border-radius: 16px;
 	}
-	.chart {
-		height: 300px;
+	.page-heading > p,
+	.coverage-description {
+		max-width: 100%;
 	}
+	.chart {
+		width: 100%;
+		min-width: 0;
+	}
+	.data-context {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px 24px;
+		margin: 0 0 24px;
+		padding: 12px 16px;
+		border-left: 2px solid var(--brand);
+		background: var(--surface);
+	}
+	.data-context div {
+		display: grid;
+		gap: 2px;
+		min-width: 0;
+	}
+	.data-context dt,
 	.source {
 		color: var(--muted);
-		font-size: 0.875rem;
+		font-size: 0.82rem;
+	}
+	.data-context dd {
+		margin: 0;
+		font-size: 0.92rem;
+		font-variant-numeric: tabular-nums;
+	}
+	.coverage-description {
+		max-width: 70ch;
+	}
+	.breadth-counts {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 12px;
+		margin: 12px 0;
+	}
+	.breadth-counts div {
+		display: grid;
+		gap: 2px;
+	}
+	.breadth-counts dt {
+		color: var(--muted);
+		font-size: 0.85rem;
+	}
+	.breadth-counts dd {
+		margin: 0;
+		font-size: 1.15rem;
+		font-weight: 700;
+		font-variant-numeric: tabular-nums;
 	}
 	ul {
-		padding-left: 1.25rem;
+		padding: 0;
+		margin: 16px 0 0;
+		list-style: none;
 	}
 	li {
 		padding: 4px 0;
 	}
 	.sector-select {
 		display: grid;
-		grid-template-columns: 1fr auto;
+		grid-template-columns: minmax(0, 1fr) minmax(72px, auto);
 		align-items: center;
-		gap: 4px 14px;
+		gap: 4px 16px;
 		width: 100%;
 		padding: 10px 12px;
 		border: 1px solid transparent;
@@ -219,6 +308,23 @@
 		font: inherit;
 		cursor: pointer;
 	}
+	.sector-select > span:first-child {
+		min-width: 0;
+		font-weight: 650;
+	}
+	.sector-select strong {
+		text-align: end;
+		font-variant-numeric: tabular-nums;
+	}
+	.sector-chart {
+		display: block;
+		grid-column: 1 / -1;
+		width: 100%;
+		min-width: 0;
+	}
+	.analysis-panel {
+		margin-top: 24px;
+	}
 	.sector-select:hover,
 	.sector-select[aria-pressed='true'] {
 		border-color: var(--border);
@@ -227,6 +333,28 @@
 	.sector-select .small {
 		grid-column: 1 / -1;
 		font-size: 0.8rem;
+	}
+	.sector-select:focus-visible {
+		outline: 3px solid var(--focus-ring, var(--brand));
+		outline-offset: 2px;
+	}
+	@media (max-width: 520px) {
+		.page-heading {
+			gap: 8px;
+		}
+		section {
+			padding: 16px;
+			border-radius: 12px;
+		}
+		.data-context {
+			gap: 10px 16px;
+			padding: 10px 12px;
+		}
+		.sector-select {
+			grid-template-columns: minmax(0, 1fr) minmax(68px, auto);
+			gap: 4px 10px;
+			padding-inline: 8px;
+		}
 	}
 	a:not(.button) {
 		text-decoration: underline;

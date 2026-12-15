@@ -570,6 +570,41 @@ test('opens market details and compares stored demo series on common sessions', 
 	await expect(page.getByRole('link', { name: /移動平均/ }).first()).toBeVisible();
 });
 
+test('market details fit common desktop and mobile viewports', async ({ page }) => {
+	for (const width of [320, 390, 1440]) {
+		await page.setViewportSize({ width, height: 900 });
+		for (const market of ['JP', 'US']) {
+			await page.goto(`/markets?market=${market}`);
+			await expect(page.getByRole('heading', { name: 'マーケット', exact: true })).toBeVisible();
+			const sectorCharts = page
+				.getByRole('region', { name: '動きが目立った業種' })
+				.locator('.sector-chart canvas');
+			await expect(sectorCharts.first()).toBeVisible();
+			const layout = await page.evaluate(() => ({
+				viewport: window.innerWidth,
+				document: document.documentElement.scrollWidth,
+				sectorCharts: [...document.querySelectorAll('.sector-chart')].map((chart) => {
+					const parent = chart.getBoundingClientRect();
+					const canvas = chart.querySelector('canvas')?.getBoundingClientRect();
+					return canvas ? { parentRight: parent.right, canvasRight: canvas.right } : null;
+				}),
+				sections: [...document.querySelectorAll('main section')].map((section) => {
+					const { left, right } = section.getBoundingClientRect();
+					return { left, right };
+				})
+			}));
+			expect(layout.document).toBeLessThanOrEqual(layout.viewport);
+			for (const chart of layout.sectorCharts) {
+				if (chart) expect(chart.canvasRight).toBeLessThanOrEqual(chart.parentRight + 1);
+			}
+			for (const section of layout.sections) {
+				expect(section.left).toBeGreaterThanOrEqual(0);
+				expect(section.right).toBeLessThanOrEqual(width);
+			}
+		}
+	}
+});
+
 test('learning guide teaches each indicator and returns to the selected company', async ({
 	page
 }) => {

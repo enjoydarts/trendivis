@@ -5,13 +5,15 @@
 
 	type Props = {
 		value: InsightsMarketChoice;
-		path: '/today' | '/discover' | '/saved';
+		path: '/today' | '/discover' | '/saved' | '/markets';
+		ariaLabel?: string;
 		query?: (market: InsightsMarketChoice) => string;
 		onNavigate?: (event: MouseEvent, market: InsightsMarketChoice) => void;
 	};
 	let {
 		value,
 		path,
+		ariaLabel = '市場を選択',
 		query = (market: InsightsMarketChoice) => `market=${market}`,
 		onNavigate
 	}: Props = $props();
@@ -20,10 +22,11 @@
 		{ value: 'JP', label: '日本' },
 		{ value: 'US', label: '米国' }
 	];
+	const choices = $derived(path === '/markets' ? markets.slice(1) : markets);
 </script>
 
-<nav class="market-tabs" aria-label="市場を選択">
-	{#each markets as market (market.value)}
+<nav class="market-tabs" class:two-markets={path === '/markets'} aria-label={ariaLabel}>
+	{#each choices as market (market.value)}
 		<a
 			href={`${resolve(path)}?${query(market.value)}`}
 			aria-current={value === market.value ? 'page' : undefined}
@@ -42,6 +45,9 @@
 		padding: 4px;
 		border-radius: 13px;
 		background: var(--research-tabs, var(--panel-raised));
+	}
+	.market-tabs.two-markets {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
 	a {
 		display: grid;

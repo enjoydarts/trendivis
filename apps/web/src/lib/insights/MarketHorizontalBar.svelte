@@ -76,7 +76,13 @@
 		position: relative;
 		display: block;
 		min-width: 0;
+		width: 100%;
 		height: 20px;
+	}
+	canvas {
+		display: block;
+		max-width: 100%;
+		max-height: 100%;
 	}
 	.breadth {
 		margin-top: 13px;
