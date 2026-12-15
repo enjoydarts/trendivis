@@ -3127,9 +3127,13 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await page.getByLabel('1分析上限（USD）').fill('0.25');
 		await page.getByLabel('日次API呼出上限').fill('10');
 		await page.getByLabel('同時実行上限').fill('1');
-		expect(await budgetForm.evaluate((form) => (form as HTMLFormElement).checkValidity())).toBe(
-			true
-		);
+		expect(
+			await budgetForm
+				.locator('input:invalid')
+				.evaluateAll((inputs: HTMLInputElement[]) =>
+					inputs.map(({ name, value, validationMessage }) => ({ name, value, validationMessage }))
+				)
+		).toEqual([]);
 		const authOptions = page.waitForResponse(
 			(response) =>
 				response.request().method() === 'POST' &&

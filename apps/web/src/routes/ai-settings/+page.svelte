@@ -21,8 +21,8 @@
 			dailyUsd: budget ? usd(budget.dailyPico) : '',
 			monthlyUsd: budget ? usd(budget.monthlyPico) : '',
 			perRunUsd: budget ? usd(budget.perRunPico) : '',
-			dailyCalls: String(budget?.dailyCalls ?? ''),
-			concurrentCalls: String(budget?.concurrentCalls ?? '')
+			dailyCalls: budget?.dailyCalls,
+			concurrentCalls: budget?.concurrentCalls
 		};
 	}
 	let budgetValues = $state(initialBudgetValues());
@@ -619,37 +619,31 @@
 		<form class="budget-form" method="POST" action="?/budget" use:enhance={requestPasskey}>
 			<label
 				>日次上限（USD）<input
-					type="number"
+					type="text"
+					inputmode="decimal"
 					name="dailyUsd"
-					min="0.000000000001"
-					max="9007199.254740991"
-					step="0.000000000001"
-					value={budgetValues.dailyUsd}
-					oninput={(event) => (budgetValues.dailyUsd = event.currentTarget.value)}
+					maxlength="128"
+					bind:value={budgetValues.dailyUsd}
 					required
 				/></label
 			>
 			<label
 				>月次上限（USD）<input
-					type="number"
+					type="text"
+					inputmode="decimal"
 					name="monthlyUsd"
-					min="0.000000000001"
-					max="9007199.254740991"
-					step="0.000000000001"
-					value={budgetValues.monthlyUsd}
-					oninput={(event) => (budgetValues.monthlyUsd = event.currentTarget.value)}
+					maxlength="128"
+					bind:value={budgetValues.monthlyUsd}
 					required
 				/></label
 			>
 			<label
 				>1分析上限（USD）<input
-					type="number"
+					type="text"
+					inputmode="decimal"
 					name="perRunUsd"
-					min="0.000000000001"
-					max="9007199.254740991"
-					step="0.000000000001"
-					value={budgetValues.perRunUsd}
-					oninput={(event) => (budgetValues.perRunUsd = event.currentTarget.value)}
+					maxlength="128"
+					bind:value={budgetValues.perRunUsd}
 					required
 				/></label
 			>
@@ -660,8 +654,7 @@
 					min="1"
 					max="100000"
 					step="1"
-					value={budgetValues.dailyCalls}
-					oninput={(event) => (budgetValues.dailyCalls = event.currentTarget.value)}
+					bind:value={budgetValues.dailyCalls}
 					required
 				/></label
 			>
@@ -672,8 +665,7 @@
 					min="1"
 					max="1000"
 					step="1"
-					value={budgetValues.concurrentCalls}
-					oninput={(event) => (budgetValues.concurrentCalls = event.currentTarget.value)}
+					bind:value={budgetValues.concurrentCalls}
 					required
 				/></label
 			>
