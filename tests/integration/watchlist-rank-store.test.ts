@@ -209,8 +209,10 @@ for (const count of [1000, 4000]) {
 			const runKey = await runFor(inputs);
 			const parts = count / 5;
 			await receipts(runKey, parts);
-			for (let end = parts; end > 0; end -= 30) {
-				const start = Math.max(0, end - 30);
+			// Keep emulator requests bounded while exercising out-of-order staging for every part.
+			const stagingConcurrency = 4;
+			for (let end = parts; end > 0; end -= stagingConcurrency) {
+				const start = Math.max(0, end - stagingConcurrency);
 				await Promise.all(
 					Array.from({ length: end - start }, (_, offset) => {
 						const part = start + offset;
