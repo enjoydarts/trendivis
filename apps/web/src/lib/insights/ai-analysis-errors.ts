@@ -1,7 +1,7 @@
 const messages: Record<string, string> = {
 	model_or_price_unconfigured: 'AI設定で、この分析に使うモデルと料金を確認してください。',
 	connection_unconfigured: 'AI設定でOpenRouterの接続を確認してください。',
-	data_policy: '外部送信に必要なデータ利用許可を確認できませんでした。',
+	data_policy: 'データを送信できません。AI設定の「外部送信」を確認してください。',
 	route_unconfigured:
 		'AI設定でタスクを保存し直し、OpenRouterの自動ルーティングを適用してください。',
 	route_mismatch: 'OpenRouterから返った接続先が実行時の設定と一致しませんでした。',

@@ -8,7 +8,11 @@ import {
 	startAnalysis,
 	type AnalysisEnv
 } from '../../apps/web/src/lib/server/ai-market/runs.ts';
-import { maySendMarketData } from '../../apps/web/src/lib/server/ai-market/data-policy.ts';
+import {
+	isOpenRouterMarketDataEnabled,
+	maySendMarketData,
+	setOpenRouterMarketDataEnabled
+} from '../../apps/web/src/lib/server/ai-market/data-policy.ts';
 import { readAiCosts } from '../../apps/web/src/lib/server/ai-market/accounting.ts';
 import { buildMarketContext } from '../../apps/web/src/lib/server/ai-market/context.ts';
 import { searchOpenRouterModels } from '../../apps/web/src/lib/server/ai-market/model-catalog.ts';
@@ -63,7 +67,8 @@ before(async () => {
 		'073_ai_market_analysis.sql',
 		'074_openrouter_route_prices.sql',
 		'075_openrouter_credentials.sql',
-		'076_openrouter_auto_routing.sql'
+		'076_openrouter_auto_routing.sql',
+		'082_ai_market_data_sharing.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${file}`, import.meta.url), 'utf8');
 		await env.DB.batch(
@@ -97,6 +102,65 @@ before(async () => {
 	]);
 });
 after(async () => mf.dispose());
+
+test('honors the owner sharing preference without changing provider permission records', async () => {
+	const db = env.DB;
+	const indexCapability = "WHERE dataset='us-index'";
+	const setIndexPermission = (status: string) =>
+		db
+			.prepare(`UPDATE market_data_capabilities SET external_llm_allowed=? ${indexCapability}`)
+			.bind(status);
+	const legacyPermission =
+		"WHERE dataset='us-index' AND recipient='openrouter' AND upstream_provider='auto'";
+	try {
+		assert.equal(await isOpenRouterMarketDataEnabled(db), false);
+		assert.equal(await maySendMarketData(db, ['jp-equity'], 'openrouter', 'auto'), false);
+		await db.batch([
+			setIndexPermission('available'),
+			db.prepare(
+				"INSERT INTO market_data_llm_permissions VALUES ('us-index','openrouter','auto','2026-01-01','fixture-only')"
+			)
+		]);
+		assert.equal(await isOpenRouterMarketDataEnabled(db), true);
+		assert.equal(await maySendMarketData(db, ['us-index'], 'openrouter', 'auto'), true);
+		await setOpenRouterMarketDataEnabled(db, false);
+		assert.equal(await isOpenRouterMarketDataEnabled(db), false);
+		assert.equal(await maySendMarketData(db, ['us-index'], 'openrouter', 'auto'), false);
+		assert.equal(
+			await db
+				.prepare(`SELECT evidence FROM market_data_llm_permissions ${legacyPermission}`)
+				.first('evidence'),
+			'fixture-only'
+		);
+		await setOpenRouterMarketDataEnabled(db, true);
+		assert.equal(await isOpenRouterMarketDataEnabled(db), true);
+		assert.equal(
+			await maySendMarketData(db, ['jp-equity', 'us-index'], 'openrouter', 'auto'),
+			true
+		);
+		assert.equal(await maySendMarketData(db, ['fx'], 'openrouter', 'auto'), false);
+		assert.equal(await maySendMarketData(db, ['jp-equity'], 'openrouter', 'fixture-host'), false);
+		assert.equal(
+			await db
+				.prepare(
+					"SELECT external_llm_allowed FROM market_data_capabilities WHERE dataset='jp-equity'"
+				)
+				.first('external_llm_allowed'),
+			'unknown'
+		);
+		await setIndexPermission('unavailable').run();
+		assert.equal(
+			await maySendMarketData(db, ['jp-equity', 'us-index'], 'openrouter', 'auto'),
+			false
+		);
+	} finally {
+		await db.batch([
+			db.prepare("DELETE FROM ai_market_data_sharing WHERE id='owner'"),
+			db.prepare(`DELETE FROM market_data_llm_permissions ${legacyPermission}`),
+			setIndexPermission('unknown')
+		]);
+	}
+});
 
 function selectionFromRequest(body: unknown) {
 	const request = body as {

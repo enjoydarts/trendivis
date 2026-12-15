@@ -3187,6 +3187,43 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(page.getByLabel('日次API呼出上限')).toHaveValue('10');
 		await expect(page.getByLabel('同時実行上限')).toHaveValue('1');
 
+		await test.step('persist the OpenRouter data-sharing choice', async () => {
+			const sharingSection = page.getByRole('region', { name: 'AI分析データの外部送信' });
+			await expect(sharingSection.getByText('送信を停止しています', { exact: true })).toBeVisible();
+			const allowResponse = page.waitForResponse(
+				(response) =>
+					response.request().method() === 'POST' && response.url().includes('?/dataSharing')
+			);
+			await sharingSection.getByRole('button', { name: 'OpenRouterへの送信を許可' }).click();
+			expect((await allowResponse).status()).toBe(200);
+			await expect(sharingSection.getByText('送信を許可しています', { exact: true })).toBeVisible();
+			await expect(page.getByRole('status')).toHaveText(
+				'OpenRouterへの分析データ送信を許可しました。'
+			);
+			await page.reload();
+			const persistedSharingSection = page.getByRole('region', { name: 'AI分析データの外部送信' });
+			await expect(
+				persistedSharingSection.getByText('送信を許可しています', { exact: true })
+			).toBeVisible();
+
+			const stopResponse = page.waitForResponse(
+				(response) =>
+					response.request().method() === 'POST' && response.url().includes('?/dataSharing')
+			);
+			await persistedSharingSection
+				.getByRole('button', { name: 'OpenRouterへの送信を停止' })
+				.click();
+			expect((await stopResponse).status()).toBe(200);
+			await expect(
+				persistedSharingSection.getByText('送信を停止しています', { exact: true })
+			).toBeVisible();
+			await page.reload();
+			const stoppedSharingSection = page.getByRole('region', { name: 'AI分析データの外部送信' });
+			await expect(
+				stoppedSharingSection.getByText('送信を停止しています', { exact: true })
+			).toBeVisible();
+		});
+
 		const viewports = [
 			{ width: 1280, height: 900 },
 			{ width: 390, height: 844 },

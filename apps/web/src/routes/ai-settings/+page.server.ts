@@ -8,7 +8,10 @@ import {
 } from '$lib/server/ai-market/credentials.ts';
 import { syncOpenRouterModels } from '$lib/server/ai-market/model-catalog.ts';
 import { budgetUsdToPico } from '$lib/server/ai-market/costs.ts';
-import { listDataCapabilities } from '$lib/server/ai-market/data-policy.ts';
+import {
+	isOpenRouterMarketDataEnabled,
+	setOpenRouterMarketDataEnabled
+} from '$lib/server/ai-market/data-policy.ts';
 import {
 	LlmProviderError,
 	openRouterModelId,
@@ -68,7 +71,7 @@ export const load: PageServerLoad = async (event) => {
 	try {
 		return {
 			settings: await readAiSettings(db, env),
-			capabilities: (await listDataCapabilities(db)).results,
+			openRouterMarketDataEnabled: await isOpenRouterMarketDataEnabled(db),
 			keyStorageReady: Boolean(await loadMarketVaultKey(env.MARKET_DATA_VAULT_KEY)),
 			fresh: requireFresh(event)
 		};
@@ -78,6 +81,21 @@ export const load: PageServerLoad = async (event) => {
 };
 
 export const actions = {
+	dataSharing: async (event) => {
+		const { db } = requireSettings(event);
+		if (!requireFresh(event)) return fail(403, { error: 'fresh_passkey_required' });
+		const form = await event.request.formData().catch(() => null);
+		const requested = form?.get('enabled');
+		if (requested !== 'true' && requested !== 'false')
+			return fail(400, { error: 'invalid_data_sharing' });
+		const enabled = requested === 'true';
+		try {
+			await setOpenRouterMarketDataEnabled(db, enabled);
+			return { saved: 'dataSharing', enabled } as const;
+		} catch {
+			return fail(503, { error: 'data_sharing_save_failed' });
+		}
+	},
 	apiKey: async (event) => {
 		const { db, env, session } = requireSettings(event);
 		if (!requireFresh(event)) return fail(403, { error: 'fresh_passkey_required' });

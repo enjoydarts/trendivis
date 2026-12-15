@@ -66,7 +66,9 @@
 		model_price_unavailable: 'このモデルの予算チェックに使える料金を確認できませんでした。',
 		invalid_budget: '正の上限と回数を入力してください。',
 		storage_unavailable: 'AI設定を保存できませんでした。',
-		budget_save_failed: '予算を保存できませんでした。'
+		budget_save_failed: '予算を保存できませんでした。',
+		invalid_data_sharing: '送信設定を読み込み直してから、もう一度お試しください。',
+		data_sharing_save_failed: '外部送信の設定を保存できませんでした。'
 	};
 	function usd(value: number) {
 		const digits = String(value).padStart(13, '0');
@@ -266,7 +268,7 @@
 		<a class="cost-link" href={resolve('/ai-costs')}>AI利用状況と費用を見る →</a>
 	</header>
 
-	{#if form?.error && form.error !== 'invalid_budget' && form.error !== 'budget_save_failed'}<p
+	{#if form?.error && form.error !== 'invalid_budget' && form.error !== 'budget_save_failed' && form.error !== 'invalid_data_sharing' && form.error !== 'data_sharing_save_failed'}<p
 			class="notice negative"
 			role="alert"
 		>
@@ -292,25 +294,43 @@
 	<section class="panel settings-section" aria-labelledby="ai-data-policy">
 		<div class="panel-head section-heading">
 			<div>
-				<h2 id="ai-data-policy">データ利用状態</h2>
-				<p>LLMへの送信許可はデータソースごとに管理しています。</p>
+				<h2 id="ai-data-policy">AI分析データの外部送信</h2>
+				<p>AI分析に使う株式・指数の指標をOpenRouterへ送るか設定します。</p>
 			</div>
 		</div>
-		<ul class="policy-list">
-			{#each data.capabilities as capability (capability.dataset)}
-				<li>
-					<div class="policy-source">
-						<strong>{capability.provider}</strong><span>{capability.endpoint}</span>
-					</div>
-					<div class="policy-state">
-						<span>{capability.reason}</span><small>確認日 {capability.checked_at}</small>
-					</div>
-					{#if capability.external_llm_allowed !== 'available'}<span class="policy-blocked"
-							>LLM送信停止中</span
-						>{:else}<span class="policy-allowed">LLM送信可能</span>{/if}
-				</li>
-			{/each}
-		</ul>
+		{#if form?.saved === 'dataSharing'}<p class="notice" role="status">
+				{form.enabled
+					? 'OpenRouterへの分析データ送信を許可しました。'
+					: 'OpenRouterへの分析データ送信を停止しました。'}
+			</p>{/if}
+		{#if form?.error === 'invalid_data_sharing' || form?.error === 'data_sharing_save_failed'}<p
+				class="notice negative"
+				role="alert"
+			>
+				{errors[form.error]}
+			</p>{/if}
+		<div class="sharing-control">
+			<div class="sharing-state">
+				<strong
+					>{data.openRouterMarketDataEnabled
+						? '送信を許可しています'
+						: '送信を停止しています'}</strong
+				>
+				<p>設定は保存されます。分析のたびの確認は不要で、いつでも停止できます。</p>
+			</div>
+			<form method="POST" action="?/dataSharing" use:enhance={requestPasskey}>
+				<input
+					type="hidden"
+					name="enabled"
+					value={data.openRouterMarketDataEnabled ? 'false' : 'true'}
+				/>
+				<button class="button" class:primary={!data.openRouterMarketDataEnabled} type="submit">
+					{data.openRouterMarketDataEnabled
+						? 'OpenRouterへの送信を停止'
+						: 'OpenRouterへの送信を許可'}
+				</button>
+			</form>
+		</div>
 	</section>
 
 	<section class="panel settings-section" aria-labelledby="providers-heading">
@@ -786,8 +806,7 @@
 	}
 	.provider-status dt,
 	.muted,
-	.sync-form span,
-	small {
+	.sync-form span {
 		color: var(--muted);
 	}
 	.provider-status dd {
@@ -906,39 +925,26 @@
 	.notice.negative {
 		color: var(--negative);
 	}
-	.policy-list {
-		padding: 0;
-		list-style: none;
-	}
-	.policy-list li {
-		display: grid;
-		grid-template-columns: 1fr 1.5fr auto;
+	.sharing-control {
+		display: flex;
+		justify-content: space-between;
 		align-items: center;
-		gap: 12px;
-		padding-block: 12px;
-		border-top: 1px solid var(--border);
+		gap: 18px;
+		margin: 0 19px 19px;
+		padding: 16px;
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		background: var(--surface);
 	}
-	.policy-source,
-	.policy-state {
+	.sharing-state {
 		display: grid;
-		gap: 4px;
+		gap: 5px;
 		min-width: 0;
 	}
-	.policy-source span,
-	.policy-state span {
+	.sharing-state p {
+		margin: 0;
 		color: var(--muted);
-		overflow-wrap: anywhere;
-	}
-	.policy-blocked,
-	.policy-allowed {
-		white-space: nowrap;
-		font-size: 0.88rem;
-	}
-	.policy-blocked {
-		color: var(--negative);
-	}
-	.policy-allowed {
-		color: var(--positive, var(--accent));
+		line-height: 1.5;
 	}
 	.budget-form {
 		display: grid;
@@ -1121,12 +1127,9 @@
 			grid-template-columns: minmax(0, 1fr);
 			grid-template-areas: 'title' 'status' 'key' 'actions' 'sync';
 		}
-		.policy-list li {
-			grid-template-columns: 1fr;
-			align-items: start;
-		}
-		.policy-state {
-			padding-inline-start: 0;
+		.sharing-control {
+			align-items: flex-start;
+			flex-direction: column;
 		}
 		.cost-link {
 			align-self: flex-start;
