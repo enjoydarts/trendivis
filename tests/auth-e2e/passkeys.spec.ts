@@ -89,12 +89,14 @@ let partialWatchlistRun: string;
 
 async function chooseResearchPreference(page: Page, name: string) {
 	const settings = page.locator('.research-dialog[open]');
-	if (!(await settings.isVisible())) {
-		const desktopControl = page.getByRole('button', { name: '設定・その他', exact: true });
-		if (await desktopControl.isVisible()) await desktopControl.click();
-		else await page.getByRole('button', { name: 'その他', exact: true }).click();
-	}
-	await expect(settings).toBeVisible();
+	await expect(async () => {
+		if (!(await settings.isVisible())) {
+			const desktopControl = page.getByRole('button', { name: '設定・その他', exact: true });
+			if (await desktopControl.isVisible()) await desktopControl.click({ timeout: 750 });
+			else await page.getByRole('button', { name: 'その他', exact: true }).click({ timeout: 750 });
+		}
+		await expect(settings).toBeVisible({ timeout: 750 });
+	}).toPass({ timeout: 5_000 });
 	await settings.getByRole('button', { name }).click();
 	await expect(settings).toBeHidden();
 }
@@ -1790,11 +1792,28 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await page.goto(origin + '/market-data');
 		await page.getByRole('link', { name: 'Watchlist' }).click();
 		await expect(page.getByRole('heading', { name: 'Watchlist' })).toBeVisible();
-		await page.getByLabel('Market and provider').selectOption('eodhd');
-		await page
-			.getByRole('textbox', { name: 'Symbols', exact: true })
-			.fill('SOX.INDX, AAPL.US, AAPL');
-		await page.getByRole('button', { name: 'Add symbols' }).click();
+		await page.waitForLoadState('networkidle', { timeout: 10_000 });
+		const provider = page.getByLabel('Market and provider');
+		const symbols = page.getByRole('textbox', { name: 'Symbols', exact: true });
+		await expect(provider).toHaveValue('jquants', { timeout: 5_000 });
+		await provider.selectOption('eodhd');
+		await symbols.fill('SOX.INDX, AAPL.US, AAPL');
+		await expect(provider).toHaveValue('eodhd');
+		await expect(symbols).toHaveValue('SOX.INDX, AAPL.US, AAPL');
+		const [added] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'POST' &&
+					new URL(response.url()).pathname === '/market-data/watchlist',
+				{ timeout: 15_000 }
+			),
+			page.getByRole('button', { name: 'Add symbols' }).click()
+		]);
+		expect(added.status()).toBe(200);
+		expect(new URLSearchParams(added.request().postData() ?? '').get('provider')).toBe('eodhd');
+		expect(new URLSearchParams(added.request().postData() ?? '').get('symbols')).toBe(
+			'SOX.INDX, AAPL.US, AAPL'
+		);
 		await expect(page.getByRole('status')).toHaveText('Added 2 symbols.');
 		const index = page.getByRole('row', { name: /SOX\.INDX/ });
 		await index.getByRole('button', { name: /Pause/ }).click();
