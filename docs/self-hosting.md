@@ -86,6 +86,8 @@ Wrangler's local development Worker requires an explicit request to its schedule
 
 In `INSIGHTS_EODHD_MODE=bulk`, the US stock and ETF job becomes eligible 30 minutes after the exchange close, using the trading calendar for early closes and daylight saving time. The same bulk feeds provide daily prices and splits for supported US stock and ETF listings. If the quote count in either asset class is below 99% of the prior quoted listings that still appear in the current roster, the early feed is retried during the first three hours after the close. The job then saves the nonempty exact-date feed and tracks any remaining missing prices. ETFs are available under **Market data → US ETFs**. Market snapshots and screeners use the common stock subset.
 
+When production collection is enabled, a fresh US archive starts with up to one year of bulk prices and splits for the same stock and ETF roster. Self-hosted installations can opt in with `INSIGHTS_US_BULK_HISTORY_MODE=enabled` on the market scan Worker. Each trading date uses two whole-exchange requests. EODHD accounts for each as 100 calls, so about 250 trading dates use about 50,000 call units before roster checks, retries, and other scheduled work. The job checkpoints days in D1 before building the per-symbol histories used by charts in R2. Its budget checks use the provider's ordinary daily allowance and the limits saved in Trendivis. Ongoing post-close bulk collection then adds new sessions. [EODHD Bulk API](https://eodhd.com/financial-apis/bulk-api-eod-splits-dividends)
+
 The separate EODHD daily scan requests the S&P 500 benchmark in the same post-close cycle and retries an unpublished observation the following US morning. If the stock snapshot is already public inside the private workspace, a matching benchmark observation creates a new snapshot revision for the same trading date and preserves the original revision. Stock and ETF data continue to be collected while the benchmark is pending.
 
 ### D1 and R2 layout for daily collection
@@ -100,7 +102,7 @@ In the local December 14, 2026 US capture, 11,034 listing rows contained 52,945,
 
 Replaying 44,582 master rows from ten local JP sessions into the old and new SQLite schemas used 21.2 MB and 10.8 MB respectively, including their indexes. This compares storage for new rows. Historical rows remain in their original format, and the D1 roster and observation indexes still grow as new dates are retained.
 
-### Backfill one year of US ETF history
+### Backfill US ETF history on existing local installations
 
 Migration `078` adds a separate resumable ETF backfill. It freezes the ETF roster for an eligible US session, fetches up to one calendar year of daily bars and split events for each ETF, and stores each verified raw response in the private `HISTORY` bucket. Completed ETFs are retained across retries. The next normal bulk daily capture merges its latest bars with that seed, so chart history continues beyond the initial year. Split events are kept alongside bars so adjusted history can be reconstructed consistently.
 

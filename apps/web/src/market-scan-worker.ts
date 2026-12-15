@@ -59,6 +59,7 @@ interface DailyScanEnv extends MarketScanStepEnv, KeyBindings {
 	INSIGHTS_US_LIVE_MODE?: string;
 	INSIGHTS_JP_HISTORY_BOOTSTRAP?: string;
 	INSIGHTS_US_BATCH_SIZE?: string;
+	INSIGHTS_US_BULK_HISTORY_MODE?: string;
 	US_INSIGHTS?: Queue<{ session: string }>;
 	US_INSIGHTS_QUEUE_NAME?: string;
 	DAILY_SCANS: Queue<DailyRecoveryTarget>;

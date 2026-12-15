@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { Miniflare } from 'miniflare';
-import { exchangeSessions } from '@trendivis/providers';
+import { exchangeSessions, type ExchangeCalendarYears } from '@trendivis/providers';
 import { advanceUsEtfBackfill } from '../../apps/web/src/lib/server/insights/us-etf-backfill-runner.ts';
 import { advanceUsUniverse } from '../../apps/web/src/lib/server/insights/us-universe-runner.ts';
 import { importedInstrumentProfile } from '../../apps/web/src/lib/server/insights/imported-instrument-profile.ts';
@@ -41,7 +41,8 @@ before(async () => {
 		'065_insights_us_universe.sql',
 		'077_insights_us_etfs.sql',
 		'078_us_etf_backfill.sql',
-		'079_insights_us_universe_recent_batches.sql'
+		'079_insights_us_universe_recent_batches.sql',
+		'081_us_bulk_history.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8');
 		await db.batch(
@@ -65,7 +66,7 @@ before(async () => {
 
 after(async () => runtime.dispose());
 
-async function prepare() {
+async function prepare(seedPrevious = true) {
 	await db.batch([
 		db.prepare('DELETE FROM insights_latest_snapshots'),
 		db.prepare('DELETE FROM insights_snapshots'),
@@ -97,6 +98,7 @@ async function prepare() {
 			"INSERT INTO market_budget_policies (provider, daily_limit, monthly_limit) VALUES ('eodhd', 1000, 1000)"
 		)
 		.run();
+	if (!seedPrevious) return;
 	const store = new UsUniverseStore(db, history);
 	const roster = [
 		{
@@ -215,6 +217,72 @@ function bulkMock(calls: string[], pricesReady = true, includeEtf = false, day =
 		throw new Error(`Unexpected provider call ${url.pathname}`);
 	};
 }
+
+test('fresh US bulk capture seeds stocks and ETFs from dated prices and splits', async () => {
+	await prepare(false);
+	const historyDates = ['2025-12-12', previousSession, session];
+	const calendarYears: ExchangeCalendarYears = {
+		US: [2025, 2026].map((year) => {
+			const holidays: string[] = [];
+			for (
+				const date = new Date(`${year}-01-01`);
+				date.getUTCFullYear() === year;
+				date.setUTCDate(date.getUTCDate() + 1)
+			) {
+				const day = date.toISOString().slice(0, 10);
+				if (date.getUTCDay() > 0 && date.getUTCDay() < 6 && !historyDates.includes(day))
+					holidays.push(day);
+			}
+			return { year, holidays, earlyCloses: {} };
+		})
+	};
+	const calls: string[] = [];
+	const provider = (async (input: RequestInfo | URL) => {
+		const url = new URL(input instanceof Request ? input.url : String(input));
+		return bulkMock(calls, true, true, url.searchParams.get('date') ?? session)(input);
+	}) as typeof fetch;
+	const env = {
+		DB: db,
+		HISTORY: history,
+		MARKET_DATA_VAULT_KEY: masterSecret,
+		INSIGHTS_EODHD_MODE: 'bulk',
+		INSIGHTS_US_BULK_HISTORY_MODE: 'enabled',
+		INSIGHTS_US_BATCH_SIZE: 2,
+		calendarYears
+	};
+	let result = await advanceUsUniverse(session, env, provider, observedAt);
+	for (let attempt = 0; !result.done && attempt < 12; attempt++)
+		result = await advanceUsUniverse(session, env, provider, observedAt);
+	assert.equal(result.status, 'complete');
+	assert.equal(result.completeCount, 3);
+	assert.equal(result.expectedCount, 3);
+	for (const split of [false, true]) {
+		const requested = calls
+			.map((path) => new URL(path, 'https://test.invalid'))
+			.filter(
+				(url) =>
+					url.pathname === '/api/eod-bulk-last-day/US' &&
+					(url.searchParams.get('type') === 'splits') === split
+			)
+			.map((url) => url.searchParams.get('date'));
+		assert.deepEqual(requested.sort(), historyDates);
+	}
+	assert.equal(
+		calls.some((path) => /\/api\/(eod|splits)\/(AAAA|BBBB|FUND)/.test(path)),
+		false
+	);
+	const store = new UsUniverseStore(db, history);
+	const roster = await store.getRoster(session);
+	for (const listing of roster) {
+		const capture = await store.readRawCapture(session, listing.symbol, listing.securityId);
+		assert.deepEqual(
+			capture?.bars.map(({ session }) => session),
+			historyDates
+		);
+		if (listing.symbol === 'AAAA') assert.equal(capture?.splits.length, historyDates.length);
+		if (listing.symbol === 'FUND') assert.equal(listing.asset, 'etf');
+	}
+});
 
 test('bulk daily feed is cached across bounded slices and avoids per-symbol requests', async () => {
 	await prepare();

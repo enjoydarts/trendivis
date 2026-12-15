@@ -27,6 +27,8 @@ const vars = {
 	AUTH_ORIGIN: `https://${domain}`,
 	INSIGHTS_MODE: 'private',
 	INSIGHTS_EODHD_MODE: 'bulk',
+	INSIGHTS_JP_HISTORY_BOOTSTRAP: collectionEnabled === 'true' ? 'enabled' : 'disabled',
+	INSIGHTS_US_BULK_HISTORY_MODE: collectionEnabled === 'true' ? 'enabled' : 'disabled',
 	MARKET_SCAN_MODE: mode,
 	MARKET_BACKFILL_MODE: mode,
 	MARKET_TOPIX_MODE: mode

@@ -10,6 +10,11 @@ import { loadMarketVaultKey, MarketVault } from '../market-vault.ts';
 import { UsUniverseStore, type UsUniverseListing } from './us-universe-store.ts';
 import { captureUsUniverseSymbol } from './us-universe-daily.ts';
 import { deriveUs52WeekData } from './us-52-week.ts';
+import {
+	advanceUsBulkHistory,
+	hasUsBulkHistoryPlan,
+	isPristineUsInitialJob
+} from './us-bulk-history-runner.ts';
 
 type Env = MarketBudgetConfig & {
 	DB: D1Database;
@@ -17,6 +22,7 @@ type Env = MarketBudgetConfig & {
 	MARKET_DATA_VAULT_KEY?: string;
 	INSIGHTS_US_BATCH_SIZE?: string | number;
 	INSIGHTS_EODHD_MODE?: string;
+	INSIGHTS_US_BULK_HISTORY_MODE?: string;
 	calendarYears?: ExchangeCalendarYears;
 };
 
@@ -483,6 +489,27 @@ export async function advanceUsUniverse(
 				completeCount: job.completeCount,
 				expectedCount: job.expectedCount
 			};
+	}
+	const bulkHistoryEnabled =
+		env.INSIGHTS_EODHD_MODE === 'bulk' && env.INSIGHTS_US_BULK_HISTORY_MODE === 'enabled';
+	if (bulkHistoryEnabled) {
+		if (job && (await hasUsBulkHistoryPlan(env.DB, job.session))) {
+			return advanceUsBulkHistory(job.session, env, { stableSecurityId, requestFetch, now });
+		}
+		if (job?.status === 'running') {
+			const priorSessions = await store.listCompleteSessions(1, job.session);
+			if (
+				priorSessions.results.length === 0 &&
+				(await isPristineUsInitialJob(env.DB, job.session))
+			) {
+				return advanceUsBulkHistory(job.session, env, { stableSecurityId, requestFetch, now });
+			}
+		} else if (!job) {
+			const priorSessions = await store.listCompleteSessions(1, session);
+			if (priorSessions.results.length === 0) {
+				return advanceUsBulkHistory(session, env, { stableSecurityId, requestFetch, now });
+			}
+		}
 	}
 	if (job?.status === 'failed')
 		return {
