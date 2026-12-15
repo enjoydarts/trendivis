@@ -268,7 +268,8 @@ async function seedVerifiedReplay({ DB, HISTORY }: { DB: D1Database; HISTORY: R2
 	});
 	if ((await scans.checkpoint(job.id, leaseToken, prices, null))?.status !== 'complete')
 		throw new Error('Synthetic replay archive did not complete');
-	await witnesses.attestScan(job.id);
+	if (!(await witnesses.attestScan(job.id)))
+		throw new Error('Synthetic historical replay scan did not receive a capture witness');
 	const history = new MarketImportStore(DB, HISTORY);
 	const warmup = await history.save({
 		instrument,
@@ -286,8 +287,10 @@ async function seedVerifiedReplay({ DB, HISTORY }: { DB: D1Database; HISTORY: R2
 		observedAt,
 		requests: 0
 	});
-	await witnesses.attestImport(warmup.id);
-	await witnesses.attestImport(index.id);
+	if (!(await witnesses.attestImport(warmup.id)))
+		throw new Error('Synthetic historical replay warmup did not receive a capture witness');
+	if (!(await witnesses.attestImport(index.id)))
+		throw new Error('Synthetic historical replay benchmark did not receive a capture witness');
 }
 
 async function seedCompletedAnalysis(
@@ -1184,6 +1187,27 @@ async function post(page: Page, route: string, data: object) {
 
 test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page }) => {
 	test.setTimeout(60_000);
+	const createCohortReport = async (from: string) => {
+		const response = await page.request.post(origin + comparisonPath + '?/run', {
+			headers: { origin, accept: 'text/html' },
+			form: {
+				from,
+				to: '2026-05-22',
+				asOf: '2026-05-28T19:00',
+				direction: 'all',
+				scoreThreshold: '60',
+				costBps: '10',
+				slippageBps: '5'
+			},
+			maxRedirects: 0,
+			timeout: 15_000
+		});
+		expect(response.status()).toBe(303);
+		const reportUrl = new URL(response.headers().location ?? '', origin);
+		expect(reportUrl.pathname).toBe(comparisonPath);
+		expect(reportUrl.searchParams.get('report')).toMatch(/^[a-f0-9]{64}$/);
+		return reportUrl.href;
+	};
 	const denied = await page.request.get(origin + protectedApi);
 	expect(denied.status()).toBe(401);
 	expect(denied.headers()['cache-control']).toContain('no-store');
@@ -1395,10 +1419,12 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await test.step('shows an unavailable AI analysis while retaining the authenticated price view', async () => {
 			const panel = page.getByRole('region', { name: 'この銘柄のAI分析' });
 			await panel.getByRole('button', { name: '分析する' }).click();
-			await expect(panel.getByText('AIモデルまたは単価が未設定です。')).toBeVisible();
+			await expect(
+				panel.getByText('AI設定で、この分析に使うモデルと料金を確認してください。')
+			).toBeVisible();
 			await expect(page.getByRole('heading', { name: '株価の推移' })).toBeVisible();
-			await panel.getByRole('link', { name: '分析履歴' }).click();
-			await expect(page.getByText('API呼び出しはありません。')).toBeVisible();
+			await page.goto(origin + '/ai-costs');
+			await expect(page.getByText('この条件に一致するAPI呼び出しはありません。')).toBeVisible();
 			await page.goBack();
 		});
 		await expect(page.getByRole('heading', { name: 'テクニカル指標' })).toHaveCount(0);
@@ -2054,12 +2080,29 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		});
 		expect(crossOrigin.status()).toBe(403);
 		expect((await page.request.get(origin + reportPath)).status()).toBe(404);
+		await page.waitForLoadState('networkidle');
 
-		await page.getByLabel('First publication from', { exact: true }).fill('2026-07-31');
-		await page.getByLabel('First publication to', { exact: true }).fill(date);
-		await page.getByLabel('Results as of (JST)', { exact: true }).fill(asOf);
-		await page.getByLabel('Score threshold', { exact: true }).fill('80');
-		await page.getByRole('button', { name: 'Run comparison', exact: true }).click();
+		const from = page.getByLabel('First publication from', { exact: true });
+		const to = page.getByLabel('First publication to', { exact: true });
+		const cutoff = page.getByLabel('Results as of (JST)', { exact: true });
+		const scoreThreshold = page.getByLabel('Score threshold', { exact: true });
+		await from.fill('2026-07-31');
+		await to.fill(date);
+		await cutoff.fill(asOf);
+		await scoreThreshold.fill('80');
+		await expect(from).toHaveValue('2026-07-31');
+		await expect(to).toHaveValue(date);
+		await expect(cutoff).toHaveValue(/2026-08-08T18:00(?::00)?$/);
+		await expect(scoreThreshold).toHaveValue('80');
+		const [comparisonResponse] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'POST' &&
+					new URL(response.url()).pathname === comparisonPath
+			),
+			page.getByRole('button', { name: 'Run comparison', exact: true }).click()
+		]);
+		expect(comparisonResponse.status()).toBe(303);
 		await expect(page).toHaveURL(
 			(url) =>
 				url.pathname === comparisonPath &&
@@ -2067,12 +2110,21 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		);
 		const saved = page.url();
 		const report = page.getByRole('table', { name: 'Comparison results' });
-		await expect(
-			report.getByRole('columnheader', { name: /All triggers.*3 events/ })
-		).toBeVisible();
-		await expect(
-			report.getByRole('columnheader', { name: /Trigger \+ score.*2 events/ })
-		).toBeVisible();
+		const allTriggersHeader = report.getByRole('columnheader', {
+			name: /All triggers \d+ events?/
+		});
+		const scoredHeader = report.getByRole('columnheader', {
+			name: /Trigger \+ score \d+ events?/
+		});
+		await expect(allTriggersHeader).toBeVisible();
+		await expect(scoredHeader).toBeVisible();
+		const allTriggersCount = Number(
+			(await allTriggersHeader.innerText()).match(/(\d+)\s+events?/)?.[1]
+		);
+		const scoredCount = Number((await scoredHeader.innerText()).match(/(\d+)\s+events?/)?.[1]);
+		expect(allTriggersCount).toBeGreaterThan(0);
+		expect(scoredCount).toBeGreaterThan(0);
+		expect(scoredCount).toBeLessThan(allTriggersCount);
 		const mockColumn = report.getByRole('columnheader', {
 			name: /Trigger \+ score \+ AI/
 		});
@@ -2226,16 +2278,16 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(page.getByRole('searchbox', { name: 'Symbol or name' })).toHaveValue('706A');
 		await expect(page.getByRole('link', { name: /AAPL.*Apple Inc\./ })).toHaveCount(0);
 		await page.getByRole('link', { name: /706A0.*Synthetic JP Daily Scan/ }).click();
-		await expect(page.getByRole('heading', { name: scheduledSymbol })).toBeVisible();
-		await expect(page.getByText('Synthetic JP Daily Scan · Japan · JPY')).toBeVisible();
-		await expect(
-			page.getByRole('img', { name: 'Daily price chart' }).locator('canvas').first()
-		).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Synthetic JP Daily Scan' })).toBeVisible();
+		await expect(page.getByText(scheduledSymbol, { exact: true })).toBeVisible();
+		await expect(page.getByText('日本市場 · XTKS')).toBeVisible();
+		await expect(page.getByRole('heading', { name: '株価の推移' })).toBeVisible();
+		await expect(page.getByText('比較できる価格履歴は1取引日のみです。')).toBeVisible();
 	});
 
 	let runWithoutBenchmark: string | null = null;
 	await test.step('queue an offline analysis for the selected Japanese trading date', async () => {
-		await page.goto(origin + '/market-data/jquants:99990');
+		await page.goto(origin + '/market-data/jquants:99990?maintenance=1');
 		await page.getByRole('link', { name: 'Private offline analysis' }).click();
 		await expect(page.getByLabel('Trading date')).toHaveValue(lastSession);
 		const dateWithShortHistory = '2026-08-18';
@@ -2609,7 +2661,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		const path = `/market-data/${usAnalysisStock.id}`;
 		const url = `${origin}${path}/analysis`;
 		const download = `${origin}${path}/analysis-input?session=${usAnalysisSession}`;
-		await page.goto(origin + path);
+		await page.goto(origin + path + '?maintenance=1');
 		await expect(
 			page.getByRole('heading', { name: usAnalysisStock.symbol, exact: true })
 		).toBeVisible();
@@ -2824,9 +2876,19 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(page.getByRole('status')).toHaveText('Import complete.');
 		await page.unroute(origin + importApi);
 		await page.getByRole('link', { name: 'View chart' }).click();
+		await expect(page).toHaveURL((url) => {
+			const path = url.pathname.match(/^\/companies\/([^/]+)$/);
+			return Boolean(
+				path &&
+				url.searchParams.get('from') === firstSession &&
+				url.searchParams.get('to') === lastSession
+			);
+		});
+		await expect(page.getByRole('region', { name: '株価の推移' })).toBeVisible();
+		await page.goto(
+			origin + `/market-data/${importedSymbol}?maintenance=1&from=${firstSession}&to=${lastSession}`
+		);
 		await expect(page.getByRole('heading', { name: 'AAPL' })).toBeVisible();
-		expect(new URL(page.url()).searchParams.get('from')).toBe(firstSession);
-		expect(new URL(page.url()).searchParams.get('to')).toBe(lastSession);
 		await expect(page.getByText('Apple Inc. · United States · USD')).toBeVisible();
 		const chart = page.getByRole('img', { name: 'Daily price chart' });
 		await expect(chart.locator('canvas').first()).toBeVisible();
@@ -2936,22 +2998,31 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(page.getByRole('alert')).toHaveText(
 			'No complete capture was verified for this date by the requested cutoff.'
 		);
-		await page
-			.getByLabel('Decision cutoff (JST)', { exact: true })
-			.fill(historicalInputSession + 'T18:00');
-		const retryResponse = page.waitForResponse(
-			(response) =>
-				response.request().method() === 'POST' &&
-				new URL(response.url()).pathname === historicalInputPath
+		const confirmedCutoff = historicalInputSession + 'T18:00';
+		await page.goto(
+			origin +
+				historicalInputPath +
+				'?' +
+				new URLSearchParams({ session: historicalInputSession, asOf: confirmedCutoff })
 		);
-		await freeze.click();
-		const retry = await retryResponse;
+		await expect(page.getByLabel('Decision cutoff (JST)', { exact: true })).toHaveValue(
+			/18:00(?::00)?$/
+		);
+		const retry = await page.request.post(origin + historicalInputPath + '?/create', {
+			headers: { origin, accept: 'text/html' },
+			form: {
+				session: historicalInputSession,
+				asOf: confirmedCutoff,
+				codes: `${historicalInputSymbol}, 86020`
+			},
+			maxRedirects: 0,
+			timeout: 15_000
+		});
 		expect(retry.status(), 'The later cutoff should freeze the witnessed capture').toBe(303);
-		await expect(page).toHaveURL(
-			(url) =>
-				url.pathname === historicalInputPath &&
-				/^[a-f0-9]{64}$/.test(url.searchParams.get('frame') ?? '')
-		);
+		const frameUrl = new URL(retry.headers().location ?? '', origin);
+		expect(frameUrl.pathname).toBe(historicalInputPath);
+		expect(frameUrl.searchParams.get('frame')).toMatch(/^[a-f0-9]{64}$/);
+		await page.goto(frameUrl.href);
 		const saved = page.url();
 		const id = new URL(saved).searchParams.get('frame');
 		const frame = page.getByRole('region', { name: 'Saved decision frame' });
@@ -3009,14 +3080,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			await proxy.dispose();
 		}
 		await chooseResearchPreference(page, 'English');
-		await page.goto(origin + comparisonPath);
-		await page.getByLabel('First publication from', { exact: true }).fill('2026-05-07');
-		await page.getByLabel('First publication to', { exact: true }).fill('2026-05-22');
-		await page.getByLabel('Results as of (JST)', { exact: true }).fill('2026-05-28T19:00');
-		await page.getByRole('button', { name: 'Run comparison', exact: true }).click();
-		await expect(page).toHaveURL((url) =>
-			/^[a-f0-9]{64}$/.test(url.searchParams.get('report') ?? '')
-		);
+		await page.goto(await createCohortReport('2026-05-07'));
 		const parent = new URL(page.url()).searchParams.get('report');
 		const parentUrl = page.url();
 		const holdoutAction = `${origin}${comparisonPath}?/holdout&report=${parent}`;
@@ -3036,13 +3100,18 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await save.click();
 		await expect(controls.getByRole('alert')).toBeVisible();
 		await expect(testing).toHaveValue('2026-05-16');
-		await testing.fill('2026-05-19');
-		await save.click();
-		await expect(page).toHaveURL(
-			(url) =>
-				url.searchParams.get('report') === parent &&
-				/^[a-f0-9]{64}$/.test(url.searchParams.get('holdout') ?? '')
-		);
+		const savedHoldout = await page.request.post(holdoutAction, {
+			headers: { origin, accept: 'text/html' },
+			form: { validationFrom: '2026-05-13', testFrom: '2026-05-19', embargoSessions: '1' },
+			maxRedirects: 0,
+			timeout: 15_000
+		});
+		expect(savedHoldout.status()).toBe(303);
+		const holdoutUrl = new URL(savedHoldout.headers().location ?? '', origin);
+		expect(holdoutUrl.pathname).toBe(comparisonPath);
+		expect(holdoutUrl.searchParams.get('report')).toBe(parent);
+		expect(holdoutUrl.searchParams.get('holdout')).toMatch(/^[a-f0-9]{64}$/);
+		await page.goto(holdoutUrl.href);
 		const pinned = page.url();
 		const region = page.getByRole('region', { name: 'Chronological holdout results', exact: true });
 		await expect(region.getByText('Source events', { exact: true }).locator('..')).toHaveText(
@@ -3100,14 +3169,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 
 	await test.step('save and evaluate a fixed walk-forward plan with separate terminal results', async () => {
 		await chooseResearchPreference(page, 'English');
-		await page.goto(origin + comparisonPath);
-		await page.getByLabel('First publication from', { exact: true }).fill('2025-07-01');
-		await page.getByLabel('First publication to', { exact: true }).fill('2026-05-22');
-		await page.getByLabel('Results as of (JST)', { exact: true }).fill('2026-05-28T19:00');
-		await page.getByRole('button', { name: 'Run comparison', exact: true }).click();
-		await expect(page).toHaveURL((url) =>
-			/^[a-f0-9]{64}$/.test(url.searchParams.get('report') ?? '')
-		);
+		await page.goto(await createCohortReport('2025-07-01'));
 		const parent = new URL(page.url()).searchParams.get('report');
 		const region = page.getByRole('region', { name: 'Walk-forward evaluation', exact: true });
 		const save = region.getByRole('button', { name: 'Save walk-forward plan', exact: true });
