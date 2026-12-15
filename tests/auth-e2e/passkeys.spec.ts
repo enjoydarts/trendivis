@@ -3072,6 +3072,154 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(page.getByText(/本日12件 · 今月90件/)).toBeVisible();
 	});
 
+	await test.step('save AI limits after passkey freshness expires and keep the model picker usable', async () => {
+		if (!state) throw new Error('Browser fixture storage is unavailable');
+		// Keep the authenticated cookie valid but age its session so this covers the automatic
+		// passkey reauthentication path used by protected AI settings mutations.
+		const sessionCookie = (await page.context().cookies(origin)).find(
+			(cookie) => cookie.name === 'trendivis-local-session'
+		);
+		if (!sessionCookie) throw new Error('Owner session cookie is unavailable');
+		const sessionHash = createHash('sha256').update(sessionCookie.value).digest('base64url');
+		const proxy = await getPlatformProxy<{ DB: D1Database }>({
+			configPath: join(state, 'wrangler.json'),
+			envFiles: [],
+			persist: { path: join(state, 'v3') },
+			remoteBindings: false
+		});
+		try {
+			const agedSession = await proxy.env.DB.prepare(
+				'UPDATE passkey_sessions SET issued_at = 0 WHERE token_hash = ?'
+			)
+				.bind(sessionHash)
+				.run();
+			expect(agedSession.meta.changes).toBe(1);
+		} finally {
+			await proxy.dispose();
+		}
+
+		const modelCatalogMatcher = (url: URL) => url.pathname === '/api/v1/insights/ai-models';
+		await page.route(modelCatalogMatcher, async (route) => {
+			await route.fulfill({
+				status: 200,
+				json: {
+					items: [
+						{
+							id: 'openai/gpt-test-long-name',
+							displayName:
+								'OpenAI GPT Test Model With A Deliberately Long Display Name For Narrow Screens'
+						}
+					],
+					nextOffset: null,
+					total: 1
+				}
+			});
+		});
+
+		await chooseResearchPreference(page, '日本語');
+		await page.goto(origin + '/ai-settings');
+		await expect(page.getByRole('heading', { name: 'AIモデル設定' })).toBeVisible();
+		const reauthenticationPrompt = page.getByText(/保存時にパスキーで本人確認します。/);
+		await expect(reauthenticationPrompt).toBeVisible();
+		const budgetForm = page.locator('form.budget-form');
+		await page.getByLabel('日次上限（USD）').fill('2');
+		await page.getByLabel('月次上限（USD）').fill('20');
+		await page.getByLabel('1分析上限（USD）').fill('0.25');
+		await page.getByLabel('日次API呼出上限').fill('10');
+		await page.getByLabel('同時実行上限').fill('1');
+		expect(await budgetForm.evaluate((form) => (form as HTMLFormElement).checkValidity())).toBe(
+			true
+		);
+		const authOptions = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'POST' &&
+				response.url().endsWith('/api/v1/auth/login-options'),
+			{ timeout: 8_000 }
+		);
+		const budgetPost = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'POST' &&
+				new URL(response.url()).pathname === '/ai-settings',
+			{ timeout: 8_000 }
+		);
+		const passkeyReauthentication = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'POST' &&
+				response.url().endsWith('/api/v1/auth/login-verify'),
+			{ timeout: 8_000 }
+		);
+		await page.getByRole('button', { name: '予算を保存' }).click();
+		const authOptionsResponse = await authOptions;
+		expect(authOptionsResponse.status()).toBe(200);
+		const authenticationResponse = await passkeyReauthentication;
+		expect(authenticationResponse.status()).toBe(200);
+		const staleSaveResponse = await budgetPost;
+		let staleSaveError = '';
+		if (!staleSaveResponse.ok()) {
+			const payload = (await staleSaveResponse.json().catch(() => null)) as {
+				data?: { error?: unknown };
+			} | null;
+			staleSaveError = String(payload?.data?.error ?? 'unknown_action_error');
+		}
+		expect(staleSaveResponse.status(), staleSaveError).toBe(200);
+		await expect(page.getByRole('status')).toHaveText('予算上限を保存しました。');
+		await expect(page.getByLabel('日次上限（USD）')).toHaveValue('2');
+		await expect(page.getByLabel('月次上限（USD）')).toHaveValue('20');
+		await expect(page.getByLabel('1分析上限（USD）')).toHaveValue('0.25');
+		await expect(page.getByLabel('日次API呼出上限')).toHaveValue('10');
+		await expect(page.getByLabel('同時実行上限')).toHaveValue('1');
+
+		// Save again with the now-fresh passkey session to cover both paths with ordinary values.
+		await page.getByLabel('日次上限（USD）').fill('1');
+		await page.getByLabel('月次上限（USD）').fill('10');
+		const freshBudgetSave = page.waitForResponse(
+			(response) => response.request().method() === 'POST' && response.url().includes('?/budget')
+		);
+		await page.getByRole('button', { name: '予算を保存' }).click();
+		const freshSaveResponse = await freshBudgetSave;
+		const freshSaveBody = await freshSaveResponse.text();
+		expect(freshSaveResponse.status(), freshSaveBody).toBe(200);
+		await expect(page.getByRole('status')).toHaveText('予算上限を保存しました。');
+		await page.reload();
+		await expect(page.getByLabel('日次上限（USD）')).toHaveValue('1');
+		await expect(page.getByLabel('月次上限（USD）')).toHaveValue('10');
+		await expect(page.getByLabel('1分析上限（USD）')).toHaveValue('0.25');
+		await expect(page.getByLabel('日次API呼出上限')).toHaveValue('10');
+		await expect(page.getByLabel('同時実行上限')).toHaveValue('1');
+
+		const viewports = [
+			{ width: 1280, height: 900 },
+			{ width: 390, height: 844 },
+			{ width: 320, height: 760 }
+		];
+		for (const viewport of viewports) {
+			await page.setViewportSize(viewport);
+			const picker = page.locator('.model-picker-trigger').first();
+			await picker.scrollIntoViewIfNeeded();
+			await picker.click();
+			const dialog = page.getByRole('dialog', { name: 'OpenRouterモデルを選択' });
+			await expect(dialog).toBeVisible();
+			await expect(
+				dialog.getByRole('button', { name: /OpenAI GPT Test Model With/ })
+			).toBeVisible();
+			const box = await dialog.boundingBox();
+			if (!box) throw new Error('Model picker dialog has no layout bounds');
+			expect(Math.abs(box.x + box.width / 2 - viewport.width / 2)).toBeLessThan(12);
+			expect(Math.abs(box.y + box.height / 2 - viewport.height / 2)).toBeLessThan(32);
+			await dialog.getByRole('button', { name: /OpenAI GPT Test Model With/ }).click();
+			await expect(
+				picker.getByText(/OpenAI GPT Test Model With A Deliberately Long/)
+			).toBeVisible();
+			await expect(picker.getByText('モデルを選ぶ', { exact: true })).toBeVisible();
+			const pickerBox = await picker.boundingBox();
+			const actionBox = await picker.getByText('モデルを選ぶ', { exact: true }).boundingBox();
+			if (!pickerBox || !actionBox) throw new Error('Model picker trigger has no layout bounds');
+			expect(actionBox.x).toBeGreaterThanOrEqual(pickerBox.x);
+			expect(actionBox.x + actionBox.width).toBeLessThanOrEqual(pickerBox.x + pickerBox.width + 1);
+		}
+		await page.unroute(modelCatalogMatcher);
+	});
+
 	await test.step('freeze a verified historical replay input and download it', async () => {
 		if (!state) throw new Error('Browser fixture storage is unavailable');
 		const proxy = await getPlatformProxy<{ DB: D1Database; HISTORY: R2Bucket }>({

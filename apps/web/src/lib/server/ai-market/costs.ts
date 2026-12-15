@@ -27,6 +27,30 @@ export function usdToPico(amount: string): number | null {
 	return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
 }
 
+/** Parses only user-entered budget values, including valid HTML number forms. */
+export function budgetUsdToPico(amount: string): number | null {
+	if (amount.length > 128) return null;
+	// HTML number inputs can serialize values as `.5` or `1e-6`; keep this
+	// compatibility isolated from provider pricing normalization above.
+	const match = /^(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(amount);
+	if (!match) return null;
+	const whole = match[1] ?? '0';
+	const decimals = match[3] ?? match[2] ?? '';
+	const digits = `${whole}${decimals}`.replace(/^0+(?=\d)/, '');
+	const exponent = Number(match[4] ?? '0');
+	if (!Number.isSafeInteger(exponent) || exponent < -24 || exponent > 24) return null;
+	const shift = 12 - decimals.length + exponent;
+	const coefficient = BigInt(digits);
+	let value = coefficient;
+	if (shift >= 0) value *= 10n ** BigInt(shift);
+	else {
+		const divisor = 10n ** BigInt(-shift);
+		if (coefficient % divisor !== 0n) return null;
+		value /= divisor;
+	}
+	return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : null;
+}
+
 export function picoToUsd(amount: number | null) {
 	if (amount === null) return null;
 	const value = BigInt(amount);

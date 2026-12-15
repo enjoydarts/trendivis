@@ -7,7 +7,7 @@ import {
 	saveOpenRouterApiKey
 } from '$lib/server/ai-market/credentials.ts';
 import { syncOpenRouterModels } from '$lib/server/ai-market/model-catalog.ts';
-import { usdToPico } from '$lib/server/ai-market/costs.ts';
+import { budgetUsdToPico } from '$lib/server/ai-market/costs.ts';
 import { listDataCapabilities } from '$lib/server/ai-market/data-policy.ts';
 import {
 	LlmProviderError,
@@ -60,7 +60,7 @@ function integer(form: FormData, name: string, min: number, max: number) {
 
 function usd(form: FormData, name: string) {
 	const amount = value(form, name);
-	return amount === '' ? null : usdToPico(amount);
+	return amount === '' ? null : budgetUsdToPico(amount);
 }
 
 export const load: PageServerLoad = async (event) => {

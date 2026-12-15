@@ -9,11 +9,23 @@
 	let verifiedForMutation = $state(false);
 	let authenticating = $state(false);
 	let verificationMessage = $state<string | null>(null);
+	let verifyingBudget = $state(false);
 	const passkeyRetryAttempted = new WeakSet<HTMLFormElement>();
 	let taskModels = $state<Record<string, string>>({});
 	let taskModelNames = $state<Record<string, string>>({});
 	let taskOutputLimits = $state<Record<string, string>>({});
 	let taskEnabled = $state<Record<string, boolean>>({});
+	function initialBudgetValues() {
+		const budget = data.settings.budget;
+		return {
+			dailyUsd: budget ? usd(budget.dailyPico) : '',
+			monthlyUsd: budget ? usd(budget.monthlyPico) : '',
+			perRunUsd: budget ? usd(budget.perRunPico) : '',
+			dailyCalls: String(budget?.dailyCalls ?? ''),
+			concurrentCalls: String(budget?.concurrentCalls ?? '')
+		};
+	}
+	let budgetValues = $state(initialBudgetValues());
 	let modelPickerOpen = $state(false);
 	let activeModelTask = $state<string | null>(null);
 	let modelQuery = $state('');
@@ -23,6 +35,7 @@
 	let modelLoading = $state(false);
 	let modelError = $state<string | null>(null);
 	let modelSearchElement = $state<HTMLInputElement>();
+	let modelDialogElement = $state<HTMLDialogElement>();
 	let restorePickerFocus: HTMLElement | null = null;
 	let modelSearchTimer: ReturnType<typeof setTimeout> | undefined;
 	let modelRequestGeneration = 0;
@@ -56,7 +69,8 @@
 		budget_save_failed: '予算を保存できませんでした。'
 	};
 	function usd(value: number) {
-		return (value / 1_000_000_000_000).toFixed(12).replace(/0+$/, '').replace(/\.$/, '');
+		const digits = String(value).padStart(13, '0');
+		return `${digits.slice(0, -12)}.${digits.slice(-12)}`.replace(/0+$/, '').replace(/\.$/, '');
 	}
 	function modelForTask(task: (typeof data.settings.tasks)[number]) {
 		return taskModels[task.task] ?? (task.provider === 'openrouter' ? (task.model ?? '') : '');
@@ -133,16 +147,22 @@
 		modelError = null;
 		modelPickerOpen = true;
 		await tick();
+		if (modelDialogElement && !modelDialogElement.open) modelDialogElement.showModal();
 		modelSearchElement?.focus();
 		void fetchModels(true);
 	}
 	function closeModelPicker() {
 		modelRequestGeneration++;
 		modelPickerOpen = false;
+		if (modelDialogElement?.open) modelDialogElement.close();
 		activeModelTask = null;
 		if (modelSearchTimer) clearTimeout(modelSearchTimer);
 		const trigger = restorePickerFocus;
 		void tick().then(() => trigger?.focus());
+	}
+	function handleModelDialogCancel(event: Event) {
+		event.preventDefault();
+		closeModelPicker();
 	}
 	function onModelQueryInput() {
 		if (modelSearchTimer) clearTimeout(modelSearchTimer);
@@ -153,29 +173,6 @@
 		modelLoading = true;
 		modelError = null;
 		modelSearchTimer = setTimeout(() => void fetchModels(true), 250);
-	}
-	function handleModelDialogKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape') {
-			event.preventDefault();
-			closeModelPicker();
-		} else if (event.key === 'Tab') {
-			const dialog = event.currentTarget as HTMLElement;
-			const focusable = [
-				...dialog.querySelectorAll<HTMLElement>(
-					'input:not(:disabled),button:not(:disabled),[href],[tabindex]:not([tabindex="-1"])'
-				)
-			];
-			if (!focusable.length) return;
-			const first = focusable[0];
-			const last = focusable[focusable.length - 1];
-			if (event.shiftKey && document.activeElement === first) {
-				event.preventDefault();
-				last.focus();
-			} else if (!event.shiftKey && document.activeElement === last) {
-				event.preventDefault();
-				first.focus();
-			}
-		}
 	}
 	function chooseModel(model: { id: string; displayName: string }) {
 		if (activeModelTask) {
@@ -204,13 +201,14 @@
 			payload.error === 'fresh_passkey_required'
 		);
 	}
-	const requestPasskey: SubmitFunction = ({ formElement, submitter, cancel }) => {
+	const requestPasskey: SubmitFunction = ({ action, formElement, submitter, cancel }) => {
 		const verifyAndRetry = async () => {
 			if (authenticating) {
 				passkeyRetryAttempted.delete(formElement);
 				return;
 			}
 			authenticating = true;
+			verifyingBudget = action.searchParams.has('/budget');
 			verificationMessage = null;
 			try {
 				await signInWithPasskey();
@@ -268,7 +266,10 @@
 		<a class="cost-link" href={resolve('/ai-costs')}>AI利用状況と費用を見る →</a>
 	</header>
 
-	{#if form?.error}<p class="notice negative" role="alert">
+	{#if form?.error && form.error !== 'invalid_budget' && form.error !== 'budget_save_failed'}<p
+			class="notice negative"
+			role="alert"
+		>
 			{errors[form.error] ?? '設定を保存できませんでした。入力値とモデルの状態を確認してください。'}
 		</p>{/if}
 	{#if form?.saved === 'task'}<p class="notice" role="status">
@@ -277,18 +278,19 @@
 	{#if form?.saved === 'apiKey'}<p class="notice" role="status">
 			OpenRouter APIキーを保存しました。{#if form.activated}OpenRouterを有効にしました。{/if}
 		</p>{/if}
-	{#if form?.saved === 'budget'}<p class="notice" role="status">予算上限を保存しました。</p>{/if}
 
 	{#if !data.fresh}<p class="notice">
 			保存時にパスキーで本人確認します。予算が未設定の場合はAI分析を実行しません。
 		</p>{/if}
-	{#if authenticating}<p class="notice" role="status">
+	{#if authenticating && !verifyingBudget}<p class="notice" role="status">
 			パスキーで本人確認しています。ブラウザーの案内に従ってください。
 		</p>{/if}
-	{#if verificationMessage}<p class="notice negative" role="alert">{verificationMessage}</p>{/if}
+	{#if verificationMessage && !verifyingBudget}<p class="notice negative" role="alert">
+			{verificationMessage}
+		</p>{/if}
 
 	<section class="panel settings-section" aria-labelledby="ai-data-policy">
-		<div class="section-heading">
+		<div class="panel-head section-heading">
 			<div>
 				<h2 id="ai-data-policy">データ利用状態</h2>
 				<p>LLMへの送信許可はデータソースごとに管理しています。</p>
@@ -472,75 +474,73 @@
 	</section>
 
 	{#if modelPickerOpen}
-		<div class="model-modal-backdrop" role="presentation">
-			<dialog
-				open
-				class="model-dialog"
-				aria-modal="true"
-				aria-labelledby="model-dialog-title"
-				aria-describedby="model-dialog-description"
-				onkeydown={handleModelDialogKeydown}
-			>
-				<header class="model-dialog-heading">
-					<div>
-						<h2 id="model-dialog-title">OpenRouterモデルを選択</h2>
-						<p id="model-dialog-description">
-							公式モデル一覧を検索できます。表示するのはテキストと構造化出力に対応するモデルです。
-						</p>
-					</div>
-					<button class="button" type="button" onclick={closeModelPicker} aria-label="閉じる"
-						>閉じる</button
-					>
-				</header>
-				<label class="model-search"
-					>モデル名またはIDで検索<input
-						bind:this={modelSearchElement}
-						type="search"
-						bind:value={modelQuery}
-						maxlength="200"
-						oninput={onModelQueryInput}
-						placeholder="例: GPT-5、anthropic/claude"
-						autocomplete="off"
-					/></label
+		<dialog
+			bind:this={modelDialogElement}
+			class="model-dialog"
+			aria-modal="true"
+			aria-labelledby="model-dialog-title"
+			aria-describedby="model-dialog-description"
+			oncancel={handleModelDialogCancel}
+		>
+			<header class="model-dialog-heading">
+				<div>
+					<h2 id="model-dialog-title">OpenRouterモデルを選択</h2>
+					<p id="model-dialog-description">
+						公式モデル一覧を検索できます。表示するのはテキストと構造化出力に対応するモデルです。
+					</p>
+				</div>
+				<button class="button" type="button" onclick={closeModelPicker} aria-label="閉じる"
+					>閉じる</button
 				>
-				<p class="model-count" aria-live="polite">
-					{modelTotal.toLocaleString()} 件中 {modelResults.length.toLocaleString()} 件を表示
-				</p>
-				{#if modelLoading && modelResults.length === 0}<p class="model-state" role="status">
-						モデル一覧を読み込んでいます…
-					</p>{/if}
-				{#if modelError}<div class="model-error" role="alert">
-						<p>{modelError}</p>
-						<button class="button" type="button" onclick={() => void fetchModels(true)}
-							>再読み込み</button
-						>
-					</div>{/if}
-				{#if !modelLoading && !modelError && modelResults.length === 0}<p
-						class="model-state"
-						role="status"
+			</header>
+			<label class="model-search"
+				>モデル名またはIDで検索<input
+					bind:this={modelSearchElement}
+					type="search"
+					bind:value={modelQuery}
+					maxlength="200"
+					oninput={onModelQueryInput}
+					placeholder="例: GPT-5、anthropic/claude"
+					autocomplete="off"
+				/></label
+			>
+			<p class="model-count" aria-live="polite">
+				{modelTotal.toLocaleString()} 件中 {modelResults.length.toLocaleString()} 件を表示
+			</p>
+			{#if modelLoading && modelResults.length === 0}<p class="model-state" role="status">
+					モデル一覧を読み込んでいます…
+				</p>{/if}
+			{#if modelError}<div class="model-error" role="alert">
+					<p>{modelError}</p>
+					<button class="button" type="button" onclick={() => void fetchModels(true)}
+						>再読み込み</button
 					>
-						該当するモデルがありません。別の語句で検索してください。
-					</p>{/if}
-				<ul class="model-results" aria-label="検索結果" aria-busy={modelLoading}>
-					{#each modelResults as model (model.id)}<li>
-							<button
-								class="model-result"
-								type="button"
-								aria-pressed={activeModelTask ? taskModels[activeModelTask] === model.id : false}
-								onclick={() => chooseModel(model)}
-								><strong>{model.displayName}</strong><span>{model.id}</span></button
-							>
-						</li>{/each}
-				</ul>
-				{#if modelNextOffset !== null}<button
-						class="button load-more"
-						type="button"
-						disabled={modelLoading}
-						onclick={() => void fetchModels(false, modelRequestGeneration)}
-						>{modelLoading ? '読み込み中…' : 'さらに読み込む'}</button
-					>{/if}
-			</dialog>
-		</div>
+				</div>{/if}
+			{#if !modelLoading && !modelError && modelResults.length === 0}<p
+					class="model-state"
+					role="status"
+				>
+					該当するモデルがありません。別の語句で検索してください。
+				</p>{/if}
+			<ul class="model-results" aria-label="検索結果" aria-busy={modelLoading}>
+				{#each modelResults as model (model.id)}<li>
+						<button
+							class="model-result"
+							type="button"
+							aria-pressed={activeModelTask ? taskModels[activeModelTask] === model.id : false}
+							onclick={() => chooseModel(model)}
+							><strong>{model.displayName}</strong><span>{model.id}</span></button
+						>
+					</li>{/each}
+			</ul>
+			{#if modelNextOffset !== null}<button
+					class="button load-more"
+					type="button"
+					disabled={modelLoading}
+					onclick={() => void fetchModels(false, modelRequestGeneration)}
+					>{modelLoading ? '読み込み中…' : 'さらに読み込む'}</button
+				>{/if}
+		</dialog>
 	{/if}
 
 	<section class="panel settings-section" aria-labelledby="prices-heading">
@@ -578,18 +578,34 @@
 			<div>
 				<h2 id="budget-heading">予算と実行上限</h2>
 				<p class="muted">
-					上限はUSD。予算未設定の間はAI分析を実行しません。予算はプロバイダー側の請求上限を保証するものではありません。
+					上限はUSDです。金額は0.000000000001
+					USD単位、日次呼出は1〜100,000回、同時実行は1〜1,000回です。予算未設定の間はAI分析を実行しません。予算はプロバイダー側の請求上限を保証するものではありません。
 				</p>
 			</div>
 		</div>
+		{#if form?.saved === 'budget'}<p class="notice" role="status">予算上限を保存しました。</p>{/if}
+		{#if authenticating && verifyingBudget}<p class="notice" role="status">
+				パスキーで本人確認しています。ブラウザーの案内に従ってください。
+			</p>{/if}
+		{#if verificationMessage && verifyingBudget}<p class="notice negative" role="alert">
+				{verificationMessage}
+			</p>{/if}
+		{#if form?.error === 'invalid_budget' || form?.error === 'budget_save_failed'}<p
+				class="notice negative"
+				role="alert"
+			>
+				{errors[form.error]}
+			</p>{/if}
 		<form class="budget-form" method="POST" action="?/budget" use:enhance={requestPasskey}>
 			<label
 				>日次上限（USD）<input
 					type="number"
 					name="dailyUsd"
 					min="0.000000000001"
-					step="any"
-					value={data.settings.budget ? usd(data.settings.budget.dailyPico) : ''}
+					max="9007199.254740991"
+					step="0.000000000001"
+					value={budgetValues.dailyUsd}
+					oninput={(event) => (budgetValues.dailyUsd = event.currentTarget.value)}
 					required
 				/></label
 			>
@@ -598,8 +614,10 @@
 					type="number"
 					name="monthlyUsd"
 					min="0.000000000001"
-					step="any"
-					value={data.settings.budget ? usd(data.settings.budget.monthlyPico) : ''}
+					max="9007199.254740991"
+					step="0.000000000001"
+					value={budgetValues.monthlyUsd}
+					oninput={(event) => (budgetValues.monthlyUsd = event.currentTarget.value)}
 					required
 				/></label
 			>
@@ -608,8 +626,10 @@
 					type="number"
 					name="perRunUsd"
 					min="0.000000000001"
-					step="any"
-					value={data.settings.budget ? usd(data.settings.budget.perRunPico) : ''}
+					max="9007199.254740991"
+					step="0.000000000001"
+					value={budgetValues.perRunUsd}
+					oninput={(event) => (budgetValues.perRunUsd = event.currentTarget.value)}
 					required
 				/></label
 			>
@@ -618,8 +638,10 @@
 					type="number"
 					name="dailyCalls"
 					min="1"
+					max="100000"
 					step="1"
-					value={data.settings.budget?.dailyCalls ?? ''}
+					value={budgetValues.dailyCalls}
+					oninput={(event) => (budgetValues.dailyCalls = event.currentTarget.value)}
 					required
 				/></label
 			>
@@ -628,8 +650,10 @@
 					type="number"
 					name="concurrentCalls"
 					min="1"
+					max="1000"
 					step="1"
-					value={data.settings.budget?.concurrentCalls ?? ''}
+					value={budgetValues.concurrentCalls}
+					oninput={(event) => (budgetValues.concurrentCalls = event.currentTarget.value)}
 					required
 				/></label
 			>
@@ -667,7 +691,14 @@
 	}
 	.settings-section {
 		margin-block: 18px;
-		padding: clamp(16px, 2.5vw, 24px);
+		padding: 0;
+		overflow: hidden;
+	}
+	.settings-section > :not(.panel-head) {
+		margin-inline: 19px;
+	}
+	.settings-section > :last-child {
+		margin-block-end: 19px;
 	}
 	.provider-grid {
 		display: grid;
@@ -721,6 +752,9 @@
 	}
 	.panel-head {
 		margin-block-end: 18px;
+	}
+	.settings-section > .panel-head {
+		margin-block-end: 0;
 	}
 	.provider-title,
 	.task-title {
@@ -914,6 +948,8 @@
 	}
 	.budget-form button {
 		min-width: 160px;
+		grid-column: 1 / -1;
+		justify-self: end;
 	}
 	.model-field {
 		display: grid;
@@ -927,6 +963,7 @@
 		width: 100%;
 		min-width: 0;
 		min-height: 72px;
+		grid-template-columns: minmax(0, 1fr);
 		padding: 9px 11px;
 		border: 1px solid var(--border);
 		border-radius: 8px;
@@ -936,8 +973,15 @@
 		text-align: start;
 		cursor: pointer;
 	}
+	.model-picker-trigger:hover,
+	.model-picker-trigger:focus-visible {
+		border-color: var(--brand);
+		outline: 2px solid color-mix(in srgb, var(--brand) 22%, transparent);
+		outline-offset: 1px;
+	}
 	.model-picker-trigger strong,
 	.model-picker-trigger > span {
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -950,22 +994,16 @@
 		color: var(--brand);
 		font-weight: 600;
 	}
-	.model-modal-backdrop {
-		position: fixed;
-		z-index: 1000;
-		inset: 0;
-		display: grid;
-		place-items: center;
-		padding: 20px;
-		background: rgb(0 0 0 / 58%);
-	}
 	.model-dialog {
+		position: fixed;
+		inset: 50% auto auto 50%;
+		transform: translate(-50%, -50%);
 		margin: 0;
 		display: grid;
 		grid-template-rows: auto auto auto minmax(0, 1fr) auto;
 		gap: 14px;
-		width: min(760px, 100%);
-		max-height: min(800px, 88dvh);
+		width: min(760px, calc(100vw - 32px));
+		max-height: calc(100dvh - 32px);
 		padding: clamp(16px, 3vw, 24px);
 		border: 1px solid var(--border);
 		border-radius: 14px;
@@ -973,6 +1011,9 @@
 		color: var(--text);
 		box-shadow: 0 20px 70px rgb(0 0 0 / 28%);
 		outline: none;
+	}
+	.model-dialog::backdrop {
+		background: rgb(0 0 0 / 58%);
 	}
 	.model-dialog-heading {
 		display: flex;
@@ -1090,14 +1131,9 @@
 		.cost-link {
 			align-self: flex-start;
 		}
-		.model-modal-backdrop {
-			align-items: end;
-			padding: 0;
-		}
 		.model-dialog {
-			width: 100%;
-			max-height: 90dvh;
-			border-radius: 16px 16px 0 0;
+			width: calc(100vw - 32px);
+			border-radius: 14px;
 		}
 		.model-results {
 			max-height: 45dvh;
