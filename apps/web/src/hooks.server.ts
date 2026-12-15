@@ -15,7 +15,7 @@ import {
 	privateOwnerPageTarget
 } from '$lib/server/auth.ts';
 import { PasskeyStore } from '$lib/server/passkeys.ts';
-import { isLocale, isTheme, localeCookie, themeCookie } from '$lib/server/preferences.ts';
+import { isTheme, localeCookie, preferredLocale, themeCookie } from '$lib/server/preferences.ts';
 import { createWorkbench, isFixtureRequest } from '$lib/server/workbench.ts';
 
 function secureResponse(response: Response) {
@@ -157,7 +157,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 	const locale = event.cookies.get(localeCookie);
 	const theme = event.cookies.get(themeCookie);
-	event.locals.locale = isLocale(locale) ? locale : 'en';
+	event.locals.locale = preferredLocale(locale, env?.INSIGHTS_MODE);
 	event.locals.theme = isTheme(theme) ? theme : 'dark';
 	event.locals.workbench = createWorkbench(env.DB, env.HISTORY);
 

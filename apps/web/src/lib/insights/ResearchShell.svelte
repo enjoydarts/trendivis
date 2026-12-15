@@ -225,9 +225,9 @@
 				{@render children()}
 			{/if}
 			{#if page.data.logoDevPublishableKey}
-				<footer class="logo-attribution">
+				<footer class="logo-attribution" lang={locale}>
 					<a href="https://logo.dev" target="_blank" rel="noreferrer noopener"
-						>Logos provided by Logo.dev</a
+						>{locale === 'ja' ? 'ロゴ提供：Logo.dev' : 'Logos provided by Logo.dev'}</a
 					>
 				</footer>
 			{/if}

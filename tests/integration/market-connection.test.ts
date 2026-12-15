@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { isPrivateMarketOperationsOwnerPath } from '../../apps/web/src/lib/server/auth.ts';
 import { postMarketConnection } from '../../apps/web/src/lib/server/market-connection.ts';
 
 const authOrigin = new URL('https://trendivis.example.test');
@@ -39,6 +40,39 @@ function request(body: string, origin = authOrigin.origin) {
 		body
 	});
 }
+
+test('the hosted owner can save a market key without contacting a provider', async () => {
+	const input = request(JSON.stringify({ action: 'save', provider: 'jquants', apiKey }));
+	const url = new URL(input.url);
+	assert.equal(isPrivateMarketOperationsOwnerPath('POST', url), true);
+	assert.equal(isPrivateMarketOperationsOwnerPath('GET', url), false);
+
+	let saved = false;
+	const response = await postMarketConnection(
+		input,
+		{
+			...owner,
+			vault: {
+				...owner.vault,
+				save: async (provider, receivedKey) => {
+					assert.equal(provider, 'jquants');
+					assert.equal(receivedKey, apiKey);
+					saved = true;
+				}
+			}
+		},
+		unavailableFetch
+	);
+	assert.equal(response.status, 200);
+	assert.deepEqual(await response.json(), { ok: true });
+	assert.equal(saved, true);
+});
+
+test('request limits are part of the hosted owner workspace', () => {
+	const url = new URL('/market-data/budget', authOrigin);
+	assert.equal(isPrivateMarketOperationsOwnerPath('GET', url), true);
+	assert.equal(isPrivateMarketOperationsOwnerPath('POST', url), true);
+});
 
 test('market connection requires the owner session even in unauthenticated fixture mode', async () => {
 	const response = await postMarketConnection(

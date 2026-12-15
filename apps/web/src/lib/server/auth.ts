@@ -132,6 +132,7 @@ export function privateCsvPageTarget(value: string | null): PrivateCsvPageTarget
 
 const marketOperationsOwnerPages = [
 	'/connections',
+	'/market-data/budget',
 	'/market-data/backfill',
 	'/market-data/topix',
 	'/market-data/recovery'
@@ -142,7 +143,9 @@ export function isPrivateMarketOperationsOwnerPath(method: string, url: URL) {
 	return (
 		(marketOperationsOwnerPages.some((path) => path === url.pathname) &&
 			['GET', 'HEAD', 'POST'].includes(method)) ||
-		(url.pathname === '/api/v1/logo-dev-connection' && method === 'POST')
+		((url.pathname === '/api/v1/logo-dev-connection' ||
+			url.pathname === '/api/v1/market-connection') &&
+			method === 'POST')
 	);
 }
 

@@ -89,12 +89,14 @@ let partialWatchlistRun: string;
 
 async function chooseResearchPreference(page: Page, name: string) {
 	const settings = page.locator('.research-dialog[open]');
-	if (!(await settings.count())) {
+	if (!(await settings.isVisible())) {
 		const desktopControl = page.getByRole('button', { name: '設定・その他', exact: true });
 		if (await desktopControl.isVisible()) await desktopControl.click();
 		else await page.getByRole('button', { name: 'その他', exact: true }).click();
 	}
-	await page.getByRole('button', { name }).click();
+	await expect(settings).toBeVisible();
+	await settings.getByRole('button', { name }).click();
+	await expect(settings).toBeHidden();
 }
 
 async function seedScheduledHistory({ DB, HISTORY }: { DB: D1Database; HISTORY: R2Bucket }) {
@@ -1273,7 +1275,9 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	]) {
 		const response = await page.request.get(origin + path, { maxRedirects: 0 });
 		expect(response.status()).toBe(303);
-		expect(response.headers()['location']).toBe('/login');
+		const signIn = new URL(response.headers()['location'], origin);
+		expect(signIn.pathname).toBe('/login');
+		expect(signIn.searchParams.get('returnTo')).toBe(path === '/market-data/budget' ? path : null);
 		expect(response.headers()['cache-control']).toContain('no-store');
 	}
 	const anonymousJournal = await page.request.get(origin + watchlistRunsPath, { maxRedirects: 0 });
@@ -1302,6 +1306,13 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	);
 	await page.goto(origin + '/connections');
 	await expect(page).toHaveURL(origin + '/login?returnTo=%2Fconnections');
+	await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
+	await expect(page.getByRole('heading', { name: '最初のパスキーを設定' })).toBeVisible();
+	await expect(page.getByLabel('初回設定キー')).toBeVisible();
+	await page.getByRole('button', { name: 'English', exact: true }).click();
+	await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+	await expect(page.getByRole('heading', { name: 'Set up your first passkey' })).toBeVisible();
+	await expect(page.getByLabel('One-time setup key')).toBeVisible();
 	await page.goto(origin + '/login');
 	expect((await post(page, 'setup-options', {})).status).toBe(403);
 	expect((await post(page, 'setup-options', { setupKey: setupKey + 'wrong' })).status).toBe(403);
@@ -1344,6 +1355,35 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	const oldDashboard = await page.request.get(origin + '/?legacy=1', { maxRedirects: 0 });
 	expect(oldDashboard.status()).toBe(307);
 	expect(oldDashboard.headers().location).toBe('/today');
+
+	await test.step('keep Japanese and English consistent across market data and connections', async () => {
+		await page.goto(origin + '/market-data');
+		await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+		await expect(page.getByRole('heading', { name: 'Market data', exact: true })).toBeVisible();
+		await chooseResearchPreference(page, '日本語');
+		await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
+		await expect(page.getByRole('heading', { name: '市場データ', exact: true })).toBeVisible();
+
+		await page.goto(origin + '/connections');
+		await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
+		await expect(page.getByRole('heading', { name: '市場データ接続', exact: true })).toBeVisible();
+		await expect(page.getByText('APIキーは暗号化して保存します。', { exact: true })).toBeVisible();
+		await expect(
+			page.getByText('Trendivis encrypts the key before storing it.', { exact: true })
+		).toHaveCount(0);
+		await chooseResearchPreference(page, 'English');
+		await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+		await expect(
+			page.getByRole('heading', { name: 'Market data connection', exact: true })
+		).toBeVisible();
+		await expect(
+			page.getByText('Trendivis encrypts the key before storing it.', { exact: true })
+		).toBeVisible();
+
+		await page.goto(origin + '/market-data');
+		await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+		await expect(page.getByRole('heading', { name: 'Market data', exact: true })).toBeVisible();
+	});
 
 	await test.step('publish an archived US roster from the signed-in market page', async () => {
 		expect((await page.request.get(origin + '/api/v1/insights/market')).status()).toBe(202);

@@ -26,6 +26,16 @@
 		sections.get(page.url.pathname.split('/')[1]) ?? 'overview'
 	);
 	let currentResearch = $derived(data.insightsEnabled ? researchSection(page.route.id) : null);
+	const descriptions = {
+		ja: {
+			research: '日本株・米国株の動きを調べる Trendivis',
+			workspace: '売買シグナルを検証する Trendivis の調査画面'
+		},
+		en: {
+			research: 'Trendivis JP and US stock research',
+			workspace: 'Trendivis technical signal research workspace'
+		}
+	};
 	let nextTheme: 'light' | 'dark' = $derived(
 		(currentResearch ? data.researchTheme : data.theme) === 'dark' ? 'light' : 'dark'
 	);
@@ -40,9 +50,7 @@
 <svelte:head>
 	<meta
 		name="description"
-		content={data.insightsEnabled
-			? 'Trendivis JP and US stock research'
-			: 'Trendivis technical signal research workspace'}
+		content={descriptions[data.locale][data.insightsEnabled ? 'research' : 'workspace']}
 	/>
 </svelte:head>
 

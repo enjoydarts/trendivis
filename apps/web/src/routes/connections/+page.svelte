@@ -579,7 +579,7 @@
 						<label>
 							{t.logoKey}
 							<input
-								aria-label="Logo.dev publishable key"
+								aria-label={t.logoKey}
 								type="text"
 								bind:value={logoApiKey}
 								maxlength="512"
@@ -594,14 +594,14 @@
 							<button
 								class="button primary"
 								type="submit"
-								aria-label={logoConfig.configured ? 'Replace Logo.dev key' : 'Save Logo.dev key'}
+								aria-label={logoConfig.configured ? t.logoReplace : t.logoSave}
 								>{logoConfig.configured ? t.logoReplace : t.logoSave}</button
 							>
 							{#if logoConfig.configured}
 								<button
 									class="button"
 									type="button"
-									aria-label="Delete Logo.dev key"
+									aria-label={t.logoRemove}
 									onclick={removeLogoKey}>{t.logoRemove}</button
 								>
 							{/if}
