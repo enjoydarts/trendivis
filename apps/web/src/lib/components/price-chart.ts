@@ -196,8 +196,9 @@ export function createPriceChart(
 	updateColors();
 	const theme = new MutationObserver(updateColors);
 	theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-	function inspectBar({ logical }: MouseEventParams) {
-		if (logical !== undefined && points[logical]) inspect(logical);
+	function inspectBar({ logical, sourceEvent }: MouseEventParams) {
+		// Layout changes recalculate the crosshair without any pointer input.
+		if (sourceEvent && logical !== undefined && points[logical]) inspect(logical);
 	}
 	chart.subscribeCrosshairMove(inspectBar);
 	chart.subscribeClick(inspectBar);

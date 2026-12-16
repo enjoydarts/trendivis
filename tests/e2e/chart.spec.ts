@@ -48,10 +48,20 @@ test('keeps chart panes readable and lets keyboard users inspect complete timefr
 		'aria-pressed',
 		'true'
 	);
-	await expect(
-		page.getByRole('img', { name: 'Monthly price chart' }).locator('canvas').first()
-	).toBeVisible();
+	const monthlyPlot = page
+		.getByRole('img', { name: 'Monthly price chart' })
+		.locator('canvas')
+		.first();
+	await expect(monthlyPlot).toBeVisible();
+	await session.press('Home');
+	await expect(session).toHaveValue('0');
 	await session.press('End');
+	await expect(session).toHaveAttribute('aria-valuetext', /^2026-01-30, Close /);
+	const plotWidth = (await monthlyPlot.boundingBox())!.width;
+	await page.setViewportSize({ width: 480, height: 844 });
+	await expect
+		.poll(async () => (await monthlyPlot.boundingBox())?.width ?? 0)
+		.toBeGreaterThan(plotWidth);
 	await expect(session).toHaveAttribute('aria-valuetext', /^2026-01-30, Close /);
 
 	await page.getByRole('button', { name: 'Open menu' }).click();
