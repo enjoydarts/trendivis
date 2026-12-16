@@ -33,7 +33,7 @@
 	{t.back}
 </a>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{t.title}</h1>
 		<p>{t.description}</p>
@@ -46,7 +46,9 @@
 
 <div class="panel-stack">
 	<section class="panel" aria-labelledby="roster-query">
-		<div class="panel-head"><h2 id="roster-query">{t.query}</h2></div>
+		<div class="panel-head">
+			<h2 id="roster-query" class="research-section-title">{t.query}</h2>
+		</div>
 		<form
 			class="panel-body filters"
 			method="get"
@@ -67,7 +69,9 @@
 	</section>
 
 	<section class="panel" aria-labelledby="roster-result">
-		<div class="panel-head"><h2 id="roster-result">{t.result}</h2></div>
+		<div class="panel-head">
+			<h2 id="roster-result" class="research-section-title">{t.result}</h2>
+		</div>
 		{#if data.result?.snapshot}
 			{@const snapshot = data.result.snapshot}
 			<dl class="panel-body metrics">

@@ -18,8 +18,11 @@
 </script>
 
 <svelte:head><title>銘柄比較 · Trendivis</title></svelte:head>
-<h1>銘柄比較</h1>
-<form method="get" action={resolve('/compare')}>
+<header class="research-page-header">
+	<h1>銘柄比較</h1>
+	<p>同じ期間・基準日の値動きと指標を見比べます。</p>
+</header>
+<form method="get" action={resolve('/compare')} class="compare-form research-filter-controls">
 	<label
 		>銘柄コード・ティッカー
 		<input
@@ -44,7 +47,7 @@
 	</p>{/if}
 {#if data.items.length > 1 && series[0]?.points.length}
 	<section aria-label="比較対象">
-		<h2>期間中の値動き比較</h2>
+		<h2 class="research-section-title">期間中の値動き比較</h2>
 		<div class="comparison-context">
 			<div>
 				<p class="context-label">比較する銘柄</p>
@@ -136,6 +139,12 @@
 		align-items: end;
 		margin: 20px 0 8px;
 	}
+	.compare-form {
+		padding: 16px;
+		border: 1px solid var(--border);
+		border-radius: 12px;
+		background: var(--surface);
+	}
 	label {
 		display: grid;
 		gap: 5px;
@@ -212,6 +221,12 @@
 		background: var(--background, var(--surface));
 	}
 	@media (max-width: 640px) {
+		.compare-form label:first-child {
+			flex: 1 1 100%;
+		}
+		.compare-form .button {
+			width: 100%;
+		}
 		section {
 			padding: 14px;
 		}

@@ -145,7 +145,7 @@
 {/snippet}
 
 <div class="today-page">
-	<header class="today-heading">
+	<header class="today-heading research-page-header" class:brief-heading={Boolean(data.renewal)}>
 		<div class="title">
 			<h1>{data.renewal ? '今日のマーケット' : 'マーケット概況'}</h1>
 			{#if data.updatedAt}
@@ -162,7 +162,7 @@
 				<a class="button secondary" href={resolve('/saved')}
 					><Icon name="bookmark" size={17} />気になる</a
 				>
-			</nav>{:else}<a href={resolve('/market-data')}>データ状況</a>{/if}
+			</nav>{:else}<a class="data-status" href="#market-details">データ状況</a>{/if}
 	</header>
 	{#if data.renewal}
 		{#if page.url.searchParams.get('ack')}
@@ -177,10 +177,10 @@
 	{/if}
 
 	{#if data.renewal}
-		<details class="legacy-details" open={page.url.searchParams.get('detail') === 'collection'}>
-			<summary>市場の詳しい内訳・取得状況</summary>
+		<section id="market-details" class="market-details" aria-labelledby="market-details-heading">
+			<h2 id="market-details-heading" class="research-section-title">市場の詳しい内訳・取得状況</h2>
 			{@render marketDetails()}
-		</details>
+		</section>
 	{:else}
 		{@render marketDetails()}
 	{/if}
@@ -194,7 +194,13 @@
 			{@const benchmarkChange = report.benchmark?.change ?? null}
 			{@const sessionNote = timeLabel(report)}
 			<section class="market-card" aria-labelledby={`market-${country}`}>
-				<div class={['market-hero', country === 'US' && 'us-hero']}>
+				<div
+					class={[
+						'market-hero',
+						country === 'US' && 'us-hero',
+						data.renewal && 'compact-market-hero'
+					]}
+				>
 					<div class="market-headline">
 						<div class="market-identity">
 							{@render flag(country)}
@@ -205,7 +211,7 @@
 								>
 							{/if}
 						</div>
-						<p class="market-story">{story(report)}</p>
+						{#if !data.renewal}<p class="market-story">{story(report)}</p>{/if}
 						<a href={resolve(country === 'JP' ? '/markets?market=JP' : '/markets?market=US')}
 							>{marketName(country)}市場の詳細 →</a
 						>
@@ -213,15 +219,15 @@
 								{sessionNote}
 							</p>{/if}
 					</div>
-					<img
-						src={country === 'JP'
-							? asset('/research/japan.webp')
-							: asset('/research/united-states.webp')}
-						alt=""
-						width="680"
-						height="453"
-						decoding="async"
-					/>
+					{#if !data.renewal}<img
+							src={country === 'JP'
+								? asset('/research/japan.webp')
+								: asset('/research/united-states.webp')}
+							alt=""
+							width="680"
+							height="453"
+							decoding="async"
+						/>{/if}
 				</div>
 				{#if report.status === 'preparing'}
 					<div class="market-body market-pending" role="status">
@@ -545,15 +551,14 @@
 {/snippet}
 
 <style>
-	.legacy-details {
+	.market-details {
 		border-top: 1px solid var(--border);
 		padding: 14px 0;
+		scroll-margin-top: 16px;
 	}
-	.legacy-details summary {
-		cursor: pointer;
-	}
-	.legacy-details[open] summary {
-		margin-bottom: 16px;
+	.market-details > h2 {
+		font-size: 1.125rem;
+		margin: 0 0 16px;
 	}
 	.today-page {
 		display: grid;
@@ -600,6 +605,24 @@
 	.section-header {
 		justify-content: space-between;
 		gap: 12px;
+	}
+	.today-heading {
+		flex-wrap: wrap;
+		margin: 0;
+	}
+	@media (max-width: 640px) {
+		.today-heading {
+			align-items: flex-start;
+		}
+		.title {
+			flex-wrap: wrap;
+		}
+		.today-actions {
+			width: 100%;
+		}
+		.today-actions :global(.button) {
+			flex: 1;
+		}
 	}
 	.title {
 		gap: 12px;
@@ -656,6 +679,12 @@
 	}
 	.us-hero {
 		background: var(--research-us);
+	}
+	.market-hero.compact-market-hero {
+		grid-template-columns: minmax(0, 1fr);
+		min-height: 0;
+		background: var(--panel-raised);
+		padding: 12px 16px;
 	}
 	.market-headline {
 		position: relative;
@@ -1034,6 +1063,22 @@
 		.today-heading {
 			flex-direction: column;
 			align-items: stretch;
+		}
+		.today-heading.brief-heading {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr) auto;
+			align-items: center;
+			gap: 10px;
+		}
+		.brief-heading .title {
+			grid-column: 1 / -1;
+		}
+		.data-status {
+			display: inline-flex;
+			align-items: center;
+			min-height: var(--control-height);
+			color: var(--brand);
+			white-space: nowrap;
 		}
 		.today-actions {
 			width: 100%;

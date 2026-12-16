@@ -82,13 +82,13 @@
 <svelte:head><title>気になる会社 · Trendivis</title></svelte:head>
 
 <div class="saved-page">
-	<header class="page-heading">
+	<header class="page-heading research-page-header">
 		<div>
 			<p class="eyebrow">YOUR SAVED COMPANIES</p>
 			<h1>気になる銘柄</h1>
 			<p>確認したい会社とメモを保存して、変化を追います。</p>
 		</div>
-		<div class="heading-actions">
+		<div class="heading-actions research-page-actions">
 			{#if items.length > 1}<a href={resolve(`/compare?${comparisonParams}`)}>保存銘柄を比べる</a
 				>{/if}
 			<a href={resolve('/discover')}>銘柄を探す <span aria-hidden="true">↗</span></a>
@@ -103,7 +103,7 @@
 				<button class="button">直前の確認を取り消す</button>
 			</form>
 		{/if}
-		<nav class="heading-actions" aria-label="気になる銘柄の表示">
+		<nav class="heading-actions research-page-actions" aria-label="気になる銘柄の表示">
 			<a
 				href={resolve(`/saved?market=${market}&tab=unread`)}
 				aria-current={showing === 'unread' ? 'page' : undefined}
@@ -117,8 +117,8 @@
 		</nav>
 		{#if showing === 'unread'}
 			<section class="renewal-saved">
-				<h2>前回の確認以降の変化</h2>
-				<form method="GET" action={resolve('/saved')}>
+				<h2 class="research-section-title">前回の確認以降の変化</h2>
+				<form method="GET" action={resolve('/saved')} class="research-filter-controls">
 					<input type="hidden" name="market" value={market} />
 					<input type="hidden" name="tab" value="unread" />
 					<label
@@ -325,7 +325,12 @@
 								{/if}
 							</div>
 						{/if}
-						<form class="memo-form" method="POST" action="?/update" use:enhance>
+						<form
+							class="memo-form research-filter-controls"
+							method="POST"
+							action="?/update"
+							use:enhance
+						>
 							<input type="hidden" name="market" value={item.market} /><input
 								type="hidden"
 								name="instrumentId"

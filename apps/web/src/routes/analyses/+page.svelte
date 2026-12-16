@@ -52,7 +52,7 @@
 
 <svelte:head><title>分析履歴 · Trendivis</title></svelte:head>
 <div class="analyses-page">
-	<header class="page-heading">
+	<header class="page-heading research-page-header">
 		<div>
 			<h1>分析履歴</h1>
 			<p>過去の解説と、そのときに使った株価・根拠を確認できます。</p>
@@ -66,7 +66,7 @@
 	<section class="panel section" aria-labelledby="filters-heading">
 		<div class="section-heading">
 			<div>
-				<h2 id="filters-heading">履歴を絞り込む</h2>
+				<h2 id="filters-heading" class="research-section-title">履歴を絞り込む</h2>
 				<p>対象や取引日から、見たい分析を探せます。</p>
 			</div>
 		</div>
@@ -110,7 +110,7 @@
 	<section class="panel section historical-entry" aria-labelledby="historical-heading">
 		<div class="section-heading">
 			<div>
-				<h2 id="historical-heading">過去の日付で分析</h2>
+				<h2 id="historical-heading" class="research-section-title">過去の日付で分析</h2>
 				<p>
 					基準日の日本時間23時59分までに保存された直近の確定データを使います。銘柄IDは銘柄詳細のURLで確認できます。
 				</p>
@@ -149,7 +149,7 @@
 	<section class="panel section history-section" aria-labelledby="history-heading">
 		<div class="section-heading">
 			<div>
-				<h2 id="history-heading">保存した分析</h2>
+				<h2 id="history-heading" class="research-section-title">保存した分析</h2>
 				<p>分析結果、対象日、費用を確認できます。</p>
 			</div>
 		</div>

@@ -114,7 +114,7 @@
 
 <svelte:head><title>{t.title} · Trendivis</title></svelte:head>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{t.title}</h1>
 		<p>
@@ -127,9 +127,10 @@
 					: t.description}
 		</p>
 	</div>
-	<div class="market-actions">
-		{#if data.renewalEnabled}<a class="button" href={resolve('/today?detail=collection')}
-				>日米の取得状況と更新操作</a
+	<div class="market-actions research-page-actions">
+		{#if data.renewalEnabled}<a
+				class="button"
+				href={resolve('/today?detail=collection#market-details')}>日米の取得状況と更新操作</a
 			>{/if}
 		{#if data.source === 'native' && data.newsEnabled}<a
 				class="button"
@@ -159,7 +160,7 @@
 
 {#if data.source === 'native' && data.renewal}
 	<section class="panel">
-		<div class="panel-head"><h2>朝刊の生成状況</h2></div>
+		<div class="panel-head"><h2 class="research-section-title">朝刊の生成状況</h2></div>
 		<div class="panel-body">
 			{#each data.renewal as edition (edition.market)}
 				<p>
@@ -177,7 +178,9 @@
 <div class="import-layout" class:csv-layout={data.source !== 'native'}>
 	{#if budget}
 		<section class="panel" aria-labelledby="import-prices">
-			<div class="panel-head"><h2 id="import-prices">{t.import}</h2></div>
+			<div class="panel-head">
+				<h2 id="import-prices" class="research-section-title">{t.import}</h2>
+			</div>
 			<div class="panel-body">
 				<form method="post" onsubmit={submit}>
 					<label>
@@ -290,7 +293,9 @@
 	{/if}
 
 	<section class="panel" aria-labelledby="imported-symbols">
-		<div class="panel-head"><h2 id="imported-symbols">{t.collection}</h2></div>
+		<div class="panel-head">
+			<h2 id="imported-symbols" class="research-section-title">{t.collection}</h2>
+		</div>
 		<div class="panel-body catalog-controls">
 			{#if data.source !== 'us-etf'}
 				<p class="small muted">{data.source === 'csv' ? csv.catalogHint : t.catalogDescription}</p>

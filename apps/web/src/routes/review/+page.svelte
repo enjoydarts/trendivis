@@ -16,9 +16,14 @@
 
 <svelte:head><title>振り返り · Trendivis</title></svelte:head>
 <div class="review-index">
-	<header>
-		<h1>振り返り</h1>
-		<a href={resolve('/today')}>今日の変化を見る</a>
+	<header class="research-page-header">
+		<div>
+			<h1>振り返り</h1>
+			<p>問いの結果を確認し、次の観察に活かします。</p>
+		</div>
+		<div class="research-page-actions">
+			<a class="button" href={resolve('/today')}>今日の変化を見る</a>
+		</div>
 	</header>
 	<nav aria-label="振り返りの表示">
 		{#each options as option (option.key)}
@@ -30,7 +35,7 @@
 	</nav>
 	{#if form?.message}<p role="alert">{form.message}</p>{/if}
 	{#if data.tab === 'digest'}
-		<h2>日次まとめのプレビュー</h2>
+		<h2 class="research-section-title">日次まとめのプレビュー</h2>
 		<p>毎朝のまとめに含められる項目です。外部配信は無効です。</p>
 		<ul>
 			{#each data.digest ?? [] as row (row.topic)}<li>
@@ -49,7 +54,7 @@
 	{:else if data.tab === 'models'}
 		{#if data.experiment}
 			{@const model = data.experiment}
-			<h2>合成データのモデル比較</h2>
+			<h2 class="research-section-title">合成データのモデル比較</h2>
 			<p>固定した入力とモック応答を使った採点例です。送信と課金は発生しません。</p>
 			<nav aria-label="比較の期限">
 				{#each [1, 5, 20] as horizon (horizon)}<a
@@ -97,11 +102,11 @@
 				件
 			</p>
 		{:else}
-			<h2>モデル比較</h2>
+			<h2 class="research-section-title">モデル比較</h2>
 			<p>実験は無効です。合成データ環境で比較の集計を試せます。</p>
 		{/if}
 	{:else}
-		<form class="filters" method="GET" action={resolve('/review')}>
+		<form class="filters research-filter-controls" method="GET" action={resolve('/review')}>
 			<input type="hidden" name="tab" value={data.tab} />
 			<label
 				>市場 <select name="market" value={data.market ?? ''}>
@@ -159,8 +164,19 @@
 
 <style>
 	.review-index {
-		max-width: 960px;
+		max-width: 1240px;
 		margin: 0 auto;
+	}
+	.review-index > header {
+		padding: 4px 0 22px;
+	}
+	.review-index > header p {
+		margin: 6px 0 0;
+		color: var(--muted);
+	}
+	.review-index > nav {
+		padding-bottom: 12px;
+		border-bottom: 1px solid var(--border);
 	}
 	header,
 	.filters,
@@ -189,8 +205,11 @@
 		list-style: none;
 	}
 	li {
-		padding: 1rem 0;
-		border-top: 1px solid var(--border);
+		padding: 16px;
+		margin-bottom: 10px;
+		border: 1px solid var(--border);
+		border-radius: 12px;
+		background: var(--surface);
 	}
 	li p {
 		margin: 6px 0;
@@ -210,5 +229,16 @@
 	th {
 		padding: 0.5rem;
 		border-bottom: 1px solid var(--border);
+	}
+	@media (max-width: 520px) {
+		.review-index > header {
+			align-items: flex-start;
+		}
+		.review-index > header .research-page-actions {
+			width: 100%;
+		}
+		.review-index > header .button {
+			width: 100%;
+		}
 	}
 </style>

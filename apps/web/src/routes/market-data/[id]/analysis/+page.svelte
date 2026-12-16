@@ -56,7 +56,7 @@
 	{instrument.symbol}
 </a>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{t.title}</h1>
 		<p>{instrumentName(instrument, locale)} · {instrument.symbol}</p>
@@ -65,7 +65,9 @@
 
 <div class="panel-stack">
 	<section class="panel" aria-labelledby="queue-analysis">
-		<div class="panel-head"><h2 id="queue-analysis">{t.queue}</h2></div>
+		<div class="panel-head">
+			<h2 id="queue-analysis" class="research-section-title">{t.queue}</h2>
+		</div>
 		<div class="panel-body">
 			<p>{t.description}</p>
 			<form method="post" action="?/queue" class="analysis-form">
@@ -109,7 +111,9 @@
 	{#if data.split && selectedSession === data.session}
 		{@const { window, observation, preparation } = data.split}
 		<section class="panel" id="split-coverage" aria-labelledby="selected-split-coverage">
-			<div class="panel-head"><h2 id="selected-split-coverage">{t.split.title}</h2></div>
+			<div class="panel-head">
+				<h2 id="selected-split-coverage" class="research-section-title">{t.split.title}</h2>
+			</div>
 			<div class="panel-body run-details">
 				{#if form?.splitError}
 					<p class="negative" role="alert">{t.split.error[form.splitError]}</p>
@@ -201,7 +205,7 @@
 	{#if run}
 		<section class="panel" aria-labelledby="analysis-run">
 			<div class="panel-head">
-				<h2 id="analysis-run">{t.run}</h2>
+				<h2 id="analysis-run" class="research-section-title">{t.run}</h2>
 				<a
 					class="text-link"
 					href={resolve(
@@ -283,7 +287,9 @@
 	{#if data.summary}
 		<div class="data-layout">
 			<section class="panel" aria-labelledby="analysis-indicators">
-				<div class="panel-head"><h2 id="analysis-indicators">{t.features}</h2></div>
+				<div class="panel-head">
+					<h2 id="analysis-indicators" class="research-section-title">{t.features}</h2>
+				</div>
 				<dl class="panel-body analysis-metrics">
 					{#each data.summary.features as feature (feature.key)}
 						<div>
@@ -295,7 +301,7 @@
 			</section>
 			<section class="panel" aria-labelledby="analysis-scoring">
 				<div class="panel-head">
-					<h2 id="analysis-scoring">{t.scoring}</h2>
+					<h2 id="analysis-scoring" class="research-section-title">{t.scoring}</h2>
 					<span class="small muted">{run?.strategyVersion ?? ''}</span>
 				</div>
 				<div class="panel-body">

@@ -347,7 +347,7 @@
 <div class="company-page">
 	<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
 	<a class="back-link" href={backHref}>{importedProfile ? '← 市場データ一覧' : '← 会社を探す'}</a>
-	<header class="company-heading">
+	<header class="company-heading research-page-header">
 		<div class="company-identity">
 			<CompanyLogo
 				market={item.market}
@@ -371,7 +371,7 @@
 					</p>{/if}
 			</div>
 		</div>
-		{#if !importedProfile}<div class="heading-actions">
+		{#if !importedProfile}<div class="heading-actions research-page-actions">
 				{#if view.isSaved}<a class="button primary" href={resolve('/saved')}>保存済み</a
 					>{:else}<form method="POST" action="?/save" use:enhance>
 						<input type="hidden" name="market" value={market} /><input
@@ -497,7 +497,11 @@
 								)}>銘柄比較に追加</a
 							>
 						</p>
-						<form method="POST" action={resolve('/review?/observe')}>
+						<form
+							class="research-filter-controls"
+							method="POST"
+							action={resolve('/review?/observe')}
+						>
 							<input type="hidden" name="eventId" value={change.id} />
 							<input type="hidden" name="clientRequestId" value={change.id} />
 							<button class="button primary" name="horizon-5" value="on">5取引日後に振り返る</button
@@ -505,7 +509,11 @@
 						</form>
 						<details class="observe-options">
 							<summary>この動きを追う条件を選ぶ</summary>
-							<form method="POST" action={resolve('/review?/observe')}>
+							<form
+								class="research-filter-controls"
+								method="POST"
+								action={resolve('/review?/observe')}
+							>
 								<input type="hidden" name="eventId" value={change.id} />
 								<input type="hidden" name="clientRequestId" value={`event-${change.id}`} />
 								<fieldset>
@@ -526,7 +534,7 @@
 						</details>
 					</div>
 				{/if}
-				<div class="section-title">
+				<div class="section-title research-section-title">
 					<h2 id="history-heading">株価の推移</h2>
 					<span
 						>{historyPeriod === 'range'
@@ -862,7 +870,13 @@
 						<h2 id="memo-heading">この銘柄のメモ</h2>
 						<p class="muted">次に確認したいことを書き留めておけます。</p>
 					</div>
-					<form id="memo-form" method="POST" action="?/updateMemo" use:enhance>
+					<form
+						class="research-filter-controls"
+						id="memo-form"
+						method="POST"
+						action="?/updateMemo"
+						use:enhance
+					>
 						<input type="hidden" name="market" value={market} />
 						<input type="hidden" name="instrumentId" value={company.id} />
 						<input type="hidden" name="version" value={view.version ?? ''} />
@@ -916,7 +930,7 @@
 					{@const metrics = technicalMetrics(analysis)}
 					{#if metrics.length && chartPoints.length}
 						<section class="technical-analysis" aria-labelledby="technical-heading">
-							<div class="section-title">
+							<div class="section-title research-section-title">
 								<h2 id="technical-heading">テクニカル指標</h2>
 							</div>
 							<p class="technical-basis">
@@ -958,7 +972,7 @@
 				{/if}
 			{/await}
 			{#if hasFinancialComparisons}<section class="financials" aria-labelledby="financials-heading">
-					<div class="section-title">
+					<div class="section-title research-section-title">
 						<h2 id="financials-heading">利益はどう変わった？</h2>
 					</div>
 					<div class="metric-table">
@@ -1021,7 +1035,7 @@
 		{#if hasEvidencePanel}<aside class="evidence-panel">
 				{#if selectedGoals.length}
 					<section aria-labelledby="reason-heading">
-						<div class="section-title">
+						<div class="section-title research-section-title">
 							<h2 id="reason-heading">条件に合った理由</h2>
 						</div>
 						{#if selectedGoals.length}

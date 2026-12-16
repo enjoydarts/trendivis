@@ -153,7 +153,7 @@
 	{t.backToSearch}
 </a>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{t.importTitle}</h1>
 		<p>{t.description}</p>
@@ -162,7 +162,9 @@
 
 <div class="panel-stack">
 	<section class="panel" aria-labelledby="csv-file-heading">
-		<div class="panel-head"><h2 id="csv-file-heading">{t.file}</h2></div>
+		<div class="panel-head">
+			<h2 id="csv-file-heading" class="research-section-title">{t.file}</h2>
+		</div>
 		<form
 			class="panel-body"
 			method="post"
@@ -280,7 +282,7 @@
 		<section class="panel" aria-labelledby="csv-preview-heading">
 			<div class="panel-head">
 				<div>
-					<h2 id="csv-preview-heading">{t.previewTitle}</h2>
+					<h2 id="csv-preview-heading" class="research-section-title">{t.previewTitle}</h2>
 					<p class="small muted">{preview.label}</p>
 				</div>
 			</div>
@@ -387,7 +389,9 @@
 
 	{#if receipt}
 		<section class="panel" aria-labelledby="csv-receipt-heading">
-			<div class="panel-head"><h2 id="csv-receipt-heading">{t.receipt}</h2></div>
+			<div class="panel-head">
+				<h2 id="csv-receipt-heading" class="research-section-title">{t.receipt}</h2>
+			</div>
 			<div class="panel-body receipt">
 				{#if receipt.counts.new + receipt.counts.corrected === 0}<p>{t.unchangedReceipt}</p>{/if}
 				<dl class="counts">

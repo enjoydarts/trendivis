@@ -34,7 +34,7 @@
 	{t.back}
 </a>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{t.title}</h1>
 		<p>{t.intro}</p>
@@ -43,7 +43,9 @@
 
 <div class="panel-stack">
 	<section class="panel" aria-labelledby="replay-settings">
-		<div class="panel-head"><h2 id="replay-settings">{t.settings}</h2></div>
+		<div class="panel-head">
+			<h2 id="replay-settings" class="research-section-title">{t.settings}</h2>
+		</div>
 		<form method="post" action="?/create" class="panel-body filters">
 			{#if form?.code}<p class="negative form-error" role="alert">{t.errors[form.code]}</p>{/if}
 			<label>{t.session}<input type="date" name="session" value={values.session} required /></label>
@@ -82,7 +84,7 @@
 		{@const frame = data.frame}
 		<section class="panel" aria-labelledby="replay-frame">
 			<div class="panel-head">
-				<h2 id="replay-frame">{t.frame}</h2>
+				<h2 id="replay-frame" class="research-section-title">{t.frame}</h2>
 				<span class="muted">{t.statuses[frame.status]}</span>
 			</div>
 			<dl class="panel-body metrics">
@@ -157,7 +159,9 @@
 	{/if}
 
 	<section class="panel" aria-labelledby="replay-history">
-		<div class="panel-head"><h2 id="replay-history">{t.saved}</h2></div>
+		<div class="panel-head">
+			<h2 id="replay-history" class="research-section-title">{t.saved}</h2>
+		</div>
 		{#if data.recent.length}
 			<ul class="panel-body history">
 				{#each data.recent as item (item.id)}

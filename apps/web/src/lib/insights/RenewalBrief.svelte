@@ -114,12 +114,14 @@
 					)}
 				</p>
 				<p class="market-count">
-					前取引日{item.previousSession ? ` ${item.previousSession}` : ''}と比較できた普通株 {item.compared.toLocaleString()}
-					/ {item.total.toLocaleString()}銘柄
+					比較可能な普通株 {item.compared.toLocaleString()}/{item.total.toLocaleString()}銘柄
+					{#if item.previousSession}
+						· 前取引日 {item.previousSession}{/if}
 					<a
+						aria-label={item.market === 'JP' ? '日本市場の内訳' : '米国市場の内訳'}
 						href={resolve(
 							`/markets?market=${item.market}&snapshotId=${encodeURIComponent(item.snapshotId)}`
-						)}>市場の内訳</a
+						)}>内訳</a
 					>
 				</p>
 			</article>
@@ -228,8 +230,11 @@
 		gap: clamp(12px, 2vw, 24px);
 	}
 	.market-summaries article {
+		border: 1px solid var(--border);
 		border-top: 2px solid var(--brand);
-		padding: 10px 0;
+		border-radius: var(--radius);
+		padding: 14px;
+		background: var(--surface);
 	}
 	.market-label,
 	.market-count,
@@ -253,6 +258,11 @@
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) minmax(170px, 27%);
 		gap: clamp(12px, 3vw, 32px);
+	}
+	@media (max-width: 640px) {
+		.brief-columns {
+			grid-template-columns: minmax(0, 1fr);
+		}
 	}
 	section header {
 		display: flex;
@@ -340,6 +350,12 @@
 		.main-column,
 		.market-summaries {
 			gap: 0.75rem;
+		}
+		.market-summaries article {
+			padding: 9px 12px;
+		}
+		.market-summaries h2 {
+			line-height: 1.35;
 		}
 		.brief-columns {
 			grid-template-columns: 1fr;

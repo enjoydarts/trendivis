@@ -32,10 +32,12 @@
 
 <svelte:head><title>関連記事の取り込み · Trendivis</title></svelte:head>
 <main>
-	<header>
-		<a href={resolve('/market-data')}>市場データ</a>
-		<h1>関連記事の取り込み</h1>
-		<p>Trendivis 用の JSON 配列を確認してから保存します。記事 URL は表示用です。</p>
+	<header class="research-page-header">
+		<div>
+			<a href={resolve('/market-data')}>市場データ</a>
+			<h1>関連記事の取り込み</h1>
+			<p>Trendivis 用の JSON 配列を確認してから保存します。記事 URL は表示用です。</p>
+		</div>
 	</header>
 	{#if result?.imported !== undefined}<p role="status">{result.imported}件を保存しました。</p>{/if}
 	{#if result?.error}<p role="alert">
@@ -54,7 +56,7 @@
 	</form>
 	{#if result?.preview}
 		<section aria-labelledby="preview-heading">
-			<h2 id="preview-heading">保存前の確認 · {rows.length}件</h2>
+			<h2 id="preview-heading" class="research-section-title">保存前の確認 · {rows.length}件</h2>
 			{#if result.errors?.length}<p>{result.errors.length}行は形式エラーのため除外します。</p>
 				<ul>
 					{#each result.errors as issue (issue.index)}<li>

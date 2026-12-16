@@ -39,7 +39,7 @@
 <a class="text-link breadcrumb" href={resolve(marketHref)}
 	><Icon name="back" size={15} />{a.rankings}</a
 >
-<div class="page-heading">
+<div class="research-page-header page-heading">
 	<div>
 		<div class="instrument-heading">
 			<h1>{data.instrument.symbol}</h1>
@@ -94,7 +94,7 @@
 			<section class="panel">
 				<div class="panel-head">
 					<div>
-						<h2>{a.technical}</h2>
+						<h2 class="research-section-title">{a.technical}</h2>
 						<p class="small muted">{t.scoreHint}</p>
 					</div>
 					<span class="small muted numeric">{data.run.strategyVersion}</span>
@@ -158,7 +158,7 @@
 			</section>
 
 			<section class="panel">
-				<div class="panel-head"><h2>{a.events}</h2></div>
+				<div class="panel-head"><h2 class="research-section-title">{a.events}</h2></div>
 				{#if data.events.length}
 					<div class="table-wrap">
 						<table class="table">
@@ -196,7 +196,7 @@
 		<section class="panel">
 			<div class="panel-head">
 				<div>
-					<h2>{a.simulatedResearch}</h2>
+					<h2 class="research-section-title">{a.simulatedResearch}</h2>
 					<p class="small muted">{a.fixtureReviewHint}</p>
 				</div>
 			</div>
@@ -275,7 +275,7 @@
 	</div>
 
 	<section class="panel">
-		<div class="panel-head"><h2>{a.eventsInTest}</h2></div>
+		<div class="panel-head"><h2 class="research-section-title">{a.eventsInTest}</h2></div>
 		{#if data.outcomes.length}
 			<div class="table-wrap">
 				<table class="table">
@@ -312,7 +312,7 @@
 	{#if snapshot}
 		<section class="panel">
 			<div class="panel-head">
-				<h2>{a.snapshot}</h2>
+				<h2 class="research-section-title">{a.snapshot}</h2>
 				<span class="small muted numeric">{snapshot.feature_version}</span>
 			</div>
 			<details class="panel-body">

@@ -3,6 +3,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import Icon from '$lib/components/Icon.svelte';
+	import WorkspaceBrand from '$lib/components/WorkspaceBrand.svelte';
 	import type { Snippet } from 'svelte';
 	import { isResearchTool, type ResearchSection } from './navigation.ts';
 	import './research.css';
@@ -89,13 +90,6 @@
 
 <svelte:window onkeydown={searchShortcut} />
 
-{#snippet brand()}
-	<a class="research-brand" href={resolve('/today')}>
-		<span class="brand-mark" aria-hidden="true"><i></i></span>
-		<span>Trendivis</span>
-	</a>
-{/snippet}
-
 {#snippet primaryNavigation()}
 	{#each items.filter((item) => renewalEnabled || item.section !== 'review') as item (item.section)}
 		<a
@@ -156,7 +150,7 @@
 
 <div class="research-root research-shell" data-research-theme={theme} lang="ja">
 	<aside class="research-sidebar">
-		{@render brand()}
+		<WorkspaceBrand href={resolve('/today')} />
 		<nav class="research-side-nav" aria-label="株式リサーチ">
 			{@render primaryNavigation()}
 			{@render studyLinks()}
@@ -188,7 +182,7 @@
 
 	<div class="research-workspace">
 		<header class="research-topbar">
-			<div class="research-mobile-brand">{@render brand()}</div>
+			<div class="research-mobile-brand"><WorkspaceBrand href={resolve('/today')} /></div>
 			<form class="global-search" action={resolve('/discover')} method="GET" role="search">
 				<input type="hidden" name="market" value="ALL" />
 				<button type="submit" aria-label="銘柄を検索"><Icon name="search" size={21} /></button>
@@ -335,7 +329,7 @@
 	}
 	.research-shell {
 		display: grid;
-		grid-template-columns: clamp(180px, 15.4vw, 222px) minmax(0, 1fr);
+		grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
 		min-height: 100dvh;
 	}
 	.research-sidebar {
@@ -349,57 +343,10 @@
 		border-right: 1px solid var(--border);
 		background: var(--surface);
 	}
-	.research-brand {
-		display: inline-flex;
-		align-items: center;
-		gap: 9px;
-		width: fit-content;
-		min-height: 44px;
-		padding-inline: 7px;
-		color: var(--text);
-		font-size: clamp(23px, 2vw, 29px);
-		font-weight: 780;
-		letter-spacing: -0.06em;
-	}
-	.brand-mark {
-		width: 35px;
-		height: 31px;
-		flex: none;
-		position: relative;
-	}
-	.brand-mark::before,
-	.brand-mark::after {
-		position: absolute;
-		bottom: 2px;
-		content: '';
-		clip-path: polygon(0 100%, 47% 10%, 54% 10%, 100% 100%);
-	}
-	.brand-mark::before {
-		width: 24px;
-		height: 26px;
-		left: 0;
-		background: #59bd9d;
-	}
-	.brand-mark::after {
-		width: 26px;
-		height: 25px;
-		right: 0;
-		background: #117260;
-	}
-	.brand-mark i {
-		position: absolute;
-		z-index: 1;
-		width: 8px;
-		height: 8px;
-		border-radius: 50%;
-		background: #ffb735;
-		top: 0;
-		right: 2px;
-	}
 	.research-side-nav {
 		display: grid;
 		gap: 7px;
-		margin-top: clamp(34px, 6vh, 65px);
+		margin-top: 32px;
 	}
 	.research-side-nav a,
 	.research-side-tools :is(a, button),
@@ -409,7 +356,7 @@
 		align-items: center;
 		padding: 8px 11px;
 		min-height: 46px;
-		border-radius: 11px;
+		border-radius: var(--control-radius);
 		color: var(--muted);
 		font-weight: 640;
 	}
@@ -454,10 +401,10 @@
 		min-width: 0;
 	}
 	.research-topbar {
-		max-width: 1490px;
+		max-width: var(--page-max-width);
 		margin-inline: auto;
 		min-height: 77px;
-		padding: 16px clamp(20px, 2.75vw, 44px) 6px;
+		padding: 16px var(--page-gutter) 6px;
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
@@ -535,9 +482,9 @@
 	}
 	.research-main {
 		min-width: 0;
-		max-width: 1490px;
+		max-width: var(--page-max-width);
 		margin-inline: auto;
-		padding: 20px clamp(20px, 2.75vw, 44px) 48px;
+		padding: 20px var(--page-gutter) 48px;
 	}
 	.research-mobile-brand,
 	.mobile-search,
@@ -617,16 +564,6 @@
 		.research-mobile-brand {
 			display: block;
 		}
-		.research-brand {
-			padding-inline: 0;
-			font-size: 23px;
-			gap: 7px;
-		}
-		.brand-mark {
-			scale: 0.83;
-			margin-right: -3px;
-			transform-origin: left center;
-		}
 		.research-mode {
 			font-size: 11px;
 			padding-inline: 6px;
@@ -645,7 +582,7 @@
 			background: var(--panel-raised);
 		}
 		.research-main {
-			padding: 19px 15px calc(78px + env(safe-area-inset-bottom));
+			padding: 19px var(--page-gutter) calc(78px + env(safe-area-inset-bottom));
 		}
 		.research-bottom-nav {
 			z-index: 5;

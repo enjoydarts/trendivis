@@ -418,7 +418,7 @@
 <svelte:head><title>{t.title} · Trendivis</title></svelte:head>
 
 <div class="connection-page">
-	<header class="page-heading">
+	<header class="page-heading research-page-header">
 		<div>
 			<h1>{t.title}</h1>
 			<p>{t.description}</p>
@@ -427,7 +427,7 @@
 
 	{#if !data.passkeyEnabled}
 		<section class="panel panel-body availability" aria-labelledby="connection-availability">
-			<h2 id="connection-availability">{t.setup}</h2>
+			<h2 id="connection-availability" class="research-section-title">{t.setup}</h2>
 			<p class="muted">{t.setupInstructions}</p>
 			<a
 				class="text-link"
@@ -442,7 +442,7 @@
 		</section>
 	{:else if !data.vaultReady}
 		<section class="panel panel-body availability" aria-labelledby="connection-availability">
-			<h2 id="connection-availability">{t.vaultSetup}</h2>
+			<h2 id="connection-availability" class="research-section-title">{t.vaultSetup}</h2>
 			<p class="muted">{t.vaultInstructions}</p>
 			<a
 				class="text-link"
@@ -464,7 +464,7 @@
 
 		<section class="panel" aria-labelledby="connection-credentials">
 			<div class="panel-head">
-				<h2 id="connection-credentials">{t.credentials}</h2>
+				<h2 id="connection-credentials" class="research-section-title">{t.credentials}</h2>
 				<span class="muted">{configured ? t.configured : t.unconfigured}</span>
 			</div>
 			<div class="panel-body">
@@ -507,7 +507,9 @@
 		</section>
 
 		<section class="panel" aria-labelledby="connection-check">
-			<div class="panel-head"><h2 id="connection-check">{t.checkTitle}</h2></div>
+			<div class="panel-head">
+				<h2 id="connection-check" class="research-section-title">{t.checkTitle}</h2>
+			</div>
 			<div class="panel-body">
 				{#if configured}
 					<form method="post" onsubmit={check}>
@@ -557,7 +559,7 @@
 
 	<section class="panel" aria-labelledby="logo-dev-settings">
 		<div class="panel-head">
-			<h2 id="logo-dev-settings">{t.logoTitle}</h2>
+			<h2 id="logo-dev-settings" class="research-section-title">{t.logoTitle}</h2>
 			<span class="muted">{logoConfig.configured ? t.logoConfigured : t.logoUnconfigured}</span>
 		</div>
 		<div class="panel-body">
@@ -623,7 +625,9 @@
 
 	{#if result}
 		<section class="panel" aria-labelledby="connection-result">
-			<div class="panel-head"><h2 id="connection-result">{t.result}</h2></div>
+			<div class="panel-head">
+				<h2 id="connection-result" class="research-section-title">{t.result}</h2>
+			</div>
 			<div class="panel-body">
 				<dl class="result-grid">
 					<div>

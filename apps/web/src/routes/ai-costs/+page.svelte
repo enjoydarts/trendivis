@@ -55,7 +55,7 @@
 <svelte:head><title>AI利用状況と費用 · Trendivis</title></svelte:head>
 
 <div class="ai-costs-page">
-	<header class="page-heading">
+	<header class="page-heading research-page-header">
 		<div>
 			<h1>AI利用状況と費用</h1>
 			<p>AI分析の費用とAPI呼び出しを、日本時間で確認できます。</p>
@@ -103,7 +103,7 @@
 	<section class="panel section" aria-labelledby="filters-title">
 		<div class="section-heading">
 			<div>
-				<h2 id="filters-title">集計条件</h2>
+				<h2 id="filters-title" class="research-section-title">集計条件</h2>
 				<p>期間と条件を選んで、内訳と明細を絞り込みます。</p>
 			</div>
 		</div>
@@ -153,7 +153,7 @@
 	<section class="panel section" aria-labelledby="breakdown-title">
 		<div class="section-heading">
 			<div>
-				<h2 id="breakdown-title">費用の内訳</h2>
+				<h2 id="breakdown-title" class="research-section-title">費用の内訳</h2>
 				<p>
 					{data.period === 'day' ? '日ごと' : '月ごと'}に{axisLabels[data.axis] ??
 						data.axis}で集計しています。
@@ -196,7 +196,7 @@
 	<section class="panel section" aria-labelledby="calls-title">
 		<div class="section-heading calls-heading">
 			<div>
-				<h2 id="calls-title">API呼び出し明細</h2>
+				<h2 id="calls-title" class="research-section-title">API呼び出し明細</h2>
 				<p>各行から分析結果を開けます。</p>
 			</div>
 			<button class="button" type="button" onclick={download} disabled={!data.ledger.length}>

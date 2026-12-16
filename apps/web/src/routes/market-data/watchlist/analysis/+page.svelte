@@ -198,7 +198,7 @@
 	{t.watchlist}
 </a>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{t.title}</h1>
 		<p>{t.description}</p>
@@ -238,7 +238,7 @@
 	{#if scheduled}
 		<section class="panel" aria-labelledby="watchlist-schedule">
 			<div class="panel-head">
-				<h2 id="watchlist-schedule">{t.schedule}</h2>
+				<h2 id="watchlist-schedule" class="research-section-title">{t.schedule}</h2>
 				<a
 					class="text-link"
 					href={resolve(`/market-data/watchlist/analysis?${params()}`)}
@@ -278,7 +278,7 @@
 	{/if}
 	<section class="panel" aria-labelledby="watchlist-preparation">
 		<div class="panel-head">
-			<h2 id="watchlist-preparation">{t.preparation}</h2>
+			<h2 id="watchlist-preparation" class="research-section-title">{t.preparation}</h2>
 			{#if preparation}
 				<a
 					class="text-link"
@@ -389,7 +389,7 @@
 	{#if run}
 		<section class="panel" aria-labelledby="watchlist-analysis-run">
 			<div class="panel-head">
-				<h2 id="watchlist-analysis-run">{t.run}</h2>
+				<h2 id="watchlist-analysis-run" class="research-section-title">{t.run}</h2>
 				<a
 					class="text-link"
 					href={resolve(`/market-data/watchlist/analysis?${params()}`)}
@@ -438,7 +438,7 @@
 
 	<section class="panel" aria-labelledby="watchlist-ranking">
 		<div class="panel-head">
-			<h2 id="watchlist-ranking">{t.publication}</h2>
+			<h2 id="watchlist-ranking" class="research-section-title">{t.publication}</h2>
 			{#if publication?.stale}<span class="warning small">{t.stale}</span>{/if}
 		</div>
 		{#if publication}
@@ -639,7 +639,7 @@
 
 	<section class="panel" aria-labelledby="watchlist-outcomes">
 		<div class="panel-head">
-			<h2 id="watchlist-outcomes">{t.outcomes.title}</h2>
+			<h2 id="watchlist-outcomes" class="research-section-title">{t.outcomes.title}</h2>
 		</div>
 		<div class="panel-body controls">
 			{#if form?.outcomesError}
@@ -784,7 +784,7 @@
 
 	{#if researchAvailable}<section class="panel" aria-labelledby="watchlist-research">
 			<div class="panel-head">
-				<h2 id="watchlist-research">{t.researchTitle}</h2>
+				<h2 id="watchlist-research" class="research-section-title">{t.researchTitle}</h2>
 				{#if research}<span class="small">{research.enabled ? t.researchOn : t.researchOff}</span
 					>{/if}
 			</div>

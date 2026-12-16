@@ -62,7 +62,7 @@
 			>
 		</nav>
 
-		<header class="page-heading">
+		<header class="page-heading research-page-header">
 			<div class="heading-copy">
 				<p class="eyebrow">{data.context.market === 'JP' ? '日本市場' : '米国市場'}の分析</p>
 				<h1>{data.result?.headline.text ?? '分析の詳細'}</h1>
@@ -85,7 +85,9 @@
 			<div class="section-heading">
 				<div>
 					<p class="eyebrow">分析のまとめ</p>
-					<h2 id="summary-title">{embedded ? data.result.headline.text : '今回の見方'}</h2>
+					<h2 id="summary-title" class="research-section-title">
+						{embedded ? data.result.headline.text : '今回の見方'}
+					</h2>
 				</div>
 				{#if data.publishedAt}<small>公開 {formatDate(data.publishedAt)} JST</small>{/if}
 			</div>
@@ -103,7 +105,7 @@
 			<section class="panel section" aria-labelledby="chart-title">
 				<div class="section-heading">
 					<div>
-						<h2 id="chart-title">分析時の価格履歴</h2>
+						<h2 id="chart-title" class="research-section-title">分析時の価格履歴</h2>
 						<p>分析に使った保存済みの日足データです。</p>
 					</div>
 				</div>
@@ -143,7 +145,7 @@
 			{:else}
 				<div class="section-heading">
 					<div>
-						<h2 id="observations-title">観測したこと</h2>
+						<h2 id="observations-title" class="research-section-title">観測したこと</h2>
 						<p>数値から確認できる状態と、その一般的な読み方です。</p>
 					</div>
 				</div>
@@ -197,7 +199,7 @@
 		<section class="panel result-state" aria-live="polite">
 			<div class="state-icon" aria-hidden="true">{data.error ? '!' : '…'}</div>
 			<div>
-				<h2>
+				<h2 class="research-section-title">
 					{data.error
 						? '分析を完了できませんでした'
 						: data.status === 'queued' || data.status === 'running'
@@ -288,7 +290,7 @@
 				><span aria-hidden="true">⌄</span></summary
 			>
 			<div class="previous-body">
-				<h2>{data.previous.headline ?? '前回の結果は未公開'}</h2>
+				<h2 class="research-section-title">{data.previous.headline ?? '前回の結果は未公開'}</h2>
 				{#if data.previous.model}<p>使用モデル · {data.previous.model}</p>{/if}
 				{#if data.previous.summary}<p>{data.previous.summary}</p>{/if}
 				<a href={resolve('/analyses/[id]', { id: data.previous.id })}>前回の根拠と費用を見る →</a>
@@ -300,7 +302,7 @@
 		<section class="panel section" aria-labelledby="calls-title">
 			<div class="section-heading">
 				<div>
-					<h2 id="calls-title">API呼び出し</h2>
+					<h2 id="calls-title" class="research-section-title">API呼び出し</h2>
 					<p>この分析に関連する実行と費用です。</p>
 				</div>
 				<a href={resolve('/ai-costs')}>利用状況と費用を見る →</a>
@@ -323,7 +325,7 @@
 		<section class="panel section rerun-section" aria-labelledby="rerun-title">
 			<div class="section-heading">
 				<div>
-					<h2 id="rerun-title">同じデータで再分析</h2>
+					<h2 id="rerun-title" class="research-section-title">同じデータで再分析</h2>
 					<p>新しい実行として保存します。許可された接続と予算がある場合、費用が発生します。</p>
 				</div>
 			</div>

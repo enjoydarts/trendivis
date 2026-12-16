@@ -46,6 +46,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const deny = (status: number, code: string, message: string) =>
 		secureResponse(api ? apiError(status, code, message) : new Response(message, { status }));
 	const env = event.platform?.env;
+	const renewal = env?.RENEWAL_HOME === 'enabled';
 	const privateMode = env?.INSIGHTS_MODE === 'private';
 	const insightsPath =
 		isInsightsPath(url.pathname) ||
@@ -96,7 +97,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const privateOwner =
 		privateAnalysisOwner ||
 		privateCsvOwner ||
-		(isPrivateMarketOperationsOwnerPath(request.method, url) &&
+		(isPrivateMarketOperationsOwnerPath(request.method, url, renewal) &&
 			(url.pathname !== '/connections' || authOrigin !== null));
 	if (privateOwner && !authOrigin)
 		return deny(403, 'authentication_required', 'Passkey sign-in required');
@@ -147,7 +148,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 		if (!event.locals.passkeySession && !isPublicAuthRequest(request.method, url.pathname)) {
 			if (api) return deny(401, 'authentication_required', 'Sign in to continue');
 			const target =
-				privateOwner || insightsPath ? privateOwnerPageTarget(url.pathname + url.search) : null;
+				privateOwner || insightsPath
+					? privateOwnerPageTarget(url.pathname + url.search, renewal)
+					: null;
 			const location = target ? `/login?${new URLSearchParams({ returnTo: target })}` : '/login';
 			return secureResponse(new Response(null, { status: 303, headers: { location } }));
 		}

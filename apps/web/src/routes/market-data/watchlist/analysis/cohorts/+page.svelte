@@ -117,7 +117,7 @@
 	<Icon name="back" size={15} />
 	{t.back}
 </a>
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{t.title}</h1>
 		<p>{privateData ? t.privateDescription : t.description}</p>
@@ -126,7 +126,9 @@
 
 <div class="panel-stack">
 	<section class="panel" aria-labelledby="comparison-settings">
-		<div class="panel-head"><h2 id="comparison-settings">{t.settings}</h2></div>
+		<div class="panel-head">
+			<h2 id="comparison-settings" class="research-section-title">{t.settings}</h2>
+		</div>
 		<form method="post" action="?/run" class="panel-body filters">
 			{#if compareForm?.code}
 				<p class="negative form-error" role="alert">{t.errors[compareForm.code]}</p>
@@ -188,7 +190,9 @@
 	</section>
 
 	<section class="panel" aria-labelledby="comparison-results">
-		<div class="panel-head"><h2 id="comparison-results">{t.results}</h2></div>
+		<div class="panel-head">
+			<h2 id="comparison-results" class="research-section-title">{t.results}</h2>
+		</div>
 		{#if report}
 			<p class="panel-body cutoff muted small">
 				{t.asOfCaption}
@@ -308,7 +312,7 @@
 		<section class="panel" id="holdout" aria-labelledby="holdout-title">
 			<div class="panel-head">
 				<div>
-					<h2 id="holdout-title">{h.title}</h2>
+					<h2 id="holdout-title" class="research-section-title">{h.title}</h2>
 					<p class="muted small">{h.description}</p>
 				</div>
 			</div>
@@ -393,7 +397,9 @@
 		{/if}
 		{#if data.savedHoldouts?.items.length || data.holdoutBefore}
 			<section class="panel" id="saved-holdouts" aria-labelledby="saved-holdout-title">
-				<div class="panel-head"><h2 id="saved-holdout-title">{h.saved}</h2></div>
+				<div class="panel-head">
+					<h2 id="saved-holdout-title" class="research-section-title">{h.saved}</h2>
+				</div>
 				<!-- Give keyboard users a focus target for the horizontal scroll area. -->
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 				<div class="table-wrap saved-holdout-table" role="region" aria-label={h.pages} tabindex="0">
@@ -455,7 +461,9 @@
 
 	{#if report}
 		<section class="panel" id="walk-forward" aria-labelledby="walk-forward-title">
-			<div class="panel-head"><h2 id="walk-forward-title">{wf.title}</h2></div>
+			<div class="panel-head">
+				<h2 id="walk-forward-title" class="research-section-title">{wf.title}</h2>
+			</div>
 			<div class="panel-body walk-forward-controls">
 				<p>{wf.description}</p>
 				<p class="muted">{wf.cadence}</p>
@@ -498,7 +506,9 @@
 	{/if}
 
 	<section class="panel" aria-labelledby="comparison-saved">
-		<div class="panel-head"><h2 id="comparison-saved">{t.saved}</h2></div>
+		<div class="panel-head">
+			<h2 id="comparison-saved" class="research-section-title">{t.saved}</h2>
+		</div>
 		{#if data.saved.length}
 			<ul class="saved">
 				{#each data.saved as item (item.id)}

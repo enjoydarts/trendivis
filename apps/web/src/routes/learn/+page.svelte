@@ -44,23 +44,25 @@
 </svelte:head>
 
 <div class="learn-page">
-	<header class="page-heading">
+	<header class="page-heading research-page-header">
 		<div>
 			<h1>学習ガイド</h1>
 			<p>ローソク足や指標の読み方を、例題と実際の株価チャートで学べます。</p>
 		</div>
-		{#if companyId}
-			<a class="button" href={resolve(`/companies/${companyId}${chartSection}`)}
-				>見ていた銘柄に戻る</a
-			>
-		{:else}
-			<a class="button" href={resolve('/discover')}>練習する銘柄を探す</a>
-		{/if}
+		<div class="research-page-actions">
+			{#if companyId}
+				<a class="button" href={resolve(`/companies/${companyId}${chartSection}`)}
+					>見ていた銘柄に戻る</a
+				>
+			{:else}
+				<a class="button" href={resolve('/discover')}>練習する銘柄を探す</a>
+			{/if}
+		</div>
 	</header>
 
 	<div class="learn-layout">
 		<nav class="panel contents" aria-labelledby="contents-title">
-			<h2 id="contents-title">目次</h2>
+			<h2 id="contents-title" class="research-section-title">目次</h2>
 			{#each topicsWithLessons as topic (topic.title)}
 				<div class="topic">
 					<h3>{topic.title}</h3>
@@ -76,7 +78,7 @@
 		<div class="lessons">
 			{#each topicsWithLessons as topic (topic.title)}
 				<section class="lesson-group" aria-labelledby={`group-${topic.lessons[0]?.id}`}>
-					<h2 id={`group-${topic.lessons[0]?.id}`}>{topic.title}</h2>
+					<h2 class="research-section-title" id={`group-${topic.lessons[0]?.id}`}>{topic.title}</h2>
 					{#each topic.lessons as lesson (lesson.id)}
 						<article class="panel lesson" id={lesson.id} aria-labelledby={`title-${lesson.id}`}>
 							{#each [...new Set([lesson.link, ...(aliases[lesson.id] ?? [])])] as alias (alias)}

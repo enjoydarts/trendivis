@@ -54,7 +54,7 @@
 	{t.back}
 </a>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{t.title}</h1>
 		<p>{t.description}</p>
@@ -77,7 +77,7 @@
 <div class="panel-stack">
 	<section class="panel" aria-labelledby="topix-readiness">
 		<div class="panel-head">
-			<h2 id="topix-readiness">{t.readiness}</h2>
+			<h2 id="topix-readiness" class="research-section-title">{t.readiness}</h2>
 			<span class="small muted">{t.nativeReadiness}</span>
 		</div>
 		<div class="panel-body section-body">
@@ -124,7 +124,7 @@
 
 	<section class="panel" aria-labelledby="topix-plan">
 		<div class="panel-head">
-			<h2 id="topix-plan">{t.plan}</h2>
+			<h2 id="topix-plan" class="research-section-title">{t.plan}</h2>
 			<span class="small muted">{t.mode} · <strong>{t.modes[data.mode]}</strong></span>
 		</div>
 		<div class="panel-body section-body">

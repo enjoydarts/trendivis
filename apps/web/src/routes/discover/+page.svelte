@@ -254,7 +254,7 @@
 
 {#if data.changes}
 	<div class="discover-page">
-		<header class="page-heading">
+		<header class="page-heading research-page-header">
 			<div>
 				<h1>今日の変化</h1>
 				<a href={resolve('/discover')}>目的から探す・条件検索</a>
@@ -271,7 +271,7 @@
 				{edition.compared} / {edition.total} 銘柄
 			</p>
 		{/each}
-		<form method="GET" action={resolve('/discover')}>
+		<form method="GET" action={resolve('/discover')} class="research-filter-controls">
 			<input type="hidden" name="view" value="changes" />
 			<input type="hidden" name="market" value={market} />
 			{#if page.url.searchParams.get('snapshotId')}<input
@@ -332,7 +332,7 @@
 	</div>
 {:else}
 	<div class="discover-page">
-		<header class="page-heading">
+		<header class="page-heading research-page-header">
 			<div>
 				<h1>銘柄を探す</h1>
 				<p>目的を選ぶと、条件と根拠を確認できます。</p>
@@ -357,7 +357,7 @@
 				· 「{filters.q}」で検索中{/if}
 		</p>
 
-		<form method="GET" action={resolve('/discover')} class="filters">
+		<form method="GET" action={resolve('/discover')} class="filters research-filter-controls">
 			<input type="hidden" name="market" value={market} />
 			{#if preset}<input type="hidden" name="preset" value={preset} />{/if}
 			{#each ['snapshotJP', 'snapshotUS'] as name (name)}
@@ -664,6 +664,19 @@
 		border-top: 1px solid var(--border);
 		padding: 12px 0;
 	}
+	.change-list li > a {
+		color: var(--brand);
+		font-weight: 650;
+	}
+	.discover-page > form:not(.filters) {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: end;
+		gap: 10px;
+	}
+	.discover-page > form:not(.filters) label {
+		flex: 1 1 220px;
+	}
 	.discover-page {
 		max-width: 1280px;
 		margin-inline: auto;
@@ -679,6 +692,12 @@
 	.page-heading p {
 		margin-top: 8px;
 		color: var(--muted);
+	}
+	.page-heading > div {
+		min-width: 0;
+	}
+	.page-heading > div > a {
+		color: var(--brand);
 	}
 	.filters {
 		display: grid;

@@ -77,7 +77,7 @@
 <svelte:head><title>{t.manage} · Trendivis</title></svelte:head>
 
 <div class="passkey-page">
-	<div class="page-heading">
+	<div class="page-heading research-page-header">
 		<h1>{t.manage}</h1>
 		<button
 			class="button"
@@ -89,7 +89,9 @@
 		</button>
 	</div>
 	<section class="panel" aria-labelledby="registered-passkeys">
-		<div class="panel-head"><h2 id="registered-passkeys">{t.registered}</h2></div>
+		<div class="panel-head">
+			<h2 id="registered-passkeys" class="research-section-title">{t.registered}</h2>
+		</div>
 		<ul class="passkey-list">
 			{#each data.credentials as credential (credential.id)}
 				{@const name = credential.label || t.passkey}
@@ -122,7 +124,7 @@
 	<section class="panel panel-body" aria-labelledby="passkey-action">
 		{#if data.fresh}
 			<form class="passkey-form" method="post" onsubmit={add}>
-				<h2 id="passkey-action">{t.add}</h2>
+				<h2 id="passkey-action" class="research-section-title">{t.add}</h2>
 				<p class="muted">{t.addDescription}</p>
 				<label class="passkey-field">
 					{t.label}
@@ -132,7 +134,7 @@
 			</form>
 		{:else}
 			<div class="passkey-form">
-				<h2 id="passkey-action">{t.refresh}</h2>
+				<h2 id="passkey-action" class="research-section-title">{t.refresh}</h2>
 				<p class="muted" id="verify-passkey">{t.refreshDescription}</p>
 				<button
 					class="button primary"

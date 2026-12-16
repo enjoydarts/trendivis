@@ -25,7 +25,7 @@
 
 <svelte:head><title>{t.signals} · Trendivis</title></svelte:head>
 
-<div class="page-heading">
+<div class="research-page-header page-heading">
 	<div>
 		<h1>{t.signals}</h1>
 		<p>{t.listHint}</p>
@@ -33,7 +33,9 @@
 </div>
 
 <section class="panel filter-panel">
-	<div class="panel-head"><h2><Icon name="filter" size={17} />{t.filters}</h2></div>
+	<div class="panel-head">
+		<h2 class="research-section-title"><Icon name="filter" size={17} />{t.filters}</h2>
+	</div>
 	<form method="GET" action={resolve('/signals')} class="panel-body filter-form">
 		<label
 			>{t.market}
@@ -76,7 +78,7 @@
 				checked={list.filters.strong}
 			/>{t.strongOnly}</label
 		>
-		<div class="filter-actions">
+		<div class="filter-actions research-page-actions">
 			<button class="button primary">{t.apply}</button><a
 				class="text-link"
 				href={resolve('/signals')}>{t.reset}</a

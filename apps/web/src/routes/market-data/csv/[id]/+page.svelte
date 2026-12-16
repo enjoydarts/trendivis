@@ -46,7 +46,7 @@
 	<Icon name="back" size={16} />
 	{t.backToSearch}
 </a>
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{instrument.symbol}</h1>
 		<p>{t.ownerSource} · {t.bases[history.metadata.basis]} · {instrument.currency}</p>
@@ -54,7 +54,9 @@
 </div>
 
 <section class="panel csv-history" aria-labelledby="csv-history-heading">
-	<div class="panel-head"><h2 id="csv-history-heading">{t.history}</h2></div>
+	<div class="panel-head">
+		<h2 id="csv-history-heading" class="research-section-title">{t.history}</h2>
+	</div>
 	<div class="panel-body history-body">
 		<CsvDatasetDetails metadata={history.metadata} {locale} />
 		<dl class="observed">

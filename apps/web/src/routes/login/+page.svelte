@@ -68,8 +68,8 @@
 
 <svelte:head><title>{title} · Trendivis</title></svelte:head>
 
-<section class="login-card" aria-labelledby="login-title">
-	<header class="login-heading">
+<section class="login-card panel" aria-labelledby="login-title">
+	<header class="login-heading research-page-header">
 		<div class="login-icon"><Icon name="lock" size={23} /></div>
 		<h1 id="login-title">{title}</h1>
 		<p>{data.needsSetup ? local.setupDescription : t.signInDescription}</p>
@@ -78,7 +78,12 @@
 	{#if data.needsSetup && !data.setupAvailable}
 		<p class="setup-unavailable">{t.setupUnavailable}</p>
 	{:else}
-		<form class="login-form" method="post" autocomplete="off" onsubmit={submit}>
+		<form
+			class="login-form research-filter-controls"
+			method="post"
+			autocomplete="off"
+			onsubmit={submit}
+		>
 			{#if data.needsSetup}
 				<div class="login-field">
 					<label for="setup-key">{t.setupKey}</label>
@@ -106,7 +111,7 @@
 				</div>
 			{/if}
 			<button
-				class="login-submit"
+				class="login-submit button primary"
 				type="submit"
 				disabled={!ready || pending || (data.needsSetup && !setupKey.trim())}
 			>
@@ -136,9 +141,9 @@
 		min-width: 0;
 		padding: clamp(22px, 5vw, 40px);
 		border: 1px solid var(--border);
-		border-radius: 20px;
+		border-radius: var(--radius);
 		background: var(--surface);
-		box-shadow: 0 18px 48px color-mix(in srgb, var(--text) 8%, transparent);
+		box-shadow: var(--research-shadow);
 	}
 	.login-heading {
 		display: grid;
@@ -151,7 +156,7 @@
 		width: 48px;
 		height: 48px;
 		margin-block-end: 5px;
-		border-radius: 14px;
+		border-radius: var(--radius);
 		background: var(--brand-soft);
 		color: var(--selected-text);
 	}
@@ -188,7 +193,7 @@
 		min-height: 48px;
 		padding: 10px 12px;
 		border: 1px solid var(--border);
-		border-radius: 9px;
+		border-radius: var(--control-radius);
 		background: var(--bg);
 		font-size: 16px;
 	}
@@ -209,7 +214,7 @@
 		margin-block-start: 2px;
 		padding: 10px 14px;
 		border: 1px solid transparent;
-		border-radius: 9px;
+		border-radius: var(--control-radius);
 		background: var(--brand);
 		color: var(--on-brand);
 		font-size: 15px;
@@ -243,7 +248,7 @@
 	.setup-unavailable {
 		padding: 14px;
 		border: 1px solid var(--border);
-		border-radius: 9px;
+		border-radius: var(--control-radius);
 		background: var(--bg);
 		color: var(--muted);
 	}

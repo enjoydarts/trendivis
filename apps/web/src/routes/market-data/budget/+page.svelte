@@ -36,7 +36,7 @@
 
 <svelte:head><title>{market.budgetSettings} · Trendivis</title></svelte:head>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{market.budgetSettings}</h1>
 		<p>{t.hint}</p>
@@ -51,7 +51,9 @@
 	{#each data.policies as entry (entry.provider)}
 		<section class="panel" aria-labelledby={`budget-${entry.provider}`}>
 			<div class="panel-head">
-				<h2 id={`budget-${entry.provider}`}>{providerNames[entry.provider]}</h2>
+				<h2 id={`budget-${entry.provider}`} class="research-section-title">
+					{providerNames[entry.provider]}
+				</h2>
 			</div>
 			<form class="panel-body" method="post">
 				<input type="hidden" name="provider" value={entry.provider} />

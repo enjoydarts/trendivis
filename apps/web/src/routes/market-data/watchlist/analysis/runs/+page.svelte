@@ -74,7 +74,7 @@
 	{t.back}
 </a>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<h1>{t.title}</h1>
 	<a class="text-link" href={resolve('/market-data')}>{t.marketData}</a>
 </div>
@@ -90,7 +90,7 @@
 <div class="panel-stack">
 	<section class="panel" aria-labelledby="run-publication">
 		<div class="panel-head">
-			<h2 id="run-publication">{t.publication}</h2>
+			<h2 id="run-publication" class="research-section-title">{t.publication}</h2>
 			{#if journal.publication}
 				{@const publication = journal.publication}
 				<a class="button" href={resolve(rankingPath(publication.runKey, publication.sessionDate))}
@@ -119,7 +119,7 @@
 
 	<section class="panel" aria-labelledby="run-list">
 		<div class="panel-head">
-			<h2 id="run-list">{t.recent}</h2>
+			<h2 id="run-list" class="research-section-title">{t.recent}</h2>
 		</div>
 		<form class="panel-body actions" method="get" action={resolve(route)}>
 			{#if data.selected.runKey}
@@ -211,7 +211,7 @@
 		{@const run = detail.run}
 		<section class="panel" aria-labelledby="run-detail">
 			<div class="panel-head">
-				<h2 id="run-detail">{t.details}</h2>
+				<h2 id="run-detail" class="research-section-title">{t.details}</h2>
 				<div class="actions">
 					{#if run.status === 'complete' && run.publishedAt}
 						<a class="button" href={resolve(rankingPath(run.runKey, run.sessionDate))}

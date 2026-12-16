@@ -29,7 +29,7 @@
 	{t.title}
 </a>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{instrument.symbol}</h1>
 		<p>
@@ -41,7 +41,7 @@
 
 <section class="panel market-metadata" aria-labelledby="market-data-source">
 	<div class="panel-head">
-		<h2 id="market-data-source">{t.detail}</h2>
+		<h2 id="market-data-source" class="research-section-title">{t.detail}</h2>
 	</div>
 	<div class="panel-body">
 		<dl class="metrics">
@@ -91,7 +91,7 @@
 
 <section class="panel analysis-input" aria-labelledby="market-analysis-input">
 	<div class="panel-head">
-		<h2 id="market-analysis-input">{t.analysisInputs}</h2>
+		<h2 id="market-analysis-input" class="research-section-title">{t.analysisInputs}</h2>
 	</div>
 	<div class="panel-body">
 		<p class="small muted">

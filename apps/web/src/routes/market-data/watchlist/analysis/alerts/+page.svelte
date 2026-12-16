@@ -61,7 +61,7 @@
 	{t.back}
 </a>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{t.title}</h1>
 		<p>{t.description}</p>
@@ -82,7 +82,7 @@
 	<div class="panel-stack">
 		<section class="panel" aria-labelledby="alert-settings">
 			<div class="panel-head">
-				<h2 id="alert-settings">{t.settings}</h2>
+				<h2 id="alert-settings" class="research-section-title">{t.settings}</h2>
 				<span class="small muted">{journal.enabled ? t.enabled : t.disabled}</span>
 			</div>
 			<div class="panel-body controls">
@@ -133,7 +133,7 @@
 
 		<section class="panel" aria-labelledby="alert-history">
 			<div class="panel-head history-head">
-				<h2 id="alert-history">{t.journal}</h2>
+				<h2 id="alert-history" class="research-section-title">{t.journal}</h2>
 				<div class="actions">
 					<a class="button" href={resolve(historyPath(data.cursor))} data-sveltekit-reload>
 						{t.refresh}

@@ -100,7 +100,7 @@
 
 <svelte:head><title>{t.title} · Trendivis</title></svelte:head>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{t.title}</h1>
 		<p>{t.description}</p>
@@ -121,7 +121,7 @@
 
 <div class="watchlist-layout">
 	<section class="panel" aria-labelledby="watchlist-add">
-		<div class="panel-head"><h2 id="watchlist-add">{t.add}</h2></div>
+		<div class="panel-head"><h2 id="watchlist-add" class="research-section-title">{t.add}</h2></div>
 		<form class="panel-body add-form" method="post" action="?/add">
 			<label>
 				{market.provider}
@@ -150,7 +150,9 @@
 	</section>
 
 	<section class="panel" aria-labelledby="watchlist-entries">
-		<div class="panel-head"><h2 id="watchlist-entries">{t.entries}</h2></div>
+		<div class="panel-head">
+			<h2 id="watchlist-entries" class="research-section-title">{t.entries}</h2>
+		</div>
 		{#if data.entries.length}
 			<div class="table-wrap">
 				<table class="table" aria-labelledby="watchlist-entries">
@@ -202,7 +204,9 @@
 </div>
 
 <section class="panel scan-history" aria-labelledby="watchlist-scans">
-	<div class="panel-head"><h2 id="watchlist-scans">{t.scans}</h2></div>
+	<div class="panel-head">
+		<h2 id="watchlist-scans" class="research-section-title">{t.scans}</h2>
+	</div>
 	{#if data.scans.length}
 		<div class="table-wrap">
 			<table class="table" aria-labelledby="watchlist-scans">

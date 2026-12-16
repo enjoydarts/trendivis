@@ -1,25 +1,77 @@
-:root {
-	--bg: #f4f7fa;
+:root,
+.research-root {
+	color-scheme: light;
+	--bg: #f4f7f6;
 	--surface: #fff;
-	--text: #101e32;
-	--muted: #50647a;
-	--border: #d8e1ea;
-	--brand: #087f75;
-	--brand-bright: #2dd4bf;
-	--positive: #087f75;
-	--negative: #b4233c;
-	--warning: #92600c;
+	--text: #172f33;
+	--muted: #506a6c;
+	--border: #dce6e2;
+	--brand: #08795f;
+	--brand-soft: #e0f2eb;
+	--positive: #08795f;
+	--negative: #b6442d;
+	--warning: #8b580e;
+	--selected-text: #07664f;
+	--on-brand: #fff;
+	--panel-raised: #eef4f2;
+	--warn-soft: #fff4e4;
+	--chart-a: #ab610e;
+	--chart-b: #5f55bb;
+	--chart-c: #206398;
 	--radius: 12px;
+	--research-shadow: 0 2px 4px rgb(22 49 46 / 4%);
+	--research-jp: #e1f4ed;
+	--research-us: #e6f0fb;
+	--research-tabs: #e7eeeb;
+	--research-up: #1c9e7c;
+	--research-flat: #aabfbd;
+	--research-down: #ed9179;
+	--research-inverse-soft: #fae9e2;
 	--font: system-ui, -apple-system, 'Noto Sans JP', sans-serif;
+	--mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+	--brand-bright: #2dd4bf;
+	--control-radius: 9px;
+	--control-height: 44px;
+	--page-max-width: 1490px;
+	--page-gutter: clamp(20px, 2.75vw, 44px);
+	--sidebar-width: clamp(180px, 15.4vw, 222px);
+	--page-heading-size: clamp(25px, 2.35vw, 34px);
+	--section-heading-size: clamp(16px, 1.7vw, 20px);
 }
-[data-theme='dark'] {
-	--bg: #0b1422;
-	--surface: #101e32;
-	--text: #f1f5f9;
-	--muted: #a5b8cc;
-	--border: #293b50;
-	--brand: #2dd4bf;
-	--positive: #5eead4;
-	--negative: #fda4af;
-	--warning: #fcd34d;
+
+:root[data-theme='dark'],
+.research-root[data-research-theme='dark'] {
+	color-scheme: dark;
+	--bg: #101e22;
+	--surface: #17282c;
+	--text: #e9f4f0;
+	--muted: #adc4c2;
+	--border: #32474a;
+	--brand: #71d7b8;
+	--brand-soft: #24473f;
+	--positive: #71d7b8;
+	--negative: #ffac99;
+	--warning: #ffd28d;
+	--selected-text: #9beacc;
+	--on-brand: #122e28;
+	--panel-raised: #223639;
+	--warn-soft: #453728;
+	--chart-a: #f4bb72;
+	--chart-b: #bcadfa;
+	--chart-c: #7fc9fe;
+	--research-shadow: 0 2px 4px rgb(0 0 0 / 12%);
+	--research-jp: #213e37;
+	--research-us: #233847;
+	--research-tabs: #223639;
+	--research-up: #40ae92;
+	--research-flat: #728c8b;
+	--research-down: #d68170;
+	--research-inverse-soft: #4b302d;
+}
+
+@media (max-width: 767px) {
+	:root,
+	.research-root {
+		--page-gutter: 15px;
+	}
 }

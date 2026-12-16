@@ -9,22 +9,24 @@
 
 <svelte:head><title>{item.name}の振り返り · Trendivis</title></svelte:head>
 <div class="review-detail">
-	<header>
-		<a href={resolve('/review')}>振り返り一覧</a>
-		<h1>{item.name} <small>{item.symbol}</small></h1>
-		<p>{item.market === 'JP' ? '日本' : '米国'} · {item.anchorSession} 時点の観察</p>
+	<header class="research-page-header">
+		<div>
+			<a href={resolve('/review')}>振り返り一覧</a>
+			<h1>{item.name} <small>{item.symbol}</small></h1>
+			<p>{item.market === 'JP' ? '日本' : '米国'} · {item.anchorSession} 時点の観察</p>
+		</div>
 	</header>
 	{#if data.saved}<p role="status">
 			観察を保存しました。次の判定日は {item.results[0]?.dueSession} です。
 		</p>{/if}
 	{#if form?.message}<p role="alert">{form.message}</p>{/if}
 	<section aria-labelledby="question">
-		<h2 id="question">確かめたかったこと</h2>
+		<h2 id="question" class="research-section-title">確かめたかったこと</h2>
 		<p>{item.question}</p>
 		<a href={resolve(item.evidenceUrl)}>当時の根拠とチャートを開く</a>
 	</section>
 	<section aria-labelledby="results">
-		<h2 id="results">期限ごとの結果</h2>
+		<h2 id="results" class="research-section-title">期限ごとの結果</h2>
 		{#each item.results as result (result.id)}
 			<article>
 				<h3>{result.horizon}取引日後 · {result.dueSession}</h3>
@@ -97,12 +99,12 @@
 		{/if}
 	</section>
 	<section>
-		<h2>振り返りメモ</h2>
+		<h2 class="research-section-title">振り返りメモ</h2>
 		{#if item.status === 'archived'}
 			<p>観察は終了しました。</p>
 			<p>{item.note ?? ''}</p>
 		{:else}
-			<form method="POST" action="?/change" use:enhance>
+			<form class="research-filter-controls" method="POST" action="?/change" use:enhance>
 				<input type="hidden" name="version" value={item.version} />
 				<label for="review-note">本人用メモ</label>
 				<textarea id="review-note" name="note" maxlength="1000" value={item.note ?? ''}></textarea>

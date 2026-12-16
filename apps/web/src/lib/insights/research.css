@@ -1,74 +1,11 @@
 .research-root {
-	color-scheme: light;
-	--bg: #f4f7f6;
-	--surface: #fff;
-	--text: #172f33;
-	--muted: #506a6c;
-	--border: #dce6e2;
-	--brand: #08795f;
-	--brand-soft: #e0f2eb;
-	--positive: #08795f;
-	--negative: #b6442d;
-	--warning: #8b580e;
-	--selected-text: #07664f;
-	--on-brand: #fff;
-	--panel-raised: #eef4f2;
-	--warn-soft: #fff4e4;
-	--chart-a: #ab610e;
-	--chart-b: #5f55bb;
-	--chart-c: #206398;
-	--radius: 18px;
-	--research-shadow: 0 2px 4px rgb(22 49 46 / 4%);
-	--research-jp: #e1f4ed;
-	--research-us: #e6f0fb;
-	--research-tabs: #e7eeeb;
-	--research-up: #1c9e7c;
-	--research-flat: #aabfbd;
-	--research-down: #ed9179;
-	--research-inverse-soft: #fae9e2;
 	color: var(--text);
 	background: var(--bg);
 	font: 14px/1.55 var(--font);
 }
 
-.research-root[data-research-theme='dark'] {
-	color-scheme: dark;
-	--bg: #101e22;
-	--surface: #17282c;
-	--text: #e9f4f0;
-	--muted: #adc4c2;
-	--border: #32474a;
-	--brand: #71d7b8;
-	--brand-soft: #24473f;
-	--positive: #71d7b8;
-	--negative: #ffac99;
-	--warning: #ffd28d;
-	--selected-text: #9beacc;
-	--on-brand: #122e28;
-	--panel-raised: #223639;
-	--warn-soft: #453728;
-	--chart-a: #f4bb72;
-	--chart-b: #bcadfa;
-	--chart-c: #7fc9fe;
-	--research-shadow: 0 2px 4px rgb(0 0 0 / 12%);
-	--research-jp: #213e37;
-	--research-us: #233847;
-	--research-tabs: #223639;
-	--research-up: #40ae92;
-	--research-flat: #728c8b;
-	--research-down: #d68170;
-	--research-inverse-soft: #4b302d;
-}
-
-.research-root .button.primary {
-	background: var(--brand);
-	border-color: var(--brand);
-	color: var(--on-brand);
-}
-
 /* Existing dashboard tools rendered inside the Research workspace. */
 .research-tools {
-	--radius: 16px;
 	min-width: 0;
 	color: var(--text);
 }
@@ -85,7 +22,7 @@
 }
 
 .research-tools h2 {
-	font-size: 16px;
+	font-size: var(--section-heading-size);
 	font-weight: 720;
 }
 
@@ -108,7 +45,6 @@
 	border-color: var(--border);
 	border-radius: var(--radius);
 	background: var(--surface);
-	box-shadow: var(--research-shadow);
 }
 
 .research-tools .panel-head {
@@ -147,9 +83,9 @@
 
 .research-tools :is(input:not([type='checkbox']):not([type='radio']), select, textarea) {
 	max-width: 100%;
-	min-height: 42px;
+	min-height: var(--control-height);
 	border: 1px solid var(--border);
-	border-radius: 9px;
+	border-radius: var(--control-radius);
 	background: var(--surface);
 	color: var(--text);
 }
@@ -160,7 +96,7 @@
 }
 
 .research-tools :is(.button, .icon-button) {
-	border-radius: 9px;
+	border-radius: var(--control-radius);
 }
 
 .research-tools .status-message {

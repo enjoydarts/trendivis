@@ -36,7 +36,7 @@
 <a class="text-link breadcrumb" href={resolve(`/signals?market=${signal.instrument.market}`)}
 	><Icon name="back" size={15} />{t.backToSignals}</a
 >
-<div class="page-heading detail-heading">
+<div class="research-page-header page-heading detail-heading">
 	<div>
 		<div class="details-title">
 			<h1>{signal.instrument.symbol}</h1>
@@ -75,7 +75,7 @@
 		<section class="panel">
 			<div class="panel-head">
 				<div>
-					<h2>{t.outcome}</h2>
+					<h2 class="research-section-title">{t.outcome}</h2>
 					<p class="muted small">{t.outcomeHint}</p>
 				</div>
 			</div>
@@ -115,7 +115,7 @@
 		</section>
 
 		<section class="panel">
-			<div class="panel-head"><h2>{t.backtest}</h2></div>
+			<div class="panel-head"><h2 class="research-section-title">{t.backtest}</h2></div>
 			<dl class="panel-body summary">
 				<div>
 					<dt>{t.samples}</dt>
@@ -175,7 +175,7 @@
 	<aside class="panel-stack">
 		<section class="panel">
 			<div class="panel-head">
-				<h2>{t.scoreBreakdown}</h2>
+				<h2 class="research-section-title">{t.scoreBreakdown}</h2>
 				<span class="rule-label numeric" title={t.rule}>{signal.ruleVersion}</span>
 			</div>
 			<div class="panel-body">
@@ -229,7 +229,7 @@
 		<section class="panel">
 			<div class="panel-head">
 				<div>
-					<h2>{t.notification}</h2>
+					<h2 class="research-section-title">{t.notification}</h2>
 					<p class="small muted">{t.previewHint}</p>
 				</div>
 			</div>
@@ -266,7 +266,7 @@
 		</section>
 
 		<section class="panel">
-			<div class="panel-head"><h2>{t.dataQuality}</h2></div>
+			<div class="panel-head"><h2 class="research-section-title">{t.dataQuality}</h2></div>
 			<div class="panel-body">
 				<p class="positive">{t.ready}</p>
 				<p class="muted small revision">{signal.revision}</p>

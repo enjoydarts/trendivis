@@ -54,7 +54,7 @@
 	{t.back}
 </a>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{t.title}</h1>
 		<p>{t.description}</p>
@@ -71,7 +71,7 @@
 <div class="panel-stack">
 	<section class="panel" aria-labelledby="backfill-settings-heading">
 		<div class="panel-head">
-			<h2 id="backfill-settings-heading">{t.settings}</h2>
+			<h2 id="backfill-settings-heading" class="research-section-title">{t.settings}</h2>
 			<span class="small muted">{t.mode} · <strong>{t.modes[data.mode]}</strong></span>
 		</div>
 		<div class="panel-body settings-body">
@@ -159,7 +159,9 @@
 
 	{#if preview}
 		<section class="panel" aria-labelledby="backfill-preview-heading">
-			<div class="panel-head"><h2 id="backfill-preview-heading">{t.previewHeading}</h2></div>
+			<div class="panel-head">
+				<h2 id="backfill-preview-heading" class="research-section-title">{t.previewHeading}</h2>
+			</div>
 			<div class="panel-body details">
 				<dl class="metrics">
 					<div>
@@ -225,7 +227,7 @@
 
 	<section class="panel" aria-labelledby="backfill-progress">
 		<div class="panel-head">
-			<h2 id="backfill-progress">{t.progress}</h2>
+			<h2 id="backfill-progress" class="research-section-title">{t.progress}</h2>
 			{#if run}<a
 					class="text-link"
 					href={resolve(planPath(run.runId, data.page))}

@@ -168,7 +168,7 @@
 
 <svelte:head><title>{a.title} · Trendivis</title></svelte:head>
 
-<div class="page-heading">
+<div class="research-page-header page-heading">
 	<div>
 		<h1>{a.title}</h1>
 		<p>{a.description}</p>
@@ -192,14 +192,14 @@
 <div class="panel-stack">
 	<section class="panel">
 		<div class="panel-head">
-			<h2>{a.rankings}</h2>
+			<h2 class="research-section-title">{a.rankings}</h2>
 			{#if data.published?.stale}<span class="warning small">{t.stale}</span>{/if}
 		</div>
 
 		<form
 			method="GET"
 			action={resolve('/analysis')}
-			class="panel-body filters"
+			class="panel-body filters research-filter-controls"
 			id="analysis-filters"
 		>
 			<label
@@ -277,7 +277,7 @@
 					</label>
 					<p class="small muted" id="screen-hint">{a.screenHint}</p>
 					{#if data.screenError}<p class="negative small" role="alert">{a.invalidScreen}</p>{/if}
-					<div class="screen-actions">
+					<div class="screen-actions research-page-actions">
 						<button class="button">{t.apply}</button>
 						<button
 							class="button"
@@ -404,7 +404,7 @@
 
 	{#if data.screened?.length}
 		<section class="panel">
-			<div class="panel-head"><h2>{a.screenMatches}</h2></div>
+			<div class="panel-head"><h2 class="research-section-title">{a.screenMatches}</h2></div>
 			<div class="table-wrap">
 				<table class="table">
 					<thead
@@ -434,7 +434,7 @@
 
 	<div class="data-layout">
 		<section class="panel">
-			<div class="panel-head"><h2>{a.runHistory}</h2></div>
+			<div class="panel-head"><h2 class="research-section-title">{a.runHistory}</h2></div>
 			{#if data.published}
 				{@const publication = data.published}
 				<dl class="panel-body metrics ops-metrics">
@@ -520,7 +520,7 @@
 			{:else}<p class="empty">{a.noRuns}</p>{/if}
 		</section>
 		<section class="panel">
-			<div class="panel-head"><h2>{a.budget}</h2></div>
+			<div class="panel-head"><h2 class="research-section-title">{a.budget}</h2></div>
 			<div class="panel-body budget">
 				<strong class="numeric">{data.usage.used} / {data.usage.limit}</strong>
 				<time class="muted small numeric" datetime={data.usage.day}>{data.usage.day}</time>

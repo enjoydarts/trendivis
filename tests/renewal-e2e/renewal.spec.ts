@@ -15,6 +15,9 @@ test('daily brief opens evidence, saves a five-session observation and brings th
 			page.getByRole('heading', { name: '今日のマーケット', exact: true })
 		).toBeVisible();
 		await expect(page.getByRole('heading', { name: '今日起きた変化' })).toBeVisible();
+		const marketDetails = page.getByRole('region', { name: '市場の詳しい内訳・取得状況' });
+		await expect(marketDetails.getByRole('heading', { name: '日本市場' })).toBeVisible();
+		await expect(marketDetails.getByRole('heading', { name: '米国市場' })).toBeVisible();
 		const dimensions = await page.evaluate(() => [
 			document.documentElement.scrollWidth,
 			innerWidth
@@ -86,4 +89,57 @@ test('daily brief opens evidence, saves a five-session observation and brings th
 	await page.getByRole('button', { name: 'この期限を確認済みにする' }).click();
 	await page.goto('/today');
 	await expect(page.getByRole('heading', { name: '振り返れるようになりました' })).toHaveCount(0);
+});
+
+test('research, workbench and settings share a responsive page frame', async ({
+	page
+}, testInfo) => {
+	const routes = [
+		'/today',
+		'/discover',
+		'/discover?view=changes',
+		'/saved',
+		'/markets',
+		'/compare',
+		'/learn',
+		'/review',
+		'/review?tab=models',
+		'/review?tab=digest',
+		'/companies/demo-jp-a?market=JP',
+		'/?legacy=1',
+		'/signals',
+		'/analysis',
+		'/connections'
+	];
+
+	for (const { width, theme } of [
+		{ width: 1440, theme: 'light' },
+		{ width: 360, theme: 'light' },
+		{ width: 360, theme: 'dark' }
+	]) {
+		await page.setViewportSize({ width, height: 900 });
+		const colorScheme = await page.request.post('/preferences', {
+			headers: { origin: 'http://127.0.0.1:4321' },
+			form: { theme, returnTo: '/today' },
+			maxRedirects: 0
+		});
+		expect(colorScheme.status()).toBe(303);
+		for (const path of routes) {
+			await test.step(`${theme}, ${width}px ${path}`, async () => {
+				const response = await page.goto(path);
+				expect(response?.status()).toBe(200);
+				await expect(page.locator('main h1')).toBeVisible();
+				await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+				await expect(page.getByRole('link', { name: 'Trendivis', exact: true })).toBeVisible();
+				expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+					true
+				);
+				if (['/discover', '/review', '/connections'].includes(path)) {
+					await page.screenshot({
+						path: testInfo.outputPath(`${path.slice(1)}-${theme}-${width}.png`)
+					});
+				}
+			});
+		}
+	}
 });

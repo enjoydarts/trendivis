@@ -132,19 +132,24 @@ export function privateCsvPageTarget(value: string | null): PrivateCsvPageTarget
 
 const marketOperationsOwnerPages = [
 	'/connections',
-	'/market-data',
 	'/market-data/budget',
 	'/market-data/backfill',
 	'/market-data/topix',
 	'/market-data/recovery',
 	'/market-data/news'
 ] as const;
-type MarketOperationsOwnerPage = (typeof marketOperationsOwnerPages)[number];
+type MarketOperationsOwnerPage = (typeof marketOperationsOwnerPages)[number] | '/market-data';
 
-export function isPrivateMarketOperationsOwnerPath(method: string, url: URL) {
+function isMarketOperationsPage(pathname: string, renewal: boolean) {
 	return (
-		(marketOperationsOwnerPages.some((path) => path === url.pathname) &&
-			['GET', 'HEAD', 'POST'].includes(method)) ||
+		(renewal && pathname === '/market-data') ||
+		marketOperationsOwnerPages.some((path) => path === pathname)
+	);
+}
+
+export function isPrivateMarketOperationsOwnerPath(method: string, url: URL, renewal = false) {
+	return (
+		(isMarketOperationsPage(url.pathname, renewal) && ['GET', 'HEAD', 'POST'].includes(method)) ||
 		((url.pathname === '/api/v1/logo-dev-connection' ||
 			url.pathname === '/api/v1/market-connection') &&
 			method === 'POST')
@@ -152,16 +157,14 @@ export function isPrivateMarketOperationsOwnerPath(method: string, url: URL) {
 }
 
 function privateMarketOperationsPageTarget(
-	value: string | null
+	value: string | null,
+	renewal: boolean
 ): `${MarketOperationsOwnerPage}${'' | `?${string}`}` | null {
 	if (!value?.startsWith('/') || value.startsWith('//') || value.includes('\\')) return null;
 	const base = 'https://trendivis.invalid';
 	try {
 		const target = new URL(value, base);
-		if (
-			target.origin === base &&
-			marketOperationsOwnerPages.some((path) => path === target.pathname)
-		) {
+		if (target.origin === base && isMarketOperationsPage(target.pathname, renewal)) {
 			return `${target.pathname}${target.search}` as `${MarketOperationsOwnerPage}${'' | `?${string}`}`;
 		}
 	} catch {
@@ -170,11 +173,11 @@ function privateMarketOperationsPageTarget(
 	return null;
 }
 
-export function privateOwnerPageTarget(value: string | null) {
+export function privateOwnerPageTarget(value: string | null, renewal = false) {
 	return (
 		privateAnalysisPageTarget(value) ??
 		privateCsvPageTarget(value) ??
-		privateMarketOperationsPageTarget(value) ??
+		privateMarketOperationsPageTarget(value, renewal) ??
 		insightsPageTarget(value)
 	);
 }

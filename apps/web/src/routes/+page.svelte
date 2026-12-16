@@ -27,7 +27,7 @@
 
 <svelte:head><title>{t.marketOverview} · Trendivis</title></svelte:head>
 
-<div class="page-heading">
+<div class="research-page-header page-heading">
 	<div>
 		<h1>{t.marketOverview}</h1>
 		<p>{t.overviewHint}</p>
@@ -102,7 +102,7 @@
 	<section class="panel">
 		<div class="panel-head">
 			<div>
-				<h2>{t.latest}</h2>
+				<h2 class="research-section-title">{t.latest}</h2>
 				<p class="muted small">{t.closeData}</p>
 			</div>
 			<a
@@ -119,7 +119,7 @@
 		<section class="panel">
 			<div class="panel-head">
 				<div>
-					<h2>{t.breadth}</h2>
+					<h2 class="research-section-title">{t.breadth}</h2>
 					<p class="muted small">{t.breadthHint}</p>
 				</div>
 			</div>
@@ -157,7 +157,7 @@
 
 		<section class="panel">
 			<div class="panel-head">
-				<h2>{t.runStatus}</h2>
+				<h2 class="research-section-title">{t.runStatus}</h2>
 				{#if dashboard.runId}<span class="run-state positive"
 						><Icon name="check" size={15} />{t.runRecorded}</span
 					>{/if}

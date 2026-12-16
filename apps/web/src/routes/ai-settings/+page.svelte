@@ -258,7 +258,7 @@
 <svelte:head><title>AIモデル設定 · Trendivis</title></svelte:head>
 
 <div class="ai-settings-page">
-	<header class="page-heading">
+	<header class="page-heading research-page-header">
 		<div>
 			<h1>AIモデル設定</h1>
 			<p>
@@ -294,7 +294,7 @@
 	<section class="panel settings-section" aria-labelledby="ai-data-policy">
 		<div class="panel-head section-heading">
 			<div>
-				<h2 id="ai-data-policy">AI分析データの外部送信</h2>
+				<h2 id="ai-data-policy" class="research-section-title">AI分析データの外部送信</h2>
 				<p>AI分析に使う株式・指数の指標をOpenRouterへ送るか設定します。</p>
 			</div>
 		</div>
@@ -336,7 +336,7 @@
 	<section class="panel settings-section" aria-labelledby="providers-heading">
 		<div class="panel-head">
 			<div>
-				<h2 id="providers-heading">OpenRouter接続</h2>
+				<h2 id="providers-heading" class="research-section-title">OpenRouter接続</h2>
 				<p class="muted">
 					AI分析はOpenRouter経由で実行します。モデル一覧の同期は読み取り専用で、推論リクエストは送信しません。
 				</p>
@@ -433,7 +433,7 @@
 	<section class="panel settings-section" aria-labelledby="tasks-heading">
 		<div class="panel-head">
 			<div>
-				<h2 id="tasks-heading">タスク別モデル</h2>
+				<h2 id="tasks-heading" class="research-section-title">タスク別モデル</h2>
 				<p class="muted">
 					OpenRouterが自動で選ぶ経路を使い、タスクごとにモデルと出力上限を設定します。テキスト・構造化出力に対応するモデルを公式一覧から検索します。料金はモデル設定の保存時に更新します。
 				</p>
@@ -504,7 +504,7 @@
 		>
 			<header class="model-dialog-heading">
 				<div>
-					<h2 id="model-dialog-title">OpenRouterモデルを選択</h2>
+					<h2 id="model-dialog-title" class="research-section-title">OpenRouterモデルを選択</h2>
 					<p id="model-dialog-description">
 						公式モデル一覧を検索できます。表示するのはテキストと構造化出力に対応するモデルです。
 					</p>
@@ -566,7 +566,7 @@
 	<section class="panel settings-section" aria-labelledby="prices-heading">
 		<div class="panel-head">
 			<div>
-				<h2 id="prices-heading">モデル料金</h2>
+				<h2 id="prices-heading" class="research-section-title">モデル料金</h2>
 				<p class="muted">
 					モデル設定の保存時にOpenRouterから料金を取得します。手入力は不要です。OpenRouterが実際の呼出料金を返す場合は、その値も利用状況に表示します。
 				</p>
@@ -596,7 +596,7 @@
 	<section class="panel settings-section" aria-labelledby="budget-heading">
 		<div class="panel-head">
 			<div>
-				<h2 id="budget-heading">予算と実行上限</h2>
+				<h2 id="budget-heading" class="research-section-title">予算と実行上限</h2>
 				<p class="muted">
 					上限はUSDです。金額は0.000000000001
 					USD単位、日次呼出は1〜100,000回、同時実行は1〜1,000回です。予算未設定の間はAI分析を実行しません。予算はプロバイダー側の請求上限を保証するものではありません。

@@ -28,7 +28,7 @@
 	{t.back}
 </a>
 
-<div class="page-heading">
+<div class="page-heading research-page-header">
 	<div>
 		<h1>{t.title}</h1>
 		<p>{t.description}</p>
@@ -37,7 +37,7 @@
 
 <section class="panel" aria-labelledby="recovery-history">
 	<div class="panel-head">
-		<h2 id="recovery-history">{t.history}</h2>
+		<h2 id="recovery-history" class="research-section-title">{t.history}</h2>
 		<a class="text-link" href={resolve(historyPath(data.before))}>{t.refresh}</a>
 	</div>
 	<div class="panel-body collection-mode">

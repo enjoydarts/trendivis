@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { asset, resolve } from '$app/paths';
+	import { resolve } from '$app/paths';
 	import { afterNavigate } from '$app/navigation';
 	import Icon from '$lib/components/Icon.svelte';
+	import WorkspaceBrand from '$lib/components/WorkspaceBrand.svelte';
 	import ResearchShell from '$lib/insights/ResearchShell.svelte';
 	import { researchSection } from '$lib/insights/navigation.ts';
 	import { messages } from '$lib/ui';
@@ -119,12 +120,7 @@
 	<div class="sign-in-shell">
 		<header class="sign-in-header">
 			<div class="sign-in-header-inner">
-				<a class="brand" href={resolve('/login')}>
-					<img
-						src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
-						alt="Trendivis"
-					/>
-				</a>
+				<WorkspaceBrand href={resolve('/login')} class="brand" />
 				{@render preferences()}
 			</div>
 		</header>
@@ -147,12 +143,7 @@
 {:else}
 	<div class="shell">
 		<aside class="sidebar">
-			<a class="brand" href={resolve('/')}
-				><img
-					src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
-					alt="Trendivis"
-				/></a
-			>
+			<WorkspaceBrand href={resolve('/')} class="brand" />
 			<div class="nav-body">{@render navigation()}</div>
 			{@render preferences()}
 		</aside>
@@ -166,12 +157,7 @@
 						disabled={!menu}
 						onclick={() => menu?.showModal()}><Icon name="menu" /></button
 					>
-					<a class="mobile-brand" href={resolve('/')}
-						><img
-							src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
-							alt="Trendivis"
-						/></a
-					>
+					<WorkspaceBrand href={resolve('/')} class="mobile-brand" compact />
 					<span class="desktop-context">{t.workspace}</span>
 					<span class="context-slash" aria-hidden="true">/</span>
 					<span class="desktop-context current-context">{t[route]}</span>
@@ -190,12 +176,7 @@
 
 	<dialog class="drawer" bind:this={menu} aria-label={t.navigation}>
 		<div class="drawer-header">
-			<a class="brand" href={resolve('/')}
-				><img
-					src={asset(data.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg')}
-					alt="Trendivis"
-				/></a
-			>
+			<WorkspaceBrand href={resolve('/')} class="brand" />
 			<form method="dialog">
 				<button class="icon-button" aria-label={t.closeMenu}><Icon name="close" /></button>
 			</form>
@@ -225,12 +206,6 @@
 		margin-inline: auto;
 		padding-inline: clamp(16px, 4vw, 36px);
 	}
-	.sign-in-header .brand {
-		min-width: 0;
-	}
-	.sign-in-header .brand img {
-		width: 164px;
-	}
 	.sign-in-header :global(.preferences) {
 		display: flex;
 		flex: none;
@@ -250,9 +225,6 @@
 	@media (max-width: 540px) {
 		.sign-in-header-inner {
 			min-height: 64px;
-		}
-		.sign-in-header .brand img {
-			width: 142px;
 		}
 	}
 	@media (max-width: 540px) and (max-height: 700px) {

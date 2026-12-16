@@ -52,7 +52,7 @@
 
 <svelte:head><title>マーケット · Trendivis</title></svelte:head>
 
-<header class="page-heading">
+<header class="page-heading research-page-header">
 	<h1>マーケット</h1>
 	<p>どのくらいの銘柄が値上がりし、どの業種で動きが大きかったかを確認できます。</p>
 	<MarketTabs value={market} path="/markets" ariaLabel="市場を選ぶ" />
@@ -79,7 +79,7 @@
 	{/if}
 	{#if data.edition}
 		<section aria-labelledby="edition-breadth">
-			<h2 id="edition-breadth">朝刊で確認した銘柄の動き</h2>
+			<h2 id="edition-breadth" class="research-section-title">朝刊で確認した銘柄の動き</h2>
 			<p>{data.edition.session} · {data.edition.headline}</p>
 			<p>
 				上昇 {data.edition.up} · 横ばい {data.edition.flat} · 下落 {data.edition.down}
@@ -116,7 +116,7 @@
 		</section>
 	{/if}
 	<section aria-labelledby="breadth">
-		<h2 id="breadth">値上がり・値下がりの広がり</h2>
+		<h2 id="breadth" class="research-section-title">値上がり・値下がりの広がり</h2>
 		<p class="coverage-description">
 			{data.report.scope === 'imported'
 				? '取り込み済み銘柄'

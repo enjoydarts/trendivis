@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isPrivateMarketOperationsOwnerPath } from '../../apps/web/src/lib/server/auth.ts';
+import {
+	isPrivateMarketOperationsOwnerPath,
+	privateOwnerPageTarget
+} from '../../apps/web/src/lib/server/auth.ts';
 import { postMarketConnection } from '../../apps/web/src/lib/server/market-connection.ts';
 
 const authOrigin = new URL('https://trendivis.example.test');
@@ -72,6 +75,15 @@ test('request limits are part of the hosted owner workspace', () => {
 	const url = new URL('/market-data/budget', authOrigin);
 	assert.equal(isPrivateMarketOperationsOwnerPath('GET', url), true);
 	assert.equal(isPrivateMarketOperationsOwnerPath('POST', url), true);
+});
+
+test('native market data resumes after sign-in when renewal is enabled', () => {
+	const url = new URL('/market-data', authOrigin);
+	assert.equal(isPrivateMarketOperationsOwnerPath('GET', url), false);
+	assert.equal(privateOwnerPageTarget('/market-data'), null);
+	assert.equal(isPrivateMarketOperationsOwnerPath('GET', url, true), true);
+	assert.equal(privateOwnerPageTarget('/market-data', true), '/market-data');
+	assert.equal(privateOwnerPageTarget('//external.example/market-data', true), null);
 });
 
 test('market connection requires the owner session even in unauthenticated fixture mode', async () => {
