@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { Miniflare } from 'miniflare';
 import type { Bar, Instrument } from '@trendivis/contracts';
+import { MarketImportStore } from '../../apps/web/src/lib/server/market-import-store.ts';
 import { MarketJQuantsPageStore } from '../../apps/web/src/lib/server/market-jquants-page-store.ts';
 import { publishLatestJpInsights } from '../../apps/web/src/lib/server/insights/jp-auto-publish.ts';
 import { InsightsSnapshotStore } from '../../apps/web/src/lib/server/insights/snapshot-store.ts';
@@ -149,6 +150,39 @@ test('reads only completed classified scan pages and keeps exact prior-session p
 		(await new InsightsSnapshotStore(db, history).getLatestSummary('JP'))?.session,
 		session
 	);
+	assert.equal(await publishLatestJpInsights(db, history), false);
+
+	// The TOPIX import may commit just after the completed equity scan.
+	const snapshots = new InsightsSnapshotStore(db, history);
+	assert.equal((await snapshots.getLatestSummary('JP'))?.benchmark?.change, null);
+	const topixObservedAt = '2026-11-30T08:00:14.000Z';
+	const topix: Instrument = {
+		id: 'jquants:TOPIX',
+		provider: 'jquants',
+		symbol: 'TOPIX',
+		name: 'TOPIX',
+		market: 'JP',
+		mic: 'XTKS',
+		currency: 'JPY',
+		timezone: 'Asia/Tokyo',
+		asset: 'index'
+	};
+	await new MarketImportStore(db, history).save({
+		instrument: topix,
+		from: priorSession,
+		to: session,
+		requests: 1,
+		observedAt: topixObservedAt,
+		bars: [
+			{ ...quote(priorSession, 2500), availableAt: topixObservedAt },
+			{ ...quote(session, 2525), availableAt: topixObservedAt }
+		]
+	});
+	assert.equal(await publishLatestJpInsights(db, history), true);
+	const updated = await snapshots.getLatestSummary('JP');
+	assert.equal(updated?.session, session);
+	assert.equal(updated?.cutoff, topixObservedAt);
+	assert.ok(Math.abs((updated?.benchmark?.change ?? 0) - 0.01) < 1e-10);
 	assert.equal(await publishLatestJpInsights(db, history), false);
 });
 
