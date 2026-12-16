@@ -1,8 +1,12 @@
+import { insightsMarketStatus } from '$lib/server/insights/market-status.ts';
+import { listReady } from '$lib/server/insights/renewal-observations.ts';
+import { renewalBrief, renewalEnabled } from '$lib/server/insights/renewal-store.ts';
 import {
 	InsightsError,
 	insightsContext,
 	insightsToday,
 	loadCompanySnapshot,
+	marketSummary,
 	markSavedSeen,
 	snapshotFor,
 	toPageResult
@@ -83,7 +87,15 @@ export const load: PageServerLoad = async (event) => {
 	const service = context(event);
 	const calendarYears =
 		service.mode === 'private' ? await readExchangeCalendarYears(service.db) : undefined;
-	const summary = await insightsToday(service, calendarYears);
+	const renewalHome = renewalEnabled(event.platform?.env);
+	const summary = renewalHome
+		? {
+				snapshots: await Promise.all(
+					(['JP', 'US'] as const).map((market) => marketSummary(service, market, calendarYears))
+				),
+				focus: []
+			}
+		: await insightsToday(service, calendarYears);
 	const requestedMarket = event.url.searchParams.get('market');
 	if (requestedMarket === 'JP' || requestedMarket === 'US' || requestedMarket === 'ALL') {
 		event.cookies.set('insights-market', requestedMarket, {
@@ -122,7 +134,7 @@ export const load: PageServerLoad = async (event) => {
 			? summary.snapshots
 			: summary.snapshots.filter((item) => item.market === selected);
 	const availableGoals = Promise.all(
-		visibleMarkets
+		(renewalHome ? [] : visibleMarkets)
 			.filter(({ id }) => id !== null)
 			.map(({ market, id }) => snapshotFor(service, market, id ?? undefined).catch(() => null))
 	).then((snapshots) =>
@@ -159,7 +171,38 @@ export const load: PageServerLoad = async (event) => {
 				}
 			})
 	);
+	const renewal = renewalHome
+		? await Promise.all([
+				renewalBrief(service, selected),
+				listReady(service.db, service.owner, service.mode)
+			])
+				.then(([brief, ready]) => ({
+					...brief,
+					ready,
+					markets: brief.markets.map((edition) => {
+						const state =
+							service.mode === 'demo'
+								? null
+								: insightsMarketStatus(edition.market, edition.session, Date.now(), calendarYears);
+						return {
+							...edition,
+							state: state?.sessionState,
+							expectedSession: state?.expectedSession
+						};
+					})
+				}))
+				.catch(() => ({
+					markets: [],
+					savedCount: 0,
+					unjudgedCount: 0,
+					unreadCount: 0,
+					saved: [],
+					examples: [],
+					ready: []
+				}))
+		: null;
 	return {
+		renewal,
 		mode: service.mode,
 		usBulkEnabled: event.platform?.env.INSIGHTS_EODHD_MODE === 'bulk',
 		usLiveEnabled,

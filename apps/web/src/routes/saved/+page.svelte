@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { page } from '$app/state';
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
 	import type { InsightsMarket } from '@trendivis/contracts';
@@ -34,6 +35,9 @@
 
 	let { data, form }: PageProps = $props();
 	const market = $derived(data.market as InsightsMarket | 'ALL');
+	const showing = $derived(
+		page.url.searchParams.get('tab') ?? (data.renewal?.unreadCount ? 'unread' : 'all')
+	);
 	const items = $derived((data.items ?? []) as SavedItem[]);
 	const comparisonParams = $derived(
 		new URLSearchParams({
@@ -91,201 +95,307 @@
 		</div>
 	</header>
 	<MarketTabs value={market} path="/saved" />
-	{#if items.length}
-		<div class="saved-summary">
-			<strong>保存した銘柄 <span>{items.length}</span></strong>
-			<p>価格と条件は市場ごとの最新集計日を基準にします。保存日時とは異なる場合があります。</p>
-		</div>
-	{/if}
-
-	{#if status?.updated}<p class="status-message positive" role="status">
-			メモを保存しました。
-		</p>{/if}
-	{#if status?.removed}<p class="status-message positive" role="status">
-			保存を解除しました。
-		</p>{/if}
-	{#if status?.message}<p class="status-message warning" role="alert">{status.message}</p>{/if}
-
-	{#if items.length}
-		<div class="saved-list">
-			{#each items as item (`${item.market}:${item.company.id}`)}
-				{@const company = item.company}
-				{@const changed =
-					item.changeState !== 'unchanged' && item.seenSnapshotId !== item.snapshotId}
-				{@const comparisonChecks = item.checks.filter(
-					(check) => check.value != null && item.previousValues[check.goal] != null
-				)}
-				{@const purchaseCost = item.costYen ?? item.nativeCost}
-				<article id={`saved-${item.market}-${company.id}`} class="saved-company">
-					<header class="saved-heading">
-						<div class="saved-company-identity">
-							<CompanyLogo
-								market={item.market}
-								ticker={company.code}
-								name={company.name}
-								domain={company.officialDomain}
-								size={48}
-							/>
-							<div>
-								<span class="market-label" class:us={item.market === 'US'}>
-									<span aria-hidden="true">{item.market}</span>
-									{item.market === 'JP' ? '日本' : '米国'}
-								</span>
-								<span class="saved-at"
-									>保存 {new Intl.DateTimeFormat('ja-JP', {
-										dateStyle: 'medium'
-									}).format(new Date(item.savedAt))}</span
+	{#if data.renewal}
+		{#if page.url.searchParams.get('ack')}
+			<form method="POST" action="?/undoChange">
+				<input type="hidden" name="operation" value={page.url.searchParams.get('ack')} />
+				<input type="hidden" name="market" value={market} />
+				<button class="button">直前の確認を取り消す</button>
+			</form>
+		{/if}
+		<nav class="heading-actions" aria-label="気になる銘柄の表示">
+			<a
+				href={resolve(`/saved?market=${market}&tab=unread`)}
+				aria-current={showing === 'unread' ? 'page' : undefined}
+				>未確認 ({data.renewal.unreadCount})</a
+			>
+			<a
+				href={resolve(`/saved?market=${market}&tab=all`)}
+				aria-current={showing === 'all' ? 'page' : undefined}>すべて</a
+			>
+			<a href={resolve('/review?tab=tracking')}>追跡中</a>
+		</nav>
+		{#if showing === 'unread'}
+			<section class="renewal-saved">
+				<h2>前回の確認以降の変化</h2>
+				<form method="GET" action={resolve('/saved')}>
+					<input type="hidden" name="market" value={market} />
+					<input type="hidden" name="tab" value="unread" />
+					<label
+						>変化の種類 <select name="rule" value={data.rule ?? ''}>
+							<option value="">すべて</option>
+							<option value="SMA20_UP">20日平均を上抜け</option>
+							<option value="SMA20_DOWN">20日平均を下抜け</option>
+							<option value="RVOL20_SPIKE">出来高が増加</option>
+							<option value="GOAL_ENTER">保存条件に一致</option>
+							<option value="GOAL_EXIT">保存条件から外れた</option>
+						</select></label
+					>
+					<button class="button">絞り込む</button>
+				</form>
+				{#if data.renewal.saved.length}
+					<ol>
+						{#each data.renewal.saved as item (item.id)}
+							{@const query = new URLSearchParams({
+								market: item.market,
+								event: item.id,
+								snapshotId: item.snapshotId,
+								returnTo: `/saved?market=${market}&tab=unread#change-${item.id}`
+							})}
+							<li id={`change-${item.id}`}>
+								<div>
+									<time>{item.session}</time> · {item.name} ({item.symbol})<br /><strong
+										>{item.title}</strong
+									>
+								</div>
+								<a
+									href={resolve(
+										`/companies/${encodeURIComponent(item.instrumentId)}?${query}#price-analysis`
+									)}>チャートで確認</a
 								>
-								{#if item.snapshotSession}<span class="snapshot-date">
-										価格・条件の基準日 {item.snapshotSession}
-										{#if item.snapshotScope === 'imported'}
-											· 取り込み銘柄のみ{:else if item.snapshotScope === 'full'}
-											· 市場全体{/if}
-									</span>{/if}
-								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-								<h2><a href={companyUrl(item)}>{company.name}</a></h2>
-								<p>
-									{company.code} · {marketVenueLabel(
-										item.market,
-										company.venue
-									)}{#if company.sectorName}
-										· {company.sectorName}{/if}
+								<form method="POST" action="?/ackChange">
+									<input type="hidden" name="eventId" value={item.id} />
+									<input type="hidden" name="market" value={market} />
+									<button class="button">確認済み</button>
+								</form>
+							</li>
+						{/each}
+					</ol>
+					<form method="POST" action="?/ackChange">
+						<input type="hidden" name="market" value={market} />
+						{#each data.renewal.saved.slice(0, 50) as event (event.id)}<input
+								type="hidden"
+								name="eventId"
+								value={event.id}
+							/>{/each}
+						<button class="button"
+							>表示順の先頭 {Math.min(50, data.renewal.saved.length)} 件を確認済みにする</button
+						>
+					</form>
+				{:else}
+					<p>
+						表示できる未確認の変化はありません。{data.renewal.unjudgedCount
+							? `${data.renewal.unjudgedCount}銘柄は判定に必要な値が不足しています。`
+							: ''}
+					</p>
+				{/if}
+			</section>
+		{/if}
+	{/if}
+	{#if !data.renewal || showing !== 'unread'}
+		{#if items.length}
+			<div class="saved-summary">
+				<strong>保存した銘柄 <span>{items.length}</span></strong>
+				<p>価格と条件は市場ごとの最新集計日を基準にします。保存日時とは異なる場合があります。</p>
+			</div>
+		{/if}
+
+		{#if status?.updated}<p class="status-message positive" role="status">
+				メモを保存しました。
+			</p>{/if}
+		{#if status?.removed}<p class="status-message positive" role="status">
+				保存を解除しました。
+			</p>{/if}
+		{#if status?.message}<p class="status-message warning" role="alert">{status.message}</p>{/if}
+
+		{#if items.length}
+			<div class="saved-list">
+				{#each items as item (`${item.market}:${item.company.id}`)}
+					{@const company = item.company}
+					{@const changed =
+						item.changeState !== 'unchanged' && item.seenSnapshotId !== item.snapshotId}
+					{@const comparisonChecks = item.checks.filter(
+						(check) => check.value != null && item.previousValues[check.goal] != null
+					)}
+					{@const purchaseCost = item.costYen ?? item.nativeCost}
+					<article id={`saved-${item.market}-${company.id}`} class="saved-company">
+						<header class="saved-heading">
+							<div class="saved-company-identity">
+								<CompanyLogo
+									market={item.market}
+									ticker={company.code}
+									name={company.name}
+									domain={company.officialDomain}
+									size={48}
+								/>
+								<div>
+									<span class="market-label" class:us={item.market === 'US'}>
+										<span aria-hidden="true">{item.market}</span>
+										{item.market === 'JP' ? '日本' : '米国'}
+									</span>
+									<span class="saved-at"
+										>保存 {new Intl.DateTimeFormat('ja-JP', {
+											dateStyle: 'medium'
+										}).format(new Date(item.savedAt))}</span
+									>
+									{#if item.snapshotSession}<span class="snapshot-date">
+											価格・条件の基準日 {item.snapshotSession}
+											{#if item.snapshotScope === 'imported'}
+												· 取り込み銘柄のみ{:else if item.snapshotScope === 'full'}
+												· 市場全体{/if}
+										</span>{/if}
+									<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+									<h2><a href={companyUrl(item)}>{company.name}</a></h2>
+									<p>
+										{company.code} · {marketVenueLabel(
+											item.market,
+											company.venue
+										)}{#if company.sectorName}
+											· {company.sectorName}{/if}
+									</p>
+								</div>
+							</div>
+							{#if changed}<span class="change-tag">前回確認から変化</span
+								>{:else if comparisonChecks.length}<span class="quiet-tag">変化なし</span>{/if}
+						</header>
+						{#if item.ai}
+							<p class="saved-reason">
+								<a href={resolve('/analyses/[id]', { id: item.ai.id })}>AI分析 {item.ai.session}</a>
+								<span>{item.ai.headline}</span>
+							</p>
+						{/if}
+						{#if item.goals.length}
+							<div class="saved-reason">
+								<span>保存した条件</span><b
+									>{item.goals.map((goal) => goalNames[goal]).join(' · ')}</b
+								>
+							</div>
+						{/if}
+						{#if changed && comparisonChecks.length}
+							<div class="change-summary">
+								{#each comparisonChecks as check (check.goal)}
+									<div>
+										<span>{goalNames[check.goal]}</span><b
+											class:positive={check.state === 'match'}
+											class:warning={check.state === 'unknown'}
+											>{check.state === 'match'
+												? '該当'
+												: check.state === 'excluded'
+													? '条件外'
+													: '判定できず'}</b
+										><small
+											>{formatSavedValue(item.previousValues[check.goal], check.goal, item)} → {formatSavedValue(
+												check.value,
+												check.goal,
+												item
+											)}</small
+										>
+									</div>
+								{/each}
+								<p class="change-explainer">
+									保存した条件を最新の集計版で確認しました。前回値と今回値を並べています。
 								</p>
 							</div>
-						</div>
-						{#if changed}<span class="change-tag">前回確認から変化</span
-							>{:else if comparisonChecks.length}<span class="quiet-tag">変化なし</span>{/if}
-					</header>
-					{#if item.ai}
-						<p class="saved-reason">
-							<a href={resolve('/analyses/[id]', { id: item.ai.id })}>AI分析 {item.ai.session}</a>
-							<span>{item.ai.headline}</span>
-						</p>
-					{/if}
-					{#if item.goals.length}
-						<div class="saved-reason">
-							<span>保存した条件</span><b>{item.goals.map((goal) => goalNames[goal]).join(' · ')}</b
-							>
-						</div>
-					{/if}
-					{#if changed && comparisonChecks.length}
-						<div class="change-summary">
-							{#each comparisonChecks as check (check.goal)}
-								<div>
-									<span>{goalNames[check.goal]}</span><b
-										class:positive={check.state === 'match'}
-										class:warning={check.state === 'unknown'}
-										>{check.state === 'match'
-											? '該当'
-											: check.state === 'excluded'
-												? '条件外'
-												: '判定できず'}</b
-									><small
-										>{formatSavedValue(item.previousValues[check.goal], check.goal, item)} → {formatSavedValue(
-											check.value,
-											check.goal,
-											item
-										)}</small
-									>
-								</div>
-							{/each}
-							<p class="change-explainer">
-								保存した条件を最新の集計版で確認しました。前回値と今回値を並べています。
-							</p>
-						</div>
-					{:else if company.close !== null || purchaseCost !== null || item.trailingYield !== null}
-						<div class="quick-metrics">
-							{#if company.close !== null}<div>
-									<span>終値</span><b
-										>{formatCurrency(company.close, item.market === 'JP' ? 'JPY' : 'USD')}</b
-									>
-								</div>{/if}
-							{#if item.change !== null}<div>
-									<span>前日比</span><b>{formatChange(item.change)}</b>
-								</div>{/if}
-							{#if company.averageVolume5 != null && company.priorAverageVolume25 != null && company.priorAverageVolume25 > 0}
-								<div>
-									<span>直近5日の平均出来高</span><b
-										>{formatChange(company.averageVolume5 / company.priorAverageVolume25 - 1)}</b
-									><small>その前の25日と比較</small>
-								</div>
-							{/if}
-							{#if company.average25 !== null && company.priorAverage25 !== null}<div>
-									<span>25日平均の向き</span><b
-										>{company.average25 > company.priorAverage25
-											? '前の期間より上'
-											: company.average25 < company.priorAverage25
-												? '前の期間より下'
-												: '前の期間と同水準'}</b
-									>
-								</div>{/if}
-							{#if purchaseCost !== null}<div>
-									<span>目安</span><b
-										>{formatCurrency(
-											purchaseCost,
-											item.costYen === null && item.market === 'US' ? 'USD' : 'JPY'
-										)}</b
-									>
-								</div>{/if}
-							{#if item.trailingYield !== null}
-								<div><span>実績配当利回り</span><b>{formatPercent(item.trailingYield)}</b></div>
-							{/if}
-						</div>
-					{/if}
-					<form class="memo-form" method="POST" action="?/update" use:enhance>
-						<input type="hidden" name="market" value={item.market} /><input
-							type="hidden"
-							name="instrumentId"
-							value={company.id}
-						/><input type="hidden" name="version" value={item.version} />
-						<label for={`memo-${item.market}-${company.id}`}>自分のメモ</label><textarea
-							id={`memo-${item.market}-${company.id}`}
-							name="memo"
-							maxlength="500"
-							placeholder="次に確認したいことをメモできます">{item.memo}</textarea
-						>
-						<div class="memo-actions">
-							<span>{item.memo.length} / 500</span><button class="button" type="submit"
-								>メモを保存</button
-							>
-						</div>
-					</form>
-					<footer class="saved-footer">
-						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-						<a class="details" href={companyUrl(item)}
-							>会社の詳細を確認 <span aria-hidden="true">→</span></a
-						>
-						<form
-							method="POST"
-							action="?/remove"
-							use:enhance
-							onsubmit={(event) => confirmRemoval(event, item)}
-						>
+						{:else if company.close !== null || purchaseCost !== null || item.trailingYield !== null}
+							<div class="quick-metrics">
+								{#if company.close !== null}<div>
+										<span>終値</span><b
+											>{formatCurrency(company.close, item.market === 'JP' ? 'JPY' : 'USD')}</b
+										>
+									</div>{/if}
+								{#if item.change !== null}<div>
+										<span>前日比</span><b>{formatChange(item.change)}</b>
+									</div>{/if}
+								{#if company.averageVolume5 != null && company.priorAverageVolume25 != null && company.priorAverageVolume25 > 0}
+									<div>
+										<span>直近5日の平均出来高</span><b
+											>{formatChange(company.averageVolume5 / company.priorAverageVolume25 - 1)}</b
+										><small>その前の25日と比較</small>
+									</div>
+								{/if}
+								{#if company.average25 !== null && company.priorAverage25 !== null}<div>
+										<span>25日平均の向き</span><b
+											>{company.average25 > company.priorAverage25
+												? '前の期間より上'
+												: company.average25 < company.priorAverage25
+													? '前の期間より下'
+													: '前の期間と同水準'}</b
+										>
+									</div>{/if}
+								{#if purchaseCost !== null}<div>
+										<span>目安</span><b
+											>{formatCurrency(
+												purchaseCost,
+												item.costYen === null && item.market === 'US' ? 'USD' : 'JPY'
+											)}</b
+										>
+									</div>{/if}
+								{#if item.trailingYield !== null}
+									<div><span>実績配当利回り</span><b>{formatPercent(item.trailingYield)}</b></div>
+								{/if}
+							</div>
+						{/if}
+						<form class="memo-form" method="POST" action="?/update" use:enhance>
 							<input type="hidden" name="market" value={item.market} /><input
 								type="hidden"
 								name="instrumentId"
 								value={company.id}
-							/><input type="hidden" name="version" value={item.version} />{#if item.memo}<input
-									type="hidden"
-									name="confirmMemo"
-									value="yes"
-								/>{/if}<button class="remove" type="submit">保存を解除</button>
+							/><input type="hidden" name="version" value={item.version} />
+							<label for={`memo-${item.market}-${company.id}`}>自分のメモ</label><textarea
+								id={`memo-${item.market}-${company.id}`}
+								name="memo"
+								maxlength="500"
+								placeholder="次に確認したいことをメモできます">{item.memo}</textarea
+							>
+							<div class="memo-actions">
+								<span>{item.memo.length} / 500</span><button class="button" type="submit"
+									>メモを保存</button
+								>
+							</div>
 						</form>
-					</footer>
-				</article>
-			{/each}
-		</div>
-	{:else}
-		<div class="empty-state">
-			<p class="eyebrow">NO SAVED COMPANIES</p>
-			<h2>まだ保存した会社はありません</h2>
-			<p>気になった会社を保存すると、株価や選んだ条件を確認できます。</p>
-			<a class="button primary" href={resolve('/discover')}>会社を探す</a>
-		</div>
+						<footer class="saved-footer">
+							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+							<a class="details" href={companyUrl(item)}
+								>会社の詳細を確認 <span aria-hidden="true">→</span></a
+							>
+							<form
+								method="POST"
+								action="?/remove"
+								use:enhance
+								onsubmit={(event) => confirmRemoval(event, item)}
+							>
+								<input type="hidden" name="market" value={item.market} /><input
+									type="hidden"
+									name="instrumentId"
+									value={company.id}
+								/><input type="hidden" name="version" value={item.version} />{#if item.memo}<input
+										type="hidden"
+										name="confirmMemo"
+										value="yes"
+									/>{/if}<button class="remove" type="submit">保存を解除</button>
+							</form>
+						</footer>
+					</article>
+				{/each}
+			</div>
+		{:else}
+			<div class="empty-state">
+				<p class="eyebrow">NO SAVED COMPANIES</p>
+				<h2>まだ保存した会社はありません</h2>
+				<p>気になった会社を保存すると、株価や選んだ条件を確認できます。</p>
+				<a class="button primary" href={resolve('/discover')}>会社を探す</a>
+			</div>
+		{/if}
 	{/if}
 </div>
 
 <style>
+	.renewal-saved ol {
+		padding: 0;
+		list-style: none;
+	}
+	.renewal-saved li {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 12px;
+		padding: 12px 0;
+		border-top: 1px solid var(--border);
+	}
+	.renewal-saved li div {
+		flex: 1 1 240px;
+	}
+
 	.saved-page {
 		max-width: 1240px;
 		margin-inline: auto;

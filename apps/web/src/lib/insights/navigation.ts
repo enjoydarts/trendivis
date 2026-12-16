@@ -1,6 +1,7 @@
 const sections = [
 	'overview',
 	'today',
+	'review',
 	'discover',
 	'companies',
 	'saved',
@@ -10,6 +11,7 @@ const sections = [
 	'analysis',
 	'analyses',
 	'ai-settings',
+	'ai-costs',
 	'signals',
 	'market-data',
 	'connections',
@@ -25,7 +27,14 @@ export function researchSection(routeId: string | null): ResearchSection | null 
 }
 
 export function isResearchTool(section: ResearchSection) {
-	return !['today', 'discover', 'companies', 'saved', 'markets', 'compare', 'learn'].includes(
-		section
-	);
+	return ![
+		'today',
+		'review',
+		'discover',
+		'companies',
+		'saved',
+		'markets',
+		'compare',
+		'learn'
+	].includes(section);
 }

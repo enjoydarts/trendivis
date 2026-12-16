@@ -29,7 +29,11 @@
 
 	const guideSource = $derived(
 		page.route.id === '/companies/[id]'
-			? companyLearningQuery(page.params.id, page.url.searchParams.get('market'))
+			? companyLearningQuery(
+					page.params.id,
+					page.url.searchParams.get('market'),
+					page.url.searchParams
+				)
 			: ''
 	);
 

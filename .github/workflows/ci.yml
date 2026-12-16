@@ -37,5 +37,7 @@ jobs:
         run: pnpm test:e2e --workers=1
       - name: Test the JP and US research preview
         run: pnpm test:e2e:insights
+      - name: Test the renewal brief and observation flow
+        run: pnpm exec playwright test --config playwright.renewal.config.ts
       - name: Build and test the passkey workspace
         run: pnpm test:e2e:auth

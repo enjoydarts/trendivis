@@ -132,10 +132,12 @@ export function privateCsvPageTarget(value: string | null): PrivateCsvPageTarget
 
 const marketOperationsOwnerPages = [
 	'/connections',
+	'/market-data',
 	'/market-data/budget',
 	'/market-data/backfill',
 	'/market-data/topix',
-	'/market-data/recovery'
+	'/market-data/recovery',
+	'/market-data/news'
 ] as const;
 type MarketOperationsOwnerPage = (typeof marketOperationsOwnerPages)[number];
 
@@ -181,6 +183,8 @@ type InsightsPage =
 	| '/today'
 	| '/discover'
 	| '/saved'
+	| '/review'
+	| `/review/${string}`
 	| '/markets'
 	| '/compare'
 	| '/learn'
@@ -190,7 +194,7 @@ type InsightsPage =
 	| '/ai-costs'
 	| `/companies/${string}`;
 const insightsPagePath =
-	/^\/(?:today|discover|saved|markets|compare|learn|analyses(?:\/[^/]+)?|ai-settings|ai-costs|companies\/[^/]+(?:\/price-analysis)?)$/;
+	/^\/(?:today|discover|saved|review(?:\/[^/]+)?|markets|compare|learn|analyses(?:\/[^/]+)?|ai-settings|ai-costs|companies\/[^/]+(?:\/price-analysis)?)$/;
 
 export function isInsightsPath(pathname: string) {
 	return (

@@ -1,3 +1,6 @@
+import { error } from '@sveltejs/kit';
+import { renewalEnabled, renewalMarketEdition } from '$lib/server/insights/renewal-store.ts';
+import { summarizeInsights } from '@trendivis/core';
 import { exchangeSessions } from '@trendivis/providers';
 import { insightsContext, marketSummary, snapshotFor } from '$lib/server/insights/service.ts';
 import { MarketImportStore } from '$lib/server/market-import-store.ts';
@@ -19,7 +22,25 @@ export const load: PageServerLoad = async ({ locals, platform, url }) => {
 		context.mode === 'private'
 			? await readExchangeCalendarYears(context.db).catch(() => undefined)
 			: undefined;
-	const report = await marketSummary(context, market, years);
+	const snapshotId = renewalEnabled(env) ? url.searchParams.get('snapshotId') : null;
+	const edition = renewalEnabled(env)
+		? await renewalMarketEdition(context, market, snapshotId)
+		: null;
+	if (snapshotId && !edition) error(404, '指定された朝刊の版が見つかりません。');
+	const latest = await marketSummary(context, market, years);
+	const fixed = snapshotId ? await snapshotFor(context, market, snapshotId) : null;
+	const report = fixed
+		? {
+				...latest,
+				...summarizeInsights(fixed),
+				id: fixed.id,
+				session: fixed.session,
+				cutoff: fixed.cutoff,
+				scope: fixed.scope,
+				sessionState: undefined,
+				expectedSession: null
+			}
+		: latest;
 	const indexName = benchmarkNames[market];
 	const yearStart = report.session ? report.session.slice(0, 4) + '-01-01' : null;
 	const from = report.session ? Number(report.session.slice(0, 4)) - 1 + '-12-15' : null;
@@ -62,6 +83,7 @@ export const load: PageServerLoad = async ({ locals, platform, url }) => {
 	return {
 		insightsMode: context.mode,
 		market,
+		edition,
 		report,
 		indexName,
 		index,

@@ -1,3 +1,6 @@
+import { getObservation } from '$lib/server/insights/renewal-observations.ts';
+import { readRelatedNews } from '$lib/server/insights/renewal-news.ts';
+import { renewalEnabled, renewalEvent } from '$lib/server/insights/renewal-store.ts';
 import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { resolve } from '$app/paths';
 import type { Actions, PageServerLoad } from './$types';
@@ -69,7 +72,31 @@ export const load: PageServerLoad = async (event) => {
 		const service = context(event);
 		const market = await selectedMarket(event, service, event.params.id);
 		const id = event.params.id;
-		const requestedSnapshot = event.url.searchParams.get('snapshotId') ?? undefined;
+		const querySnapshot = event.url.searchParams.get('snapshotId');
+		const observationId = event.url.searchParams.get('observation');
+		const observation =
+			observationId && renewalEnabled(event.platform?.env)
+				? await getObservation(service.db, service.owner, service.mode, observationId)
+				: null;
+		if (
+			observationId &&
+			(!observation || observation.instrumentId !== id || observation.market !== market)
+		)
+			error(404, '指定された銘柄の観察が見つかりません。');
+		const explicitEvent = event.url.searchParams.get('event');
+		if (explicitEvent && observation?.eventId && explicitEvent !== observation.eventId)
+			error(409, '変化と観察の指定が一致しません。');
+		const evidenceId = explicitEvent ?? observation?.eventId;
+		const change =
+			observation?.evidence ??
+			(evidenceId && renewalEnabled(event.platform?.env)
+				? await renewalEvent(service, evidenceId)
+				: null);
+		if (evidenceId && (!change || change.instrumentId !== id || change.market !== market))
+			error(404, '指定された銘柄の変化が見つかりませんでした。');
+		if (change && querySnapshot && querySnapshot !== change.snapshotId)
+			error(409, '変化と集計版の指定が一致しません。');
+		const requestedSnapshot = change?.snapshotId ?? querySnapshot ?? undefined;
 		const db = event.platform?.env.DB;
 		const bucket = event.platform?.env.HISTORY;
 		const detail = await (async () => {
@@ -163,6 +190,7 @@ export const load: PageServerLoad = async (event) => {
 		const requestedRange =
 			isProviderSession(fromParam) &&
 			isProviderSession(toParam) &&
+			(!change || toParam <= change.session) &&
 			fromParam <= toParam &&
 			Date.parse(toParam) - Date.parse(fromParam) <= 366 * 86_400_000
 				? { from: fromParam, to: toParam }
@@ -195,7 +223,7 @@ export const load: PageServerLoad = async (event) => {
 			({ session }) => session >= analysisRange.from && session <= to
 		);
 		const storedAnalysis =
-			service.mode === 'private' && db && bucket
+			!change && service.mode === 'private' && db && bucket
 				? readExchangeCalendarYears(db)
 						.catch(() => undefined)
 						.then((calendarYears) =>
@@ -291,7 +319,7 @@ export const load: PageServerLoad = async (event) => {
 			observedAt: snapshot.cutoff
 		}));
 		const benchmarkComparison =
-			service.mode === 'private' && db && bucket && historyBasis === 'split_adjusted'
+			!change && service.mode === 'private' && db && bucket && historyBasis === 'split_adjusted'
 				? compareBenchmarkReturns(
 						historicalChart.map(({ session, close }) => ({ session, close })),
 						await readBenchmarkCloses(new MarketImportStore(db, bucket), market, {
@@ -300,8 +328,33 @@ export const load: PageServerLoad = async (event) => {
 						}).catch(() => [])
 					)
 				: null;
+		const news =
+			event.platform?.env.RENEWAL_NEWS === 'enabled' &&
+			service.mode === 'private' &&
+			!importedProfile
+				? readExchangeCalendarYears(service.db)
+						.then((years) => {
+							const session = exchangeSessions(
+								market,
+								snapshot.session,
+								snapshot.session,
+								years
+							)?.[0];
+							return session
+								? readRelatedNews(service.db, service.owner, {
+										market,
+										instrumentId: id,
+										closeAt: session.closesAt
+									})
+								: [];
+						})
+						.catch(() => [])
+				: null;
+
 		return {
 			mode: service.mode,
+			change,
+			news,
 			market,
 			archivedProfile,
 			importedProfile,

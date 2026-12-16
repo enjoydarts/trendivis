@@ -24,9 +24,15 @@
 	const companyId = $derived(
 		source && /^[a-z0-9_:.~-]+$/i.test(source) && source !== '.' && source !== '..' ? source : null
 	);
-	const chartSection = $derived(
-		(market === 'JP' || market === 'US' ? `?market=${market}` : '') + '#price-analysis'
-	);
+	const chartSection = $derived.by(() => {
+		const params = new URLSearchParams();
+		if (market === 'JP' || market === 'US') params.set('market', market);
+		for (const key of ['event', 'observation', 'snapshotId', 'returnTo', 'period']) {
+			const value = page.url.searchParams.get(key);
+			if (value) params.set(key, value);
+		}
+		return (params.size ? `?${params}` : '') + '#price-analysis';
+	});
 </script>
 
 <svelte:head>

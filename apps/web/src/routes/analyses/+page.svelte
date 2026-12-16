@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import AiAnalysisPanel from '$lib/insights/AiAnalysisPanel.svelte';
-	let { data } = $props();
+	import type { PageProps } from './$types';
+	let { data }: PageProps = $props();
 	let historicalMarket = $state<'JP' | 'US'>('JP');
 	let historicalDate = $state('');
 	let historicalSubjectsText = $state('');
@@ -57,6 +58,7 @@
 			<p>過去の解説と、そのときに使った株価・根拠を確認できます。</p>
 		</div>
 		<nav class="page-actions" aria-label="AI関連画面">
+			{#if data.renewalEnabled}<a href={resolve('/review')}>観察と振り返り →</a>{/if}
 			<a href={resolve('/ai-costs')}>AI利用状況と費用 →</a>
 			<a href={resolve('/ai-settings')}>AI設定 →</a>
 		</nav>

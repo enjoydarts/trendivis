@@ -140,6 +140,7 @@
 		signedIn={data.signedIn}
 		passkeyEnabled={data.passkeyEnabled}
 		workbenchEnabled={data.workbenchEnabled}
+		renewalEnabled={data.renewalEnabled}
 		{children}
 		{preferences}
 	/>

@@ -1,3 +1,4 @@
+import { renewalChanges, renewalEnabled } from '$lib/server/insights/renewal-store.ts';
 import { error, fail, type RequestEvent } from '@sveltejs/kit';
 import { insightsFx, searchInsights } from '@trendivis/core';
 import type { InsightsFilters, InsightsMarket } from '@trendivis/contracts';
@@ -72,8 +73,22 @@ export const load: PageServerLoad = async (event) => {
 	}
 	const markets: InsightsMarket[] = market === 'ALL' ? ['JP', 'US'] : [market];
 	const service = context(event);
+	const showChanges = renewalEnabled(event.platform?.env) && params.get('view') === 'changes';
+	const changesPage = Math.min(
+		1000,
+		Math.max(1, Number.parseInt(params.get('changesPage') ?? '1', 10) || 1)
+	);
+	const changes = showChanges
+		? await renewalChanges(
+				service,
+				market,
+				params.get('snapshotId'),
+				params.get('rule'),
+				(changesPage - 1) * 25
+			)
+		: null;
 	const available = await Promise.allSettled(
-		markets.map(async (key) => {
+		(showChanges ? [] : markets).map(async (key) => {
 			const id = params.get(`snapshot${key}`) ?? undefined;
 			const snapshot = await snapshotFor(service, key, id);
 			if (id && !snapshot)
@@ -296,6 +311,8 @@ export const load: PageServerLoad = async (event) => {
 	}));
 	return {
 		mode: service.mode,
+		changes,
+		changesPage,
 		market,
 		filters: queryFilters,
 		snapshots: Object.fromEntries(

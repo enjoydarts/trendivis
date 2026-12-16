@@ -10,7 +10,7 @@
 	import AiAnalysisPanel from '$lib/insights/AiAnalysisPanel.svelte';
 	import AiRunDetails from '$lib/insights/AiRunDetails.svelte';
 	import ChartPopover from '$lib/insights/ChartPopover.svelte';
-	import { companyLearningQuery } from '$lib/insights/learning-explanations.ts';
+	import { companyLearningQuery, renewalLesson } from '$lib/insights/learning-explanations.ts';
 	import { technicalMetricGuides } from '$lib/insights/technical-metric-guides.ts';
 	import StoredCloseChart from '$lib/insights/StoredCloseChart.svelte';
 	import IndicatorChart, {
@@ -89,6 +89,12 @@
 	const chartSessions = $derived(chart.map(({ session }) => session));
 	let detailLevel = $state<'beginner' | 'detail'>('beginner');
 	let selectedIndicator = $state<IndicatorKey>('sma20');
+	$effect(() => {
+		if (data.change) {
+			selectedIndicator = data.change.rule.startsWith('RSI') ? 'rsi14' : 'sma20';
+			pricePeriod = 'day';
+		}
+	});
 	let priceStyle = $state<'line' | 'candles'>('line');
 	let pricePeriod = $state<OhlcPeriod>('day');
 	let showVolume = $state(true);
@@ -207,7 +213,7 @@
 				? resolveReturnTo(returnTo)
 				: buildDiscoverHref()
 	);
-	const guideSource = $derived(companyLearningQuery(company.id, market));
+	const guideSource = $derived(companyLearningQuery(company.id, market, page.url.searchParams));
 	function technicalMetrics(analysis: PriceAnalysisView) {
 		const basics = [
 			{ key: 'sma20', label: 'SMA 20', kind: 'price' },
@@ -261,9 +267,11 @@
 					? resolve('/saved')
 					: parsed.pathname === '/today'
 						? resolve('/today')
-						: parsed.pathname === '/discover'
-							? resolve('/discover')
-							: null;
+						: parsed.pathname === '/review'
+							? resolve('/review')
+							: parsed.pathname === '/discover'
+								? resolve('/discover')
+								: null;
 			return base ? `${base}${parsed.search}${parsed.hash}` : buildDiscoverHref();
 		} catch {
 			return buildDiscoverHref();
@@ -446,6 +454,78 @@
 	<div class="company-grid">
 		<div class="company-content">
 			<section id="price-analysis" class="price-history" aria-labelledby="history-heading">
+				{#if data.change}
+					{@const change = data.change}
+					<div class="renewal-evidence">
+						<p class="muted">日足の判定 · {change.source} · {change.session}</p>
+						<h2>{change.title}</h2>
+						<table>
+							<thead
+								><tr
+									><th scope="col">比較日</th><th scope="col">観測値</th><th scope="col"
+										>判定基準</th
+									></tr
+								></thead
+							>
+							<tbody>
+								<tr
+									><th scope="row">{change.previousSession}</th><td
+										>{change.previous.toLocaleString('ja-JP', { maximumFractionDigits: 3 })}</td
+									><td
+										>{change.previousThreshold.toLocaleString('ja-JP', {
+											maximumFractionDigits: 3
+										})}</td
+									></tr
+								>
+								<tr
+									><th scope="row">{change.session}</th><td
+										>{change.current.toLocaleString('ja-JP', { maximumFractionDigits: 3 })}</td
+									><td>{change.threshold.toLocaleString('ja-JP', { maximumFractionDigits: 3 })}</td
+									></tr
+								>
+							</tbody>
+						</table>
+						<p>{change.question}</p>
+						<p>
+							<a href={resolve(`/learn${guideSource}#${renewalLesson(change.rule)}`)}
+								>この指標の読み方</a
+							>
+							·
+							<a
+								href={resolve(
+									`/compare?symbols=${encodeURIComponent(change.market + ':' + change.symbol)}`
+								)}>銘柄比較に追加</a
+							>
+						</p>
+						<form method="POST" action={resolve('/review?/observe')}>
+							<input type="hidden" name="eventId" value={change.id} />
+							<input type="hidden" name="clientRequestId" value={change.id} />
+							<button class="button primary" name="horizon-5" value="on">5取引日後に振り返る</button
+							>
+						</form>
+						<details class="observe-options">
+							<summary>この動きを追う条件を選ぶ</summary>
+							<form method="POST" action={resolve('/review?/observe')}>
+								<input type="hidden" name="eventId" value={change.id} />
+								<input type="hidden" name="clientRequestId" value={`event-${change.id}`} />
+								<fieldset>
+									<legend>期限</legend>
+									<label><input type="checkbox" name="horizon-1" /> 1取引日</label>
+									<label><input type="checkbox" name="horizon-5" checked /> 5取引日</label>
+									<label><input type="checkbox" name="horizon-20" /> 20取引日</label>
+								</fieldset>
+								<label
+									>開始日 <select name="anchor">
+										<option value="current">最新の確定日</option>
+										<option value="event">出来事の日 {change.session}</option>
+									</select></label
+								>
+								<label>メモ <input name="note" maxlength="1000" /></label>
+								<button class="button">観察を保存</button>
+							</form>
+						</details>
+					</div>
+				{/if}
 				<div class="section-title">
 					<h2 id="history-heading">株価の推移</h2>
 					<span
@@ -573,6 +653,7 @@
 					{#await data.priceAnalysis}
 						<div class="chart-visual">
 							<StoredCloseChart
+								focusSession={data.change?.session}
 								points={chartPoints}
 								sessions={chartSessions}
 								{currency}
@@ -667,6 +748,7 @@
 						{/if}
 						<div class="chart-visual">
 							<StoredCloseChart
+								focusSession={data.change?.session}
 								points={merged.points}
 								sessions={merged.sessions}
 								{currency}
@@ -686,6 +768,7 @@
 					{:catch}
 						<div class="chart-visual">
 							<StoredCloseChart
+								focusSession={data.change?.session}
 								points={chartPoints}
 								sessions={chartSessions}
 								{currency}
@@ -748,6 +831,31 @@
 							: 'この期間の価格履歴はまだありません。'}
 					</p>{/if}
 			</section>
+			{#if data.news}
+				{#await data.news then articles}
+					<section class="renewal-news">
+						<h2>同じ時期に報じられたこと</h2>
+						{#each articles as article (article.id)}
+							<p>
+								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve --><a
+									href={article.url}
+									rel="noopener noreferrer">{article.title}</a
+								><br />
+								<small
+									>{article.source} · {new Date(article.publishedAt).toLocaleString('ja-JP', {
+										timeZone: 'Asia/Tokyo'
+									})} JST
+									{article.afterClose
+										? ' · 引け後'
+										: article.availableAtDecision
+											? ''
+											: ' · 後日取り込み'}
+								</small>
+							</p>
+						{:else}<p>保存済みの関連記事はありません。</p>{/each}
+					</section>
+				{/await}
+			{/if}
 			{#if view.isSaved}
 				<section class="watch-next panel" aria-labelledby="memo-heading">
 					<div>
@@ -992,6 +1100,42 @@
 </div>
 
 <style>
+	.observe-options form {
+		display: grid;
+		gap: 8px;
+		justify-items: start;
+		margin-top: 8px;
+	}
+	.observe-options fieldset {
+		display: flex;
+		gap: 8px;
+		flex-wrap: wrap;
+		border: 0;
+		padding: 0;
+	}
+
+	.renewal-evidence {
+		display: grid;
+		gap: 9px;
+		border-bottom: 1px solid var(--border);
+		padding-bottom: 16px;
+		margin-bottom: 18px;
+	}
+	.renewal-evidence h2,
+	.renewal-evidence p {
+		margin: 0;
+	}
+	.renewal-evidence table {
+		width: max-content;
+		max-width: 100%;
+		font-variant-numeric: tabular-nums;
+	}
+	.renewal-evidence th,
+	.renewal-evidence td {
+		text-align: left;
+		padding: 4px 12px 4px 0;
+	}
+
 	.company-page {
 		max-width: 1400px;
 		margin-inline: auto;

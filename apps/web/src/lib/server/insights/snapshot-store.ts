@@ -566,6 +566,12 @@ export class InsightsSnapshotStore {
 		};
 	}
 
+	/** Reads the original catalog without replaying newer metric revisions or downloading repair chunks. */
+	async getOriginalCatalog(market: InsightsMarket, snapshotId: string) {
+		const row = await this.snapshotRow(market, snapshotId);
+		return row?.status === 'complete' ? this.readCatalog(row, false) : null;
+	}
+
 	async hasScreenMetricRevision(
 		market: InsightsMarket,
 		snapshotId: string,
@@ -595,7 +601,7 @@ export class InsightsSnapshotStore {
 		return true;
 	}
 
-	private async readCatalog(row: SnapshotRow): Promise<InsightsSnapshot | null> {
+	private async readCatalog(row: SnapshotRow, repair = true): Promise<InsightsSnapshot | null> {
 		const { market, snapshot_id: snapshotId } = row;
 		const key = catalogObjectKey(market, snapshotId, row.input_sha256);
 		try {
@@ -621,6 +627,7 @@ export class InsightsSnapshotStore {
 		} catch {
 			// The complete source snapshot remains available while the derived catalog is repaired.
 		}
+		if (!repair) return null;
 		const snapshot = await this.get(market, snapshotId);
 		if (!snapshot) return null;
 		const companies = snapshot.companies.map((company) => ({ ...company, chart: [] }));
@@ -691,6 +698,13 @@ export class InsightsSnapshotStore {
 			offset -= chunk.company_count;
 		}
 		return null;
+	}
+
+	async getPublishedChunk(market: InsightsMarket, snapshotId: string, index: number) {
+		const row = await this.snapshotRow(market, snapshotId);
+		if (row?.status !== 'complete') return null;
+		const chunk = (await this.readManifest(row))[index];
+		return chunk ? this.readChunk(chunk) : null;
 	}
 
 	async get(market: InsightsMarket, snapshotId: string): Promise<InsightsSnapshot | null> {

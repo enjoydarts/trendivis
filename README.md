@@ -14,6 +14,8 @@ pnpm dev
 
 Open [http://127.0.0.1:5173](http://127.0.0.1:5173). For the private data-backed experience, configure passkey sign-in and provider connections as described below, then open **Market today**. Synthetic previews and fixture workflows are intended for local development only.
 
+- [リニューアル v2 の導入・運用・切り戻し](docs/renewal-v2-operations.md)
+
 ## v1.1 research preview
 
 After applying the local migrations, set `INSIGHTS_MODE=demo` in `apps/web/.dev.vars` and restart the development server. Open [Market today](http://127.0.0.1:5173/today), then try the ¥100,000 budget and dividend filters across both markets. Company details show the inputs behind the filters. Use Saved companies to write and revisit research notes.

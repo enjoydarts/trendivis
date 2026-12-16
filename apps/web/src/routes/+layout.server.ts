@@ -1,3 +1,4 @@
+import { renewalEnabled } from '$lib/server/insights/renewal-store.ts';
 import type { LayoutServerLoad } from './$types';
 import { isResearchTool, researchSection } from '$lib/insights/navigation.ts';
 import { isTheme, themeCookie } from '$lib/server/preferences.ts';
@@ -50,6 +51,7 @@ export const load: LayoutServerLoad = async ({ locals, platform, cookies, route 
 		passkeyEnabled: locals.authOrigin !== null,
 		signedIn,
 		insightsEnabled,
+		renewalEnabled: renewalEnabled(env),
 		workbenchEnabled: locals.authOrigin === null || platform?.env.FIXTURE_MODE === 'enabled',
 		researchMode,
 		researchTheme: isTheme(preferredTheme) ? preferredTheme : ('light' as const),

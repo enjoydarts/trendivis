@@ -1,4 +1,11 @@
-import { fail, type RequestEvent } from '@sveltejs/kit';
+import {
+	acknowledgeRenewalEvents,
+	undoRenewalAcknowledgment,
+	renewalBrief,
+	renewalContext,
+	renewalEnabled
+} from '$lib/server/insights/renewal-store.ts';
+import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import {
 	InsightsError,
@@ -23,6 +30,12 @@ export const load: PageServerLoad = async (event) => {
 	const service = context(event);
 	const items = await listSaved(service);
 	const market = event.url.searchParams.get('market');
+	const selected = market === 'JP' || market === 'US' ? market : 'ALL';
+	const selectedRule = event.url.searchParams.get('rule');
+	const rule = selectedRule && /^[A-Z0-9_]{1,25}$/.test(selectedRule) ? selectedRule : null;
+	const renewal = renewalEnabled(event.platform?.env)
+		? await renewalBrief(service, selected, { savedLimit: 25, rule })
+		: null;
 	const aiBySubject: Record<string, { id: string; session: string; headline: string }> =
 		Object.create(null);
 	if (service.mode === 'private' && items.length) {
@@ -47,6 +60,8 @@ export const load: PageServerLoad = async (event) => {
 	}
 	return {
 		mode: service.mode,
+		renewal,
+		rule,
 		market: market === 'JP' || market === 'US' || market === 'ALL' ? market : 'ALL',
 		items: (market === 'JP' || market === 'US'
 			? items.filter((item) => item.market === market)
@@ -60,6 +75,42 @@ export const load: PageServerLoad = async (event) => {
 };
 
 export const actions = {
+	ackChange: async (event) => {
+		const form = await event.request.formData();
+		let operation: string | null = null;
+		try {
+			const service = renewalContext(event);
+			const ids = [...new Set(form.getAll('eventId'))];
+			if (
+				!ids.length ||
+				ids.length > 50 ||
+				ids.some((id) => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))
+			)
+				return fail(422, { message: '確認する変化を選んでください。' });
+			operation = await acknowledgeRenewalEvents(service, ids.map(String));
+		} catch (cause) {
+			if (cause instanceof InsightsError) return fail(cause.status, { message: cause.message });
+			return fail(503, { message: '確認済みの状態を保存できませんでした。' });
+		}
+		const market = form.get('market');
+		const origin = form.get('from') === 'today' ? '/today' : '/saved';
+		const query = new URLSearchParams();
+		if (market === 'JP' || market === 'US') query.set('market', market);
+		if (operation) query.set('ack', operation);
+		redirect(303, query.size ? origin + '?' + query : origin);
+	},
+	undoChange: async (event) => {
+		const form = await event.request.formData();
+		const operation = form.get('operation');
+		if (typeof operation !== 'string' || !/^[0-9a-f-]{36}$/.test(operation))
+			return fail(422, { message: '確認直後の画面から取り消してください。' });
+		const service = renewalContext(event);
+		if (!(await undoRenewalAcknowledgment(service, operation)))
+			return fail(409, { message: '取り消せる確認はありません。' });
+		const origin = form.get('from') === 'today' ? '/today' : '/saved';
+		const market = form.get('market');
+		redirect(303, origin + (market === 'JP' || market === 'US' ? '?market=' + market : ''));
+	},
 	update: async (event) => {
 		const form = await event.request.formData();
 		try {

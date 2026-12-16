@@ -27,6 +27,7 @@
 		volumes = [],
 		priceStyle = 'line',
 		periodLabel,
+		focusSession,
 		compact = false
 	}: {
 		points: readonly { session: string; close: number | null }[];
@@ -43,6 +44,7 @@
 		volumes?: readonly { time: string; volume: number; positive: boolean | null }[];
 		priceStyle?: 'line' | 'candles';
 		periodLabel?: string;
+		focusSession?: string;
 		compact?: boolean;
 	} = $props();
 
@@ -72,6 +74,8 @@
 			: undefined
 	);
 	const initialIndex = $derived.by(() => {
+		const focus = focusSession ? timeline.indexOf(focusSession) : -1;
+		if (focus >= 0) return focus;
 		for (let index = timeline.length - 1; index >= 0; index--) {
 			if (prices.get(timeline[index]!) != null) return index;
 		}

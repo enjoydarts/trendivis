@@ -6,6 +6,14 @@ import { fileURLToPath, URL } from 'node:url';
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 const databaseId = process.env.TRENDIVIS_D1_DATABASE_ID;
 const collectionEnabled = process.env.TRENDIVIS_COLLECTION_ENABLED ?? '';
+const renewal = (key, fallback) => {
+	const value = process.env[key] || fallback;
+	if (value !== 'true' && value !== 'false') throw new Error(`${key} must be true or false`);
+	return value === 'true' ? 'enabled' : 'disabled';
+};
+const renewalHome = renewal('TRENDIVIS_RENEWAL_HOME_ENABLED', 'true');
+const renewalJobs = renewal('TRENDIVIS_RENEWAL_JOBS_ENABLED', 'true');
+const renewalNews = renewal('TRENDIVIS_RENEWAL_NEWS_ENABLED', 'false');
 if (!/^[\da-f]{32}$/i.test(accountId ?? '')) throw new Error('Invalid CLOUDFLARE_ACCOUNT_ID');
 if (
 	!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(databaseId ?? '') ||
@@ -71,7 +79,7 @@ const webConfig = {
 	main: fromOutput(web.main),
 	routes: [{ pattern: domain, custom_domain: true }],
 	assets: { ...web.assets, directory: fromOutput(web.assets.directory) },
-	vars,
+	vars: { ...vars, RENEWAL_HOME: renewalHome, RENEWAL_NEWS: renewalNews },
 	queues: { producers: marketProducers }
 };
 const marketConfig = {
@@ -83,6 +91,7 @@ const marketConfig = {
 	vars: {
 		...vars,
 		...marketQueueVars,
+		RENEWAL_JOBS: renewalJobs,
 		INSIGHTS_US_LIVE_MODE: mode === 'live' ? 'enabled' : 'disabled'
 	},
 	triggers: { crons: mode === 'live' ? [...market.triggers.crons, '5 16 * * *'] : [] },

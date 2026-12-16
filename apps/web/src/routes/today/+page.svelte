@@ -1,10 +1,12 @@
 <script lang="ts">
+	import { page } from '$app/state';
 	/* eslint-disable svelte/no-navigation-without-resolve -- Internal route paths are resolved before appending query parameters. */
 	import { enhance } from '$app/forms';
 	import { invalidate } from '$app/navigation';
 	import { asset, resolve } from '$app/paths';
 	import Icon from '$lib/components/Icon.svelte';
 	import MarketTabs from '$lib/insights/MarketTabs.svelte';
+	import RenewalBrief from '$lib/insights/RenewalBrief.svelte';
 	import CompanyLogo from '$lib/insights/CompanyLogo.svelte';
 	import AiAnalysisPanel from '$lib/insights/AiAnalysisPanel.svelte';
 	import MarketHorizontalBar from '$lib/insights/MarketHorizontalBar.svelte';
@@ -46,6 +48,7 @@
 			(!data.usUniverse && form?.queued === true)
 	);
 	$effect(() => {
+		if (data.renewal && page.url.searchParams.get('detail') !== 'collection') return;
 		if (!isCollecting && !data.usLiveEnabled) return;
 		const timer = setInterval(
 			() => {
@@ -144,7 +147,7 @@
 <div class="today-page">
 	<header class="today-heading">
 		<div class="title">
-			<h1>マーケット概況</h1>
+			<h1>{data.renewal ? '今日のマーケット' : 'マーケット概況'}</h1>
 			{#if data.updatedAt}
 				<time datetime={data.updatedAt}
 					><Icon name="calendar" size={16} /> {updateDate.format(Date.parse(data.updatedAt))}</time
@@ -152,16 +155,38 @@
 			{/if}
 		</div>
 		<MarketTabs value={market} path="/today" />
-		<nav class="today-actions" aria-label="銘柄リサーチ">
-			<a class="button primary" href={discoverUrl({ market })}
-				><Icon name="compass" size={17} />銘柄を探す</a
-			>
-			<a class="button secondary" href={resolve('/saved')}
-				><Icon name="bookmark" size={17} />気になる</a
-			>
-		</nav>
+		{#if !data.renewal}<nav class="today-actions" aria-label="銘柄リサーチ">
+				<a class="button primary" href={discoverUrl({ market })}
+					><Icon name="compass" size={17} />銘柄を探す</a
+				>
+				<a class="button secondary" href={resolve('/saved')}
+					><Icon name="bookmark" size={17} />気になる</a
+				>
+			</nav>{:else}<a href={resolve('/market-data')}>データ状況</a>{/if}
 	</header>
+	{#if data.renewal}
+		{#if page.url.searchParams.get('ack')}
+			<form method="POST" action={resolve('/saved?/undoChange')}>
+				<input type="hidden" name="operation" value={page.url.searchParams.get('ack')} />
+				<input type="hidden" name="market" value={market} />
+				<input type="hidden" name="from" value="today" />
+				<button class="button">直前の確認を取り消す</button>
+			</form>
+		{/if}
+		<RenewalBrief brief={data.renewal} {market} />
+	{/if}
 
+	{#if data.renewal}
+		<details class="legacy-details" open={page.url.searchParams.get('detail') === 'collection'}>
+			<summary>市場の詳しい内訳・取得状況</summary>
+			{@render marketDetails()}
+		</details>
+	{:else}
+		{@render marketDetails()}
+	{/if}
+</div>
+
+{#snippet marketDetails()}
 	<div class="market-grid">
 		{#each reports as report (report.market)}
 			{@const country = report.market}
@@ -517,9 +542,19 @@
 				</div>
 			</section>{/if}
 	{/await}
-</div>
+{/snippet}
 
 <style>
+	.legacy-details {
+		border-top: 1px solid var(--border);
+		padding: 14px 0;
+	}
+	.legacy-details summary {
+		cursor: pointer;
+	}
+	.legacy-details[open] summary {
+		margin-bottom: 16px;
+	}
 	.today-page {
 		display: grid;
 		gap: 24px;

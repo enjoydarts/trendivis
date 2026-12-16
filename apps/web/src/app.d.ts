@@ -27,6 +27,9 @@ declare global {
 				AuthBindings &
 				MarketBudgetConfig & {
 					INSIGHTS_MODE?: string;
+					RENEWAL_HOME?: string;
+					RENEWAL_JOBS?: string;
+					RENEWAL_NEWS?: string;
 					INSIGHTS_EODHD_MODE?: string;
 					INSIGHTS_US_LIVE_MODE?: string;
 					LOGO_DEV_PUBLISHABLE_KEY?: string;

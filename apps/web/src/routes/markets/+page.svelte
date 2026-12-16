@@ -77,6 +77,44 @@
 	{#if data.report.sessionState === 'delayed' || data.report.sessionState === 'waiting'}
 		<p>次の確定データを待っています。最後に保存した取引日を表示しています。</p>
 	{/if}
+	{#if data.edition}
+		<section aria-labelledby="edition-breadth">
+			<h2 id="edition-breadth">朝刊で確認した銘柄の動き</h2>
+			<p>{data.edition.session} · {data.edition.headline}</p>
+			<p>
+				上昇 {data.edition.up} · 横ばい {data.edition.flat} · 下落 {data.edition.down}
+				· 比較可能 {data.edition.compared}/{data.edition.total}銘柄 · 不足 {data.edition.total -
+					data.edition.compared}銘柄
+			</p>
+			{#if data.edition.breadthDifference != null}
+				<p>
+					3取引日そろった同じ{data.edition
+						.commonCompared}銘柄で、上昇比率は前取引日から{data.edition.breadthDifference.toFixed(
+						1
+					)}ポイント変化しました。
+				</p>
+			{/if}
+			{#if data.edition.industries?.length}
+				<details>
+					<summary>業種別の騰落率中央値</summary>
+					<ul>
+						{#each data.edition.industries as industry (industry.code)}
+							<li>
+								<a
+									href={resolve(
+										`/discover?market=${market}&sector=${encodeURIComponent(industry.code)}&snapshot${market}=${encodeURIComponent(data.edition.snapshotId)}`
+									)}>{industry.name}</a
+								>
+								{industry.median.toFixed(2)}% · 全対象中央値との差 {industry.difference.toFixed(
+									2
+								)}ポイント · {industry.compared}/{industry.total}銘柄
+							</li>
+						{/each}
+					</ul>
+				</details>
+			{/if}
+		</section>
+	{/if}
 	<section aria-labelledby="breadth">
 		<h2 id="breadth">値上がり・値下がりの広がり</h2>
 		<p class="coverage-description">

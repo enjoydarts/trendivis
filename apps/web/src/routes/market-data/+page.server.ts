@@ -6,6 +6,7 @@ import { MarketJQuantsPageStore } from '$lib/server/market-jquants-page-store.ts
 import { JQuantsBackfillStore } from '$lib/server/market-jquants-backfill-store.ts';
 import { marketBackfillMode } from '$lib/server/market-jquants-backfill-runner.ts';
 import { loadMarketVaultKey, MarketVault } from '$lib/server/market-vault.ts';
+import { renewalEnabled } from '$lib/server/insights/renewal-store.ts';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
 import { UsUniverseStore } from '$lib/server/insights/us-universe-store.ts';
 import type { Actions, PageServerLoad } from './$types';
@@ -88,8 +89,33 @@ export const load: PageServerLoad = async (event) => {
 			]);
 		const visibleInstruments = instruments.slice(0, pageSize);
 		const visibleIds = new Set(visibleInstruments.map(({ id }) => id));
+		const renewal = renewalEnabled(env)
+			? await env.DB.prepare(
+					`
+			SELECT market,session,status,next_chunk,chunk_count,failures,retry_at
+			FROM renewal_editions e WHERE e.snapshot_id=(
+				SELECT x.snapshot_id FROM renewal_editions x WHERE x.market=e.market
+				ORDER BY x.session DESC,x.cutoff DESC LIMIT 1
+			) ORDER BY market
+		`
+				)
+					.all<{
+						market: string;
+						session: string;
+						status: string;
+						next_chunk: number;
+						chunk_count: number;
+						failures: number;
+						retry_at: number;
+					}>()
+					.then((result) => result.results)
+					.catch(() => [])
+			: null;
+
 		return {
 			source: 'native' as const,
+			renewal,
+			newsEnabled: env.RENEWAL_NEWS === 'enabled',
 			nativeEnabled: true,
 			etfEnabled: env.INSIGHTS_MODE === 'private',
 			instruments: visibleInstruments,

@@ -16,6 +16,7 @@
 		signedIn,
 		passkeyEnabled,
 		workbenchEnabled,
+		renewalEnabled = false,
 		children,
 		preferences
 	}: {
@@ -27,6 +28,7 @@
 		signedIn: boolean;
 		passkeyEnabled: boolean;
 		workbenchEnabled: boolean;
+		renewalEnabled?: boolean;
 		children: Snippet;
 		preferences: Snippet;
 	} = $props();
@@ -44,9 +46,10 @@
 		return mode === 'private' ? '非公開実データ' : '架空データ';
 	});
 	const items = [
-		{ path: '/today', section: 'today', label: '概況', icon: 'grid' },
+		{ path: '/today', section: 'today', label: '今日', icon: 'grid' },
+		{ path: '/saved', section: 'saved', label: '気になる', icon: 'bookmark' },
 		{ path: '/discover', section: 'discover', label: '探す', icon: 'compass' },
-		{ path: '/saved', section: 'saved', label: '気になる', icon: 'bookmark' }
+		{ path: '/review', section: 'review', label: '振り返り', icon: 'clock' }
 	] as const;
 	const analysisItems = [
 		{ path: '/analysis', section: 'analysis', label: '分析ツール', icon: 'trend' },
@@ -54,7 +57,8 @@
 	] as const;
 	const aiItems = [
 		{ path: '/analyses', section: 'analyses', label: 'AI分析履歴', icon: 'lab' },
-		{ path: '/ai-settings', section: 'ai-settings', label: 'AI設定', icon: 'settings' }
+		{ path: '/ai-settings', section: 'ai-settings', label: 'AI設定', icon: 'settings' },
+		{ path: '/ai-costs', section: 'ai-costs', label: 'AI費用', icon: 'bars' }
 	] as const;
 	const studyItems = [
 		{ path: '/markets', section: 'markets', label: 'マーケット', icon: 'bars' },
@@ -93,7 +97,7 @@
 {/snippet}
 
 {#snippet primaryNavigation()}
-	{#each items as item (item.section)}
+	{#each items.filter((item) => renewalEnabled || item.section !== 'review') as item (item.section)}
 		<a
 			href={resolve(item.path)}
 			aria-current={active === item.section
@@ -103,7 +107,7 @@
 				: undefined}
 		>
 			<Icon name={item.icon} size={21} />
-			{item.label}
+			{item.section === 'today' && !renewalEnabled ? '概況' : item.label}
 		</a>
 	{/each}
 {/snippet}
@@ -141,7 +145,7 @@
 
 {#snippet marketDataLink()}
 	<a
-		href={resolve(workbenchEnabled ? '/market-data' : '/market-data?source=csv')}
+		href={resolve(renewalEnabled || workbenchEnabled ? '/market-data' : '/market-data?source=csv')}
 		aria-current={section === 'market-data'
 			? page.route.id === '/market-data'
 				? 'page'
@@ -234,7 +238,7 @@
 		</main>
 	</div>
 
-	<nav class="research-bottom-nav" aria-label="株式リサーチ">
+	<nav class="research-bottom-nav" class:renewed={renewalEnabled} aria-label="株式リサーチ">
 		{@render primaryNavigation()}
 		<button
 			type="button"
@@ -652,6 +656,9 @@
 			padding: 2px 7px env(safe-area-inset-bottom);
 			border-top: 1px solid var(--border);
 			background: var(--surface);
+		}
+		.research-bottom-nav.renewed {
+			grid-template-columns: repeat(5, minmax(0, 1fr));
 		}
 		.research-bottom-nav :is(a, button) {
 			min-height: 56px;

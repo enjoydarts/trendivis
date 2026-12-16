@@ -1,3 +1,5 @@
+import { advanceRenewalObservations } from './lib/server/insights/renewal-observations.ts';
+import { advanceRenewalEditions } from './lib/server/insights/renewal-store.ts';
 import { MarketCaptureWitnesses } from './lib/server/market-capture-witnesses.ts';
 import { runScheduledAnalyses } from './lib/server/ai-market/scheduled.ts';
 import type { KeyBindings } from './lib/server/ai-market/runs.ts';
@@ -55,6 +57,8 @@ interface DailyScanEnv extends MarketScanStepEnv, KeyBindings {
 	calendarYears?: ExchangeCalendarYears;
 	MARKET_SCAN_MODE: string;
 	INSIGHTS_MODE?: string;
+	RENEWAL_HOME?: string;
+	RENEWAL_JOBS?: string;
 	INSIGHTS_EODHD_MODE?: string;
 	INSIGHTS_US_LIVE_MODE?: string;
 	INSIGHTS_JP_HISTORY_BOOTSTRAP?: string;
@@ -338,7 +342,7 @@ async function advanceDailyScan(
 }
 
 const worker = {
-	async scheduled(controller, bindings) {
+	async scheduled(controller, bindings, execution?: ExecutionContext) {
 		const config = dailyScanConfig(bindings.MARKET_SCAN_MODE);
 		const live = config?.mode === 'live';
 		if (live && controller.cron === '0 16 * * *') {
@@ -357,6 +361,18 @@ const worker = {
 			return;
 		}
 		if (controller.cron === jquantsBackfillCron) {
+			if (env.INSIGHTS_MODE === 'private' && env.RENEWAL_JOBS === 'enabled' && env.HISTORY) {
+				const renewal = Promise.allSettled([
+					advanceRenewalEditions(env.DB, env.HISTORY, env.calendarYears),
+					advanceRenewalObservations(env.DB, env.HISTORY, env.calendarYears)
+				]).then((results) => {
+					if (results.some((result) => result.status === 'rejected')) {
+						console.warn('Renewal recovery failed');
+					}
+				});
+				if (execution) execution.waitUntil(renewal);
+				else await renewal;
+			}
 			await bootstrapJpHistory(env, controller.scheduledTime);
 			await scheduleJQuantsBackfill(env, controller.scheduledTime);
 			return;

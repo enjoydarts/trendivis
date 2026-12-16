@@ -252,324 +252,418 @@
 
 <svelte:head><title>銘柄を探す · Trendivis</title></svelte:head>
 
-<div class="discover-page">
-	<header class="page-heading">
-		<div>
-			<h1>銘柄を探す</h1>
-			<p>目的を選ぶと、条件と根拠を確認できます。</p>
-		</div>
-		<MarketTabs
-			value={market}
-			path="/discover"
-			query={marketQuery}
-			onNavigate={confirmMarketChange}
-		/>
-	</header>
-	<p class="search-scope">
-		{market === 'ALL'
-			? '検索対象: 日本株と米国株'
-			: market === 'JP'
-				? '検索対象: 日本株'
-				: '検索対象: 米国株'}
-		{#if filters.q}
-			· 「{filters.q}」で検索中{/if}
-	</p>
-
-	<form method="GET" action={resolve('/discover')} class="filters">
-		<input type="hidden" name="market" value={market} />
-		{#if preset}<input type="hidden" name="preset" value={preset} />{/if}
-		{#each ['snapshotJP', 'snapshotUS'] as name (name)}
-			{@const version = page.url.searchParams.get(name)}
-			{#if version}<input type="hidden" {name} value={version} />{/if}
+{#if data.changes}
+	<div class="discover-page">
+		<header class="page-heading">
+			<div>
+				<h1>今日の変化</h1>
+				<a href={resolve('/discover')}>目的から探す・条件検索</a>
+			</div>
+			<MarketTabs
+				value={market}
+				path="/discover"
+				query={(market) => new URLSearchParams({ view: 'changes', market }).toString()}
+			/>
+		</header>
+		{#each data.changes.markets as edition (edition.snapshotId)}
+			<p>
+				{edition.market === 'JP' ? '日本' : '米国'} · {edition.session} · 前取引日比を確認できた普通株
+				{edition.compared} / {edition.total} 銘柄
+			</p>
 		{/each}
-		<section class="preset-section" aria-labelledby="preset-heading">
-			<div class="preset-heading">
-				<h2 id="preset-heading">目的から探す</h2>
-				<p>保存済みの日足集計で条件を判定します。足りない履歴を推測して補いません。</p>
-			</div>
-			<div class="preset-grid">
-				<a
-					class:preset-active={preset === null}
-					class="preset-card"
-					href={resolve(`/discover?${presetQuery()}`)}
-				>
-					<strong>すべての銘柄</strong><span>集計済み銘柄を確認</span>
-				</a>
-				{#if presets}{#each Object.entries(presets) as [key, definition] (key)}
-						<a
-							class:preset-active={preset === key}
-							class="preset-card"
-							href={resolve(`/discover?${presetQuery(key)}`)}
-						>
-							<strong>{definition.name}</strong><span>{definition.description}</span><small
-								>抽出条件: {definition.condition}</small
-							>
-						</a>
-					{/each}{/if}
-			</div>
-			{#if !presets?.nearHigh52Week}
-				<p class="preset-limits">
-					選択中の保存データには52週分の終値履歴がないため、「52週高値に近い」銘柄は表示できません。
-				</p>
-			{/if}
-		</section>
-		{#if data.availableGoals.length}
-			<GoalPicker selected={selectedGoals} unavailable={unavailableGoals} />
-		{/if}
-		{#if selectedGoals.length || activeConditions.length}
-			<div class="active-conditions" aria-label="選択中の条件">
-				{#each selectedGoals as goal (goal)}
+		<form method="GET" action={resolve('/discover')}>
+			<input type="hidden" name="view" value="changes" />
+			<input type="hidden" name="market" value={market} />
+			{#if page.url.searchParams.get('snapshotId')}<input
+					type="hidden"
+					name="snapshotId"
+					value={page.url.searchParams.get('snapshotId')}
+				/>{/if}
+			<label
+				>変化の種類
+				<select name="rule" value={page.url.searchParams.get('rule') ?? ''}>
+					<option value="">すべて</option>
+					<option value="SMA20_UP">20日平均を上抜け</option>
+					<option value="SMA20_DOWN">20日平均を下抜け</option>
+					<option value="RVOL20_SPIKE">出来高が増加</option>
+					<option value="RSI14_LOW">RSIが30を下回る</option>
+					<option value="RSI14_RECOVER">RSIが30以上に戻る</option>
+				</select>
+			</label>
+			<button class="button">絞り込む</button>
+		</form>
+		{#if !data.changes.events.length}<p role="status">
+				{data.changes.markets.length
+					? 'この条件に一致した変化はありません。'
+					: 'この市場の朝刊は準備中です。'}
+			</p>{/if}
+		<ol class="change-list">
+			{#each data.changes.events.slice(0, 25) as item (item.id)}
+				{@const query = new URLSearchParams({
+					market: item.market,
+					event: item.id,
+					snapshotId: item.snapshotId,
+					returnTo: page.url.pathname + page.url.search + '#change-' + item.id
+				})}
+				<li id={`change-${item.id}`}>
+					<strong>{item.name} ({item.symbol})</strong><span>{item.session} · {item.title}</span>
 					<a
-						class="condition-chip"
-						href={resolve(`/discover?${removeGoalQuery(goal)}`)}
-						aria-label={`${goalNames[goal]}の条件を外す`}
+						href={resolve(
+							`/companies/${encodeURIComponent(item.instrumentId)}?${query}#price-analysis`
+						)}>チャートで確認</a
 					>
-						{goalNames[goal]} <span aria-hidden="true">×</span>
-					</a>
+				</li>
+			{/each}
+		</ol>
+		{#if data.changes.events.length > 25 || data.changesPage > 1}
+			<nav aria-label="変化一覧のページ">
+				{#each [data.changesPage - 1, data.changesPage + 1] as target (target)}
+					{#if target >= 1 && (target < data.changesPage || data.changes.events.length > 25)}
+						{@const params = new URLSearchParams(page.url.searchParams)}
+						{@const link = (() => {
+							params.set('changesPage', String(target));
+							return `/discover?${params}` as const;
+						})()}
+						<a class="button" href={resolve(link)}>{target < data.changesPage ? '前へ' : '次へ'}</a>
+					{/if}
 				{/each}
-				{#each activeConditions as condition (condition)}<span class="condition-chip"
-						>{condition}</span
-					>{/each}
-			</div>
+			</nav>
 		{/if}
-		<details class="advanced">
-			<summary>条件を調整</summary>
-			<div class="advanced-fields">
-				<label class="company-search-field"
-					>会社名・コード・ティッカー<input
-						id="company-search"
-						type="search"
-						name="q"
-						value={filters.q ?? ''}
-						placeholder="例: 蒼波部品 / 7203 / AAPL"
-					/></label
-				>
-				{#if data.canBudgetYen}<label
-						>円での予算<input
-							type="number"
-							min="1"
-							step="1"
-							name="budgetYen"
-							id="yen-budget"
-							bind:this={yenBudgetInput}
-							oninput={clearDollarBudget}
-							value={filters.budgetYen ?? ''}
-							placeholder="100000"
-							inputmode="numeric"
-						/></label
+	</div>
+{:else}
+	<div class="discover-page">
+		<header class="page-heading">
+			<div>
+				<h1>銘柄を探す</h1>
+				<p>目的を選ぶと、条件と根拠を確認できます。</p>
+				{#if data.renewalEnabled}<a href={resolve(`/discover?view=changes&market=${market}`)}
+						>今日の変化を見る</a
 					>{/if}
-				{#if market === 'US'}
-					<label
-						>米ドルでの予算<input
-							type="number"
-							min="1"
-							step="0.01"
-							name="budgetUsd"
-							id="dollar-budget"
-							bind:this={dollarBudgetInput}
-							oninput={clearYenBudget}
-							value={filters.budgetUsd ?? ''}
-							placeholder="1000"
-							inputmode="decimal"
+			</div>
+			<MarketTabs
+				value={market}
+				path="/discover"
+				query={marketQuery}
+				onNavigate={confirmMarketChange}
+			/>
+		</header>
+		<p class="search-scope">
+			{market === 'ALL'
+				? '検索対象: 日本株と米国株'
+				: market === 'JP'
+					? '検索対象: 日本株'
+					: '検索対象: 米国株'}
+			{#if filters.q}
+				· 「{filters.q}」で検索中{/if}
+		</p>
+
+		<form method="GET" action={resolve('/discover')} class="filters">
+			<input type="hidden" name="market" value={market} />
+			{#if preset}<input type="hidden" name="preset" value={preset} />{/if}
+			{#each ['snapshotJP', 'snapshotUS'] as name (name)}
+				{@const version = page.url.searchParams.get(name)}
+				{#if version}<input type="hidden" {name} value={version} />{/if}
+			{/each}
+			<section class="preset-section" aria-labelledby="preset-heading">
+				<div class="preset-heading">
+					<h2 id="preset-heading">目的から探す</h2>
+					<p>保存済みの日足集計で条件を判定します。足りない履歴を推測して補いません。</p>
+				</div>
+				<div class="preset-grid">
+					<a
+						class:preset-active={preset === null}
+						class="preset-card"
+						href={resolve(`/discover?${presetQuery()}`)}
+					>
+						<strong>すべての銘柄</strong><span>集計済み銘柄を確認</span>
+					</a>
+					{#if presets}{#each Object.entries(presets) as [key, definition] (key)}
+							<a
+								class:preset-active={preset === key}
+								class="preset-card"
+								href={resolve(`/discover?${presetQuery(key)}`)}
+							>
+								<strong>{definition.name}</strong><span>{definition.description}</span><small
+									>抽出条件: {definition.condition}</small
+								>
+							</a>
+						{/each}{/if}
+				</div>
+				{#if !presets?.nearHigh52Week}
+					<p class="preset-limits">
+						選択中の保存データには52週分の終値履歴がないため、「52週高値に近い」銘柄は表示できません。
+					</p>
+				{/if}
+			</section>
+			{#if data.availableGoals.length}
+				<GoalPicker selected={selectedGoals} unavailable={unavailableGoals} />
+			{/if}
+			{#if selectedGoals.length || activeConditions.length}
+				<div class="active-conditions" aria-label="選択中の条件">
+					{#each selectedGoals as goal (goal)}
+						<a
+							class="condition-chip"
+							href={resolve(`/discover?${removeGoalQuery(goal)}`)}
+							aria-label={`${goalNames[goal]}の条件を外す`}
+						>
+							{goalNames[goal]} <span aria-hidden="true">×</span>
+						</a>
+					{/each}
+					{#each activeConditions as condition (condition)}<span class="condition-chip"
+							>{condition}</span
+						>{/each}
+				</div>
+			{/if}
+			<details class="advanced">
+				<summary>条件を調整</summary>
+				<div class="advanced-fields">
+					<label class="company-search-field"
+						>会社名・コード・ティッカー<input
+							id="company-search"
+							type="search"
+							name="q"
+							value={filters.q ?? ''}
+							placeholder="例: 蒼波部品 / 7203 / AAPL"
 						/></label
 					>
-					<p class="budget-help">予算は円または米ドルのどちらか一つを入力してください。</p>
-				{/if}
-				<label
-					>並べ替え<select name="sort" value={filters.sort ?? 'code_asc'}
-						><option value="code_asc">コード順</option>
-						{#if data.availableSorts.includes('cost_asc')}<option value="cost_asc"
-								>金額が小さい順</option
-							>{/if}{#if data.availableSorts.includes('yield_desc')}<option value="yield_desc"
-								>配当利回り順</option
-							>{/if}{#if data.availableSorts.includes('change_desc')}<option value="change_desc"
-								>前日比順</option
-							>{/if}</select
-					></label
+					{#if data.canBudgetYen}<label
+							>円での予算<input
+								type="number"
+								min="1"
+								step="1"
+								name="budgetYen"
+								id="yen-budget"
+								bind:this={yenBudgetInput}
+								oninput={clearDollarBudget}
+								value={filters.budgetYen ?? ''}
+								placeholder="100000"
+								inputmode="numeric"
+							/></label
+						>{/if}
+					{#if market === 'US'}
+						<label
+							>米ドルでの予算<input
+								type="number"
+								min="1"
+								step="0.01"
+								name="budgetUsd"
+								id="dollar-budget"
+								bind:this={dollarBudgetInput}
+								oninput={clearYenBudget}
+								value={filters.budgetUsd ?? ''}
+								placeholder="1000"
+								inputmode="decimal"
+							/></label
+						>
+						<p class="budget-help">予算は円または米ドルのどちらか一つを入力してください。</p>
+					{/if}
+					<label
+						>並べ替え<select name="sort" value={filters.sort ?? 'code_asc'}
+							><option value="code_asc">コード順</option>
+							{#if data.availableSorts.includes('cost_asc')}<option value="cost_asc"
+									>金額が小さい順</option
+								>{/if}{#if data.availableSorts.includes('yield_desc')}<option value="yield_desc"
+									>配当利回り順</option
+								>{/if}{#if data.availableSorts.includes('change_desc')}<option value="change_desc"
+									>前日比順</option
+								>{/if}</select
+						></label
+					>
+					{#if market === 'ALL'}
+						{@render sectorFilter('JP', 'sectorJP', '日本の業種')}
+						{@render sectorFilter('US', 'sectorUS', '米国の業種')}
+						{@render venueFilter('JP', 'venueJP', '日本の市場区分', filters.venueJP)}
+						{@render venueFilter('US', 'venueUS', '米国の取引所', filters.venueUS)}
+					{:else}
+						{@render sectorFilter(market, 'sector', '業種')}
+						{@render venueFilter(
+							market,
+							'venue',
+							market === 'JP' ? '市場区分' : '取引所',
+							filters.venue
+						)}
+					{/if}
+				</div>
+			</details>
+			<div class="filter-actions">
+				<p>複数の目的を選ぶと、すべての条件に合う候補を表示します。</p>
+				<button class="button primary" type="submit"
+					>条件を適用 <span aria-hidden="true">→</span></button
 				>
-				{#if market === 'ALL'}
-					{@render sectorFilter('JP', 'sectorJP', '日本の業種')}
-					{@render sectorFilter('US', 'sectorUS', '米国の業種')}
-					{@render venueFilter('JP', 'venueJP', '日本の市場区分', filters.venueJP)}
-					{@render venueFilter('US', 'venueUS', '米国の取引所', filters.venueUS)}
-				{:else}
-					{@render sectorFilter(market, 'sector', '業種')}
-					{@render venueFilter(
-						market,
-						'venue',
-						market === 'JP' ? '市場区分' : '取引所',
-						filters.venue
-					)}
-				{/if}
 			</div>
-		</details>
-		<div class="filter-actions">
-			<p>複数の目的を選ぶと、すべての条件に合う候補を表示します。</p>
-			<button class="button primary" type="submit"
-				>条件を適用 <span aria-hidden="true">→</span></button
-			>
-		</div>
-	</form>
+		</form>
 
-	<section class="results" aria-live="polite" aria-atomic="false">
-		{#if pendingMarkets.length}
-			<div class="pending-markets" role="status">
-				<strong>市場データを準備しています</strong>
-				<p>
-					{pendingMarkets
-						.map(marketName)
-						.join('・')}の集計版はまだ利用できません。準備が整うまで対象日や候補数を表示しません。
-				</p>
-			</div>
-		{/if}
-		{#each marketErrors as marketError (marketError.market)}
-			<aside class="market-error" role="status">
-				<div>
-					<strong>{marketName(marketError.market)}の集計版を読み込めません</strong>
+		<section class="results" aria-live="polite" aria-atomic="false">
+			{#if pendingMarkets.length}
+				<div class="pending-markets" role="status">
+					<strong>市場データを準備しています</strong>
 					<p>
-						{marketError.stale
-							? '指定した過去の集計版が利用できません。'
-							: 'この市場の集計版が利用できない状態です。'}他市場の検索結果は引き続き表示しています。
+						{pendingMarkets
+							.map(marketName)
+							.join('・')}の集計版はまだ利用できません。準備が整うまで対象日や候補数を表示しません。
 					</p>
 				</div>
-				<a href={resolve(`/discover?${retryMarketQuery(marketError.market)}`)}>最新の集計で再試行</a
-				>
-			</aside>
-		{/each}
-		{#if groups.length}
-			<div class="results-heading">
-				<div>
-					<h2>検索結果</h2>
-				</div>
-				<p>
-					{pagination.totalMatches.toLocaleString()}件が一致
-				</p>
-			</div>
-			{#if combinedItems.length}
-				<CompanyRows
-					items={combinedItems}
-					{savedIds}
-					saveResult={actionStatus}
-					filters={companyFilters}
-					returnTo={page.url.searchParams.has('page')
-						? `/discover?${pageQuery(pagination.page)}`
-						: `/discover?${searchUrl}`}
-					budgetYen={filters.budgetYen}
-					budgetUsd={filters.budgetUsd}
-					discoveryReasons={combinedDiscoveryReasons}
-					showMarket={market === 'ALL'}
-				/>
-				{#if pagination.totalPages > 1}
-					<nav class="pagination" aria-label="検索結果のページ送り">
-						<div class="pagination-range">
-							<strong
-								>{pagination.first.toLocaleString()}〜{pagination.last.toLocaleString()}件</strong
-							>
-							<span> / {pagination.totalMatches.toLocaleString()}件</span>
-						</div>
-						<div class="pagination-controls">
-							{#if pagination.page > 1}
-								<a href={resolve(`/discover?${pageQuery(pagination.page - 1)}`)} aria-label="前へ"
-									>← 前へ</a
-								>
-							{:else}
-								<span class="pagination-disabled" aria-disabled="true">← 前へ</span>
-							{/if}
-							<span class="pagination-current">
-								<strong>{pagination.page}</strong> / {pagination.totalPages}ページ
-							</span>
-							{#if pagination.page < pagination.totalPages}
-								<a href={resolve(`/discover?${pageQuery(pagination.page + 1)}`)} aria-label="次へ"
-									>次へ →</a
-								>
-							{:else}
-								<span class="pagination-disabled" aria-disabled="true">次へ →</span>
-							{/if}
-						</div>
-					</nav>
-				{/if}
-			{:else}
-				<div class="no-results">
-					<strong>条件に合う銘柄がありません</strong>
-					<p>別の目的を選ぶか、検索条件を変更してください。</p>
-				</div>
 			{/if}
-			{#each groups as group (group.market)}
-				<section
-					class="market-results"
-					class:jp={group.market === 'JP'}
-					class:us={group.market === 'US'}
-					aria-labelledby={`results-${group.market}`}
-				>
-					<div class="market-results-heading">
-						<div>
-							<h3 id={`results-${group.market}`}>
-								{marketName(group.market)}株の集計
-								<span class="market-count">{group.counts.matched.toLocaleString()}銘柄</span>
-							</h3>
-							<p>{group.snapshot.session} · {group.snapshot.timeZone}</p>
-							<p class="scope-note">
-								{#if group.snapshot.scope === 'imported'}
-									取り込み銘柄のみ · 市場全体の一覧ではありません
-								{:else}
-									市場全体 · {group.market === 'JP' ? '東証上場普通株' : 'NYSE・Nasdaq上場普通株'}
-								{/if}
-							</p>
-						</div>
+			{#each marketErrors as marketError (marketError.market)}
+				<aside class="market-error" role="status">
+					<div>
+						<strong>{marketName(marketError.market)}の集計版を読み込めません</strong>
 						<p>
-							対象 <strong>{group.counts.total.toLocaleString()}</strong> 件 / 条件外 {group.counts.excluded.toLocaleString()}
-							件 / 判定できず {group.counts.unknown.toLocaleString()} 件
+							{marketError.stale
+								? '指定した過去の集計版が利用できません。'
+								: 'この市場の集計版が利用できない状態です。'}他市場の検索結果は引き続き表示しています。
 						</p>
 					</div>
-					{#if group.missing52Week}
-						<p class="scope-note">
-							{group.missing52Week.toLocaleString()}銘柄は、52週分の分割調整済み終値を確認できず判定を保留しました。
-						</p>
-					{/if}
-					{#if group.counts.unknown > 0 && group.unknownByGoal && Object.values(group.unknownByGoal).some((count) => (count ?? 0) > 0)}
-						<aside class="unknown-explanation" aria-label="判定できなかった条件">
-							<strong>判定できない理由</strong>
-							<p>条件ごとの件数です。企業詳細で銘柄ごとの不足項目を確認できます。</p>
-							<ul>
-								{#each selectedGoals.filter((goal) => (group.unknownByGoal?.[goal] ?? 0) > 0) as goal (goal)}
-									<li>
-										<b>{goalNames[goal]}</b><span
-											>{group.unknownByGoal?.[goal]?.toLocaleString()}銘柄</span
-										><small>{unknownHelp[goal]}が不足</small>
-									</li>
-								{/each}
-							</ul>
-						</aside>
-					{/if}
-					{#if selectedGoals.length > 0 && group.relaxations}
-						<nav
-							class="relaxation-links"
-							aria-label={`${marketName(group.market)}の条件を一つ外す`}
-						>
-							条件を一つ外して再検索:
-							{#each selectedGoals.filter((goal) => group.relaxations?.[goal] !== undefined) as goal (goal)}
-								<a href={resolve(`/discover?${removeGoalQuery(goal)}`)}
-									>{goalNames[goal]}を外すと {group.relaxations?.[goal]?.toLocaleString()}件</a
+					<a href={resolve(`/discover?${retryMarketQuery(marketError.market)}`)}
+						>最新の集計で再試行</a
+					>
+				</aside>
+			{/each}
+			{#if groups.length}
+				<div class="results-heading">
+					<div>
+						<h2>検索結果</h2>
+					</div>
+					<p>
+						{pagination.totalMatches.toLocaleString()}件が一致
+					</p>
+				</div>
+				{#if combinedItems.length}
+					<CompanyRows
+						items={combinedItems}
+						{savedIds}
+						saveResult={actionStatus}
+						filters={companyFilters}
+						returnTo={page.url.searchParams.has('page')
+							? `/discover?${pageQuery(pagination.page)}`
+							: `/discover?${searchUrl}`}
+						budgetYen={filters.budgetYen}
+						budgetUsd={filters.budgetUsd}
+						discoveryReasons={combinedDiscoveryReasons}
+						showMarket={market === 'ALL'}
+					/>
+					{#if pagination.totalPages > 1}
+						<nav class="pagination" aria-label="検索結果のページ送り">
+							<div class="pagination-range">
+								<strong
+									>{pagination.first.toLocaleString()}〜{pagination.last.toLocaleString()}件</strong
 								>
-							{/each}
+								<span> / {pagination.totalMatches.toLocaleString()}件</span>
+							</div>
+							<div class="pagination-controls">
+								{#if pagination.page > 1}
+									<a href={resolve(`/discover?${pageQuery(pagination.page - 1)}`)} aria-label="前へ"
+										>← 前へ</a
+									>
+								{:else}
+									<span class="pagination-disabled" aria-disabled="true">← 前へ</span>
+								{/if}
+								<span class="pagination-current">
+									<strong>{pagination.page}</strong> / {pagination.totalPages}ページ
+								</span>
+								{#if pagination.page < pagination.totalPages}
+									<a href={resolve(`/discover?${pageQuery(pagination.page + 1)}`)} aria-label="次へ"
+										>次へ →</a
+									>
+								{:else}
+									<span class="pagination-disabled" aria-disabled="true">次へ →</span>
+								{/if}
+							</div>
 						</nav>
 					{/if}
-					{#if group.market === 'US' && filters.budgetYen !== undefined}
-						<p class="fx-note">
-							{group.snapshot.fx
-								? `1米ドル = ${formatCurrency(group.snapshot.fx.rate, 'JPY')}（${group.snapshot.fx.date}）`
-								: '為替の更新待ちです。米国株の円換算と円予算の判定は保留中です。'}
-						</p>
-					{/if}
-				</section>
-			{/each}
-		{:else if !pendingMarkets.length && !marketErrors.length}
-			<p class="empty-note">選択した市場の集計版はまだありません。</p>
-		{/if}
-	</section>
-</div>
+				{:else}
+					<div class="no-results">
+						<strong>条件に合う銘柄がありません</strong>
+						<p>別の目的を選ぶか、検索条件を変更してください。</p>
+					</div>
+				{/if}
+				{#each groups as group (group.market)}
+					<section
+						class="market-results"
+						class:jp={group.market === 'JP'}
+						class:us={group.market === 'US'}
+						aria-labelledby={`results-${group.market}`}
+					>
+						<div class="market-results-heading">
+							<div>
+								<h3 id={`results-${group.market}`}>
+									{marketName(group.market)}株の集計
+									<span class="market-count">{group.counts.matched.toLocaleString()}銘柄</span>
+								</h3>
+								<p>{group.snapshot.session} · {group.snapshot.timeZone}</p>
+								<p class="scope-note">
+									{#if group.snapshot.scope === 'imported'}
+										取り込み銘柄のみ · 市場全体の一覧ではありません
+									{:else}
+										市場全体 · {group.market === 'JP' ? '東証上場普通株' : 'NYSE・Nasdaq上場普通株'}
+									{/if}
+								</p>
+							</div>
+							<p>
+								対象 <strong>{group.counts.total.toLocaleString()}</strong> 件 / 条件外 {group.counts.excluded.toLocaleString()}
+								件 / 判定できず {group.counts.unknown.toLocaleString()} 件
+							</p>
+						</div>
+						{#if group.missing52Week}
+							<p class="scope-note">
+								{group.missing52Week.toLocaleString()}銘柄は、52週分の分割調整済み終値を確認できず判定を保留しました。
+							</p>
+						{/if}
+						{#if group.counts.unknown > 0 && group.unknownByGoal && Object.values(group.unknownByGoal).some((count) => (count ?? 0) > 0)}
+							<aside class="unknown-explanation" aria-label="判定できなかった条件">
+								<strong>判定できない理由</strong>
+								<p>条件ごとの件数です。企業詳細で銘柄ごとの不足項目を確認できます。</p>
+								<ul>
+									{#each selectedGoals.filter((goal) => (group.unknownByGoal?.[goal] ?? 0) > 0) as goal (goal)}
+										<li>
+											<b>{goalNames[goal]}</b><span
+												>{group.unknownByGoal?.[goal]?.toLocaleString()}銘柄</span
+											><small>{unknownHelp[goal]}が不足</small>
+										</li>
+									{/each}
+								</ul>
+							</aside>
+						{/if}
+						{#if selectedGoals.length > 0 && group.relaxations}
+							<nav
+								class="relaxation-links"
+								aria-label={`${marketName(group.market)}の条件を一つ外す`}
+							>
+								条件を一つ外して再検索:
+								{#each selectedGoals.filter((goal) => group.relaxations?.[goal] !== undefined) as goal (goal)}
+									<a href={resolve(`/discover?${removeGoalQuery(goal)}`)}
+										>{goalNames[goal]}を外すと {group.relaxations?.[goal]?.toLocaleString()}件</a
+									>
+								{/each}
+							</nav>
+						{/if}
+						{#if group.market === 'US' && filters.budgetYen !== undefined}
+							<p class="fx-note">
+								{group.snapshot.fx
+									? `1米ドル = ${formatCurrency(group.snapshot.fx.rate, 'JPY')}（${group.snapshot.fx.date}）`
+									: '為替の更新待ちです。米国株の円換算と円予算の判定は保留中です。'}
+							</p>
+						{/if}
+					</section>
+				{/each}
+			{:else if !pendingMarkets.length && !marketErrors.length}
+				<p class="empty-note">選択した市場の集計版はまだありません。</p>
+			{/if}
+		</section>
+	</div>
+{/if}
 
 <style>
+	.change-list {
+		list-style: none;
+		padding: 0;
+	}
+	.change-list li {
+		display: grid;
+		gap: 5px;
+		border-top: 1px solid var(--border);
+		padding: 12px 0;
+	}
 	.discover-page {
 		max-width: 1280px;
 		margin-inline: auto;

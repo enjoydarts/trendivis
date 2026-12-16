@@ -1,0 +1,89 @@
+import { expect, test } from '@playwright/test';
+
+test('daily brief opens evidence, saves a five-session observation and brings the result back home', async ({
+	page
+}, testInfo) => {
+	const sizes = [
+		{ width: 1440, height: 960, name: 'desktop' },
+		{ width: 390, height: 844, name: 'mobile-390' },
+		{ width: 360, height: 800, name: 'mobile-360' }
+	];
+	for (const [index, size] of sizes.entries()) {
+		await page.setViewportSize(size);
+		await page.goto('/today');
+		await expect(
+			page.getByRole('heading', { name: '今日のマーケット', exact: true })
+		).toBeVisible();
+		await expect(page.getByRole('heading', { name: '今日起きた変化' })).toBeVisible();
+		const dimensions = await page.evaluate(() => [
+			document.documentElement.scrollWidth,
+			innerWidth
+		]);
+		expect(dimensions[0]!, size.name).toBeLessThanOrEqual(dimensions[1]!);
+		await page.screenshot({
+			path: testInfo.outputPath(`today-${size.name}.png`),
+			fullPage: true
+		});
+		const firstViewportAction = await page.evaluate(() => {
+			const candidates = [...document.querySelectorAll('a')].filter(
+				(link) => link.classList.contains('review') || /チャートで確認/.test(link.textContent ?? '')
+			);
+			return candidates.some((link) => {
+				const rect = link.getBoundingClientRect();
+				const bottom = document.querySelector('.research-bottom-nav')?.getBoundingClientRect();
+				return (
+					rect.width > 0 &&
+					rect.height > 0 &&
+					rect.top >= 0 &&
+					rect.bottom <= (bottom?.height ? bottom.top : innerHeight)
+				);
+			});
+		});
+		expect(
+			firstViewportAction,
+			`${size.name}: first change or review entry should be above the fold`
+		).toBe(true);
+		const action = page.getByRole('link', { name: 'チャートで確認' }).first();
+		await action.click();
+		await expect(page).toHaveURL(/event=[a-f0-9]{64}/);
+		await expect(page.getByText('日足の判定', { exact: false })).toBeVisible();
+		await page.screenshot({
+			path: testInfo.outputPath(`evidence-${size.name}.png`),
+			fullPage: true
+		});
+		if (index === 0) {
+			const evidenceUrl = page.url();
+			await page.getByRole('link', { name: 'この指標の読み方', exact: true }).click();
+			await expect(page.getByRole('heading', { name: '学習ガイド', level: 1 })).toBeVisible();
+			await page.getByRole('link', { name: '見ていた銘柄に戻る' }).click();
+			expect(new URL(page.url()).searchParams.get('event')).toEqual(
+				new URL(evidenceUrl).searchParams.get('event')
+			);
+			await page.getByRole('button', { name: '5取引日後に振り返る' }).click();
+			await expect(page).toHaveURL(/\/review\/[0-9a-f-]+\?saved=1$/);
+			await expect(page.getByRole('status')).toContainText('観察を保存しました');
+			await page.getByRole('button', { name: '合成データで期限後を試す' }).click();
+			await expect(page.getByText('終値 -3.92%', { exact: false })).toBeVisible();
+		} else {
+			await page.goto('/today');
+			await page
+				.getByRole('link', { name: '判定を確認', exact: false })
+				.or(page.locator('a.review'))
+				.first()
+				.click();
+		}
+		await expect(page.getByRole('heading', { name: '期限ごとの結果' })).toBeVisible();
+		await page.getByText('その後の値動きを見る', { exact: true }).click();
+		await expect(page.getByRole('table', { name: '観察の確定終値と条件' })).toBeVisible();
+		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+			true
+		);
+		await page.screenshot({
+			path: testInfo.outputPath(`review-${size.name}.png`),
+			fullPage: true
+		});
+	}
+	await page.getByRole('button', { name: 'この期限を確認済みにする' }).click();
+	await page.goto('/today');
+	await expect(page.getByRole('heading', { name: '振り返れるようになりました' })).toHaveCount(0);
+});

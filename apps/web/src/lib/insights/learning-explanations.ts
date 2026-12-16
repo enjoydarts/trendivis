@@ -14,11 +14,26 @@ export const educationKeys: ReadonlySet<string> = new Set([
 	'52week'
 ]);
 
-export function companyLearningQuery(id?: string, market?: string | null): '' | `?${string}` {
+export function companyLearningQuery(
+	id?: string,
+	market?: string | null,
+	context?: URLSearchParams
+): '' | `?${string}` {
 	if (!id) return '';
 	const params = new URLSearchParams({ from: id });
 	if (market === 'JP' || market === 'US') params.set('market', market);
+	for (const key of ['event', 'observation', 'snapshotId', 'returnTo', 'period']) {
+		const value = context?.get(key);
+		if (value) params.set(key, value);
+	}
 	return `?${params}`;
+}
+
+export function renewalLesson(rule: string) {
+	if (rule.startsWith('RSI')) return 'rsi14';
+	if (rule.startsWith('RVOL')) return 'volume';
+	if (rule.startsWith('REL')) return 'relative-strength';
+	return 'sma';
 }
 
 export function explainIndicator(indicator: string, observation?: Observation) {

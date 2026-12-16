@@ -128,6 +128,13 @@
 		</p>
 	</div>
 	<div class="market-actions">
+		{#if data.renewalEnabled}<a class="button" href={resolve('/today?detail=collection')}
+				>日米の取得状況と更新操作</a
+			>{/if}
+		{#if data.source === 'native' && data.newsEnabled}<a
+				class="button"
+				href={resolve('/market-data/news')}>関連記事の取り込み</a
+			>{/if}
 		<a class="button" href={resolve('/market-data/csv')}>{csv.importTitle}</a>
 		{#if native?.backfillAvailable}
 			<a class="button" href={resolve('/market-data/backfill')}>{backfillMessages[locale].title}</a>
@@ -150,6 +157,23 @@
 	</div>
 </div>
 
+{#if data.source === 'native' && data.renewal}
+	<section class="panel">
+		<div class="panel-head"><h2>朝刊の生成状況</h2></div>
+		<div class="panel-body">
+			{#each data.renewal as edition (edition.market)}
+				<p>
+					{edition.market === 'JP' ? '日本' : '米国'} · {edition.session} ·
+					{edition.status === 'complete'
+						? '公開済み'
+						: `処理ブロック ${edition.next_chunk}/${edition.chunk_count}`}
+					{#if edition.failures}
+						· 再試行待ち ({edition.failures}回){/if}
+				</p>
+			{:else}<p>生成済みの朝刊はありません。</p>{/each}
+		</div>
+	</section>
+{/if}
 <div class="import-layout" class:csv-layout={data.source !== 'native'}>
 	{#if budget}
 		<section class="panel" aria-labelledby="import-prices">

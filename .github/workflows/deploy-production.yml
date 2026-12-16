@@ -66,6 +66,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           TRENDIVIS_D1_DATABASE_ID: ${{ vars.TRENDIVIS_D1_DATABASE_ID }}
           TRENDIVIS_COLLECTION_ENABLED: ${{ vars.TRENDIVIS_COLLECTION_ENABLED }}
+          TRENDIVIS_RENEWAL_HOME_ENABLED: ${{ vars.TRENDIVIS_RENEWAL_HOME_ENABLED }}
+          TRENDIVIS_RENEWAL_JOBS_ENABLED: ${{ vars.TRENDIVIS_RENEWAL_JOBS_ENABLED }}
+          TRENDIVIS_RENEWAL_NEWS_ENABLED: ${{ vars.TRENDIVIS_RENEWAL_NEWS_ENABLED }}
         run: node scripts/cloudflare-production-config.mjs apps/web/.production
       - name: Validate configuration and migration plan
         run: |

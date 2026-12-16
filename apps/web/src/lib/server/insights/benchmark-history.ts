@@ -1,5 +1,5 @@
 import type { InsightsMarket } from '@trendivis/contracts';
-import type { MarketImportStore } from '../market-import-store.ts';
+import type { MarketImportStore, MarketObservationWindow } from '../market-import-store.ts';
 
 type Close = { readonly session: string; readonly close: number | null };
 const benchmarkIds = { JP: 'jquants:TOPIX', US: 'eodhd:INDX:GSPC' } as const;
@@ -8,9 +8,12 @@ export const benchmarkNames = { JP: 'TOPIX', US: 'S&P 500' } as const;
 export async function readBenchmarkCloses(
 	store: MarketImportStore,
 	market: InsightsMarket,
-	range: { from: string; to: string }
+	range: { from: string; to: string },
+	asOf?: { windows: MarketObservationWindow[]; cutoff: string }
 ): Promise<Close[]> {
-	const history = await store.history(benchmarkIds[market], 400, range);
+	const history = asOf
+		? await store.historyAt(benchmarkIds[market], asOf.windows, asOf.cutoff)
+		: await store.history(benchmarkIds[market], 400, range);
 	if (
 		!history ||
 		history.instrument.id !== benchmarkIds[market] ||
