@@ -1,0 +1,55 @@
+name: Test D1 alert email
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  send:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - name: Send one test message through Resend
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          D1_ALERT_FROM: ${{ secrets.D1_ALERT_FROM || vars.D1_ALERT_FROM }}
+          D1_ALERT_TO: ${{ secrets.D1_ALERT_TO || vars.D1_ALERT_TO }}
+        run: |
+          node --input-type=module <<'NODE'
+          const { RESEND_API_KEY, D1_ALERT_FROM, D1_ALERT_TO, GITHUB_RUN_ID } = process.env;
+          const mailbox = /^[^\s<>,;@]+@[^\s<>,;@]+\.[^\s<>,;@]+$/;
+          if (!RESEND_API_KEY || !mailbox.test(D1_ALERT_FROM ?? '') ||
+              !mailbox.test(D1_ALERT_TO ?? '') || !/^\d+$/.test(GITHUB_RUN_ID ?? '')) {
+            console.error('Missing or invalid production email settings.');
+            process.exit(1);
+          }
+          const response = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            redirect: 'error',
+            signal: AbortSignal.timeout(15000),
+            headers: {
+              Authorization: 'Bearer ' + RESEND_API_KEY,
+              'Content-Type': 'application/json',
+              'Idempotency-Key': 'trendivis-d1/manual-test/' + GITHUB_RUN_ID
+            },
+            body: JSON.stringify({
+              from: D1_ALERT_FROM,
+              to: [D1_ALERT_TO],
+              subject: '[Trendivis] D1 アラート配信テスト #' + GITHUB_RUN_ID,
+              text: 'Trendivis の D1 監視メールの配信テストです。障害通知ではありません。'
+            })
+          });
+          if (!response.ok) {
+            console.error('Resend rejected the test email. HTTP ' + response.status);
+            process.exit(1);
+          }
+          const { id } = await response.json();
+          if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id)) {
+            console.error('Resend returned an unexpected message ID.');
+            process.exit(1);
+          }
+          console.log('Resend accepted test email ' + id);
+          NODE
