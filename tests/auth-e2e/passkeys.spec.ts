@@ -1412,6 +1412,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 				expect((await page.goto(origin + path))?.status()).toBe(200);
 				const main = page.locator('main.workspace-content');
 				await expect(main.getByRole('heading', { level: 1 })).toBeVisible();
+				await expect(main.locator('.panel').first()).toBeVisible();
 				expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
 					360
 				);
@@ -1523,7 +1524,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		expect(seededCapture.status()).toBe(200);
 		await page.goto(origin + '/today');
 		await expect(page.getByText('この市場の集計版を準備しています')).toHaveCount(1);
-		await page.getByText('運用情報・収集状況', { exact: true }).click();
+		await expect(page.getByRole('region', { name: '運用情報・収集状況' })).toBeVisible();
 		await page.getByText('所有者向け: 市場データの更新', { exact: true }).click();
 		await expect(page.getByRole('button', { name: '米国株をAPIで更新' })).toBeVisible();
 		const coverage = await page.request.get(origin + '/api/v1/insights/market');
@@ -3704,7 +3705,9 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			await page.setViewportSize({ width, height: 800 });
 			await page.goto(origin + '/today?market=ALL');
 			await expect(page.getByRole('heading', { name: '今日のマーケット' })).toBeVisible();
-			await expect(page.getByText('市場の朝刊を準備しています。')).toBeVisible();
+			await expect(
+				page.locator('.panel').filter({ hasText: '市場の朝刊を準備しています。' })
+			).toBeVisible();
 			const marketDetails = page.getByRole('region', { name: '市場の詳しい内訳・取得状況' });
 			await expect(
 				marketDetails.getByRole('heading', { name: '日本市場', exact: true })
@@ -3712,6 +3715,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			await expect(
 				marketDetails.getByRole('heading', { name: '米国市場', exact: true })
 			).toBeVisible();
+			await expect(marketDetails.getByRole('region', { name: '運用情報・収集状況' })).toBeVisible();
 			await expect(page.getByRole('heading', { name: 'この動きの読み方' })).toHaveCount(0);
 			expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
 				width

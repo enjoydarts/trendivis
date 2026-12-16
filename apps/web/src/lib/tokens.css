@@ -14,6 +14,8 @@
 	--selected-text: #07664f;
 	--on-brand: #fff;
 	--panel-raised: #eef4f2;
+	--panel-border: #cfdfd9;
+	--panel-shadow: 0 1px 3px rgb(22 49 46 / 7%);
 	--warn-soft: #fff4e4;
 	--chart-a: #ab610e;
 	--chart-b: #5f55bb;
@@ -40,6 +42,7 @@
 	--page-section-gap: 24px;
 	--panel-padding: 20px;
 	--panel-heading-padding: 14px;
+	--panel-gap: 16px;
 	--workspace-bar-height: 68px;
 }
 
@@ -59,6 +62,8 @@
 	--selected-text: #9beacc;
 	--on-brand: #122e28;
 	--panel-raised: #223639;
+	--panel-border: #405a5d;
+	--panel-shadow: 0 1px 3px rgb(0 0 0 / 22%);
 	--warn-soft: #453728;
 	--chart-a: #f4bb72;
 	--chart-b: #bcadfa;
@@ -79,6 +84,7 @@
 		--page-gutter: 15px;
 		--page-section-gap: 18px;
 		--panel-padding: 14px;
+		--panel-gap: 14px;
 		--workspace-bar-height: 62px;
 	}
 }

@@ -369,9 +369,13 @@ h3 {
 
 .panel {
 	min-width: 0;
-	border: 1px solid var(--border);
+	border: 1px solid var(--panel-border);
 	border-radius: var(--radius);
 	background: var(--surface);
+	box-shadow: var(--panel-shadow);
+}
+.panel :where(.panel) {
+	box-shadow: none;
 }
 .panel-head {
 	display: flex;
@@ -392,13 +396,13 @@ h3 {
 .panel-stack {
 	display: grid;
 	align-content: start;
-	gap: 16px;
+	gap: var(--panel-gap);
 	min-width: 0;
 }
 .data-layout {
 	display: grid;
 	grid-template-columns: minmax(0, 2.2fr) minmax(260px, 1fr);
-	gap: 16px;
+	gap: var(--panel-gap);
 	align-items: start;
 }
 .empty {

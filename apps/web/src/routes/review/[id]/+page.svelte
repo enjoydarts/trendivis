@@ -20,12 +20,12 @@
 			観察を保存しました。次の判定日は {item.results[0]?.dueSession} です。
 		</p>{/if}
 	{#if form?.message}<p role="alert">{form.message}</p>{/if}
-	<section aria-labelledby="question">
+	<section class="panel panel-body" aria-labelledby="question">
 		<h2 id="question" class="research-section-title">確かめたかったこと</h2>
 		<p>{item.question}</p>
 		<a href={resolve(item.evidenceUrl)}>当時の根拠とチャートを開く</a>
 	</section>
-	<section aria-labelledby="results">
+	<section class="panel panel-body" aria-labelledby="results">
 		<h2 id="results" class="research-section-title">期限ごとの結果</h2>
 		{#each item.results as result (result.id)}
 			<article>
@@ -98,7 +98,7 @@
 			</form>
 		{/if}
 	</section>
-	<section>
+	<section class="panel panel-body">
 		<h2 class="research-section-title">振り返りメモ</h2>
 		{#if item.status === 'archived'}
 			<p>観察は終了しました。</p>
@@ -122,10 +122,6 @@
 		max-width: var(--page-max-width, 1490px);
 		margin: 0 auto;
 	}
-	header,
-	section {
-		padding: 1.2rem 0;
-	}
 	header h1 {
 		margin: 0.6rem 0 0.25rem;
 	}
@@ -135,10 +131,15 @@
 		color: var(--muted);
 	}
 	section {
-		border-top: 1px solid var(--border);
+		margin-block-end: var(--page-section-gap);
 	}
 	article {
 		padding: 0.4rem 0;
+	}
+	article + article {
+		margin-top: 14px;
+		padding-top: 14px;
+		border-top: 1px solid var(--border);
 	}
 	a {
 		color: var(--brand);

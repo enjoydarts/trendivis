@@ -73,9 +73,9 @@
 </div>
 
 {#if form?.scanned}
-	<p class="status-message positive" role="status">{t.scanDone}</p>
+	<p class="status-message workspace-notice" role="status">{t.scanDone}</p>
 {:else if form?.message}
-	<p class="status-message warning" role="alert">{t.scanError}</p>
+	<p class="status-message workspace-notice" role="alert">{t.scanError}</p>
 {/if}
 
 <div class="metrics panel">

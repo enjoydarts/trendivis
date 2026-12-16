@@ -35,78 +35,88 @@
 	</nav>
 	{#if form?.message}<p role="alert">{form.message}</p>{/if}
 	{#if data.tab === 'digest'}
-		<h2 class="research-section-title">日次まとめのプレビュー</h2>
-		<p>毎朝のまとめに含められる項目です。外部配信は無効です。</p>
-		<ul>
-			{#each data.digest ?? [] as row (row.topic)}<li>
-					<a
-						href={resolve(
-							row.topic === 'brief'
-								? '/today'
-								: row.topic === 'saved'
-									? '/saved?tab=unread'
-									: '/review?tab=results'
-						)}>{row.text}</a
-					>
-				</li>
-			{:else}<li>朝刊や未確認の項目はありません。</li>{/each}
-		</ul>
+		<section class="panel panel-body digest-panel">
+			<h2 class="research-section-title">日次まとめのプレビュー</h2>
+			<p>毎朝のまとめに含められる項目です。外部配信は無効です。</p>
+			<ul class="digest-list">
+				{#each data.digest ?? [] as row (row.topic)}<li>
+						<a
+							href={resolve(
+								row.topic === 'brief'
+									? '/today'
+									: row.topic === 'saved'
+										? '/saved?tab=unread'
+										: '/review?tab=results'
+							)}>{row.text}</a
+						>
+					</li>
+				{:else}<li>朝刊や未確認の項目はありません。</li>{/each}
+			</ul>
+		</section>
 	{:else if data.tab === 'models'}
 		{#if data.experiment}
 			{@const model = data.experiment}
-			<h2 class="research-section-title">合成データのモデル比較</h2>
-			<p>固定した入力とモック応答を使った採点例です。送信と課金は発生しません。</p>
-			<nav aria-label="比較の期限">
-				{#each [1, 5, 20] as horizon (horizon)}<a
-						href={resolve(`/review?tab=models&horizon=${horizon}`)}
-						aria-current={model.horizon === horizon ? 'page' : undefined}>{horizon}取引日</a
-					>{/each}
-			</nav>
-			<p>
-				共通標本 {model.commonCount}件 · 起点 {model.distinctOrigins}取引日
-				{#if !model.rankable}
-					· 集計中（順位には共通30件かつ10取引日が必要）{/if}
-			</p>
-			<div class="table-overflow">
-				<table>
-					<caption>モデル別採点</caption>
-					<thead
-						><tr
-							><th scope="col">モデル</th><th scope="col">有効回答</th><th scope="col"
-								>失敗・棄権</th
-							><th scope="col">単独正答率</th><th scope="col">共通正答率</th><th scope="col"
-								>Brier</th
-							></tr
-						></thead
-					>
-					<tbody
-						>{#each model.metrics as row (row.model)}
-							<tr
-								><th scope="row">{row.model}</th><td>{row.valid}/{row.planned}</td><td
-									>{row.failed}・{row.abstained}</td
+			<section class="panel panel-body model-panel">
+				<h2 class="research-section-title">合成データのモデル比較</h2>
+				<p>固定した入力とモック応答を使った採点例です。送信と課金は発生しません。</p>
+				<nav aria-label="比較の期限">
+					{#each [1, 5, 20] as horizon (horizon)}<a
+							href={resolve(`/review?tab=models&horizon=${horizon}`)}
+							aria-current={model.horizon === horizon ? 'page' : undefined}>{horizon}取引日</a
+						>{/each}
+				</nav>
+				<p>
+					共通標本 {model.commonCount}件 · 起点 {model.distinctOrigins}取引日
+					{#if !model.rankable}
+						· 集計中（順位には共通30件かつ10取引日が必要）{/if}
+				</p>
+				<div class="table-overflow">
+					<table>
+						<caption>モデル別採点</caption>
+						<thead
+							><tr
+								><th scope="col">モデル</th><th scope="col">有効回答</th><th scope="col"
+									>失敗・棄権</th
+								><th scope="col">単独正答率</th><th scope="col">共通正答率</th><th scope="col"
+									>Brier</th
+								></tr
+							></thead
+						>
+						<tbody
+							>{#each model.metrics as row (row.model)}
+								<tr
+									><th scope="row">{row.model}</th><td>{row.valid}/{row.planned}</td><td
+										>{row.failed}・{row.abstained}</td
+									>
+									<td>{row.correct}/{row.valid} · {percent(row.accuracy)}</td>
+									<td>{row.commonCorrect}/{model.commonCount} · {percent(row.commonAccuracy)}</td>
+									<td>{row.brier?.toFixed(3) ?? '—'}</td></tr
 								>
-								<td>{row.correct}/{row.valid} · {percent(row.accuracy)}</td>
-								<td>{row.commonCorrect}/{model.commonCount} · {percent(row.commonAccuracy)}</td>
-								<td>{row.brier?.toFixed(3) ?? '—'}</td></tr
-							>
-						{/each}</tbody
-					>
-				</table>
-			</div>
-			<p>
-				共通標本で横ばい固定 {model.baselines.find((item) => item.direction === 'flat')?.correct ??
-					0}/{model.commonCount}件
-			</p>
-			<p>
-				全期限で {model.attempts} 試行 · 費用 {model.knownCost} USD · 未確定 {model.unknownCostCount}
-				件
-			</p>
+							{/each}</tbody
+						>
+					</table>
+				</div>
+				<p>
+					共通標本で横ばい固定 {model.baselines.find((item) => item.direction === 'flat')
+						?.correct ?? 0}/{model.commonCount}件
+				</p>
+				<p>
+					全期限で {model.attempts} 試行 · 費用 {model.knownCost} USD · 未確定 {model.unknownCostCount}
+					件
+				</p>
+			</section>
 		{:else}
-			<h2 class="research-section-title">モデル比較</h2>
-			<p>実験は無効です。合成データ環境で比較の集計を試せます。</p>
+			<section class="panel panel-body">
+				<h2 class="research-section-title">モデル比較</h2>
+				<p>実験は無効です。合成データ環境で比較の集計を試せます。</p>
+			</section>
 		{/if}
 	{:else}
-		<form class="filters research-filter-controls" method="GET" action={resolve('/review')}>
+		<form
+			class="filters panel panel-body research-filter-controls"
+			method="GET"
+			action={resolve('/review')}
+		>
 			<input type="hidden" name="tab" value={data.tab} />
 			<label
 				>市場 <select name="market" value={data.market ?? ''}>
@@ -155,7 +165,7 @@
 					{/if}
 				</li>
 			{:else}
-				<li>この条件の観察はありません。</li>
+				<li class="panel">この条件の観察はありません。</li>
 			{/each}
 		</ol>
 		<a href={resolve('/analyses')}>AI分析履歴</a>
@@ -180,6 +190,21 @@
 	ol {
 		padding: 0;
 		list-style: none;
+	}
+	.digest-list {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	.digest-panel,
+	.model-panel {
+		display: grid;
+		gap: 12px;
+	}
+	.digest-list li + li {
+		margin-top: 10px;
+		padding-top: 10px;
+		border-top: 1px solid var(--border);
 	}
 	ol > li {
 		padding: var(--panel-padding, 20px);

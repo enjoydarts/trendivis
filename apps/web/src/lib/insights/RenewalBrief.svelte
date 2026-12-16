@@ -83,14 +83,17 @@
 
 <section class="brief" aria-label="確定した市場の朝刊">
 	{#if !brief.markets.length}
-		<div class="brief-status workspace-notice">
+		<div class="brief-status panel panel-body">
 			<p>市場の朝刊を準備しています。</p>
 			<a class="text-link" href={resolve('/market-data')}>データの設定・取り込み状況を確認</a>
 		</div>
 	{:else}
 		<div class="market-summaries">
 			{#each brief.markets as item (item.market)}
-				<article aria-label={item.market === 'JP' ? '日本の朝刊' : '米国の朝刊'}>
+				<article
+					class="panel panel-body market-summary"
+					aria-label={item.market === 'JP' ? '日本の朝刊' : '米国の朝刊'}
+				>
 					<p class="market-label">
 						<strong>{item.market === 'JP' ? '日本' : '米国'}</strong>
 						<time datetime={item.session}>{item.session}</time> ·
@@ -117,7 +120,10 @@
 					<p class="market-count">
 						比較可能な普通株 {item.compared.toLocaleString()}/{item.total.toLocaleString()}銘柄
 						{#if item.previousSession}
-							· 前取引日 {item.previousSession}{/if}
+							· <span
+								>前取引日 <time datetime={item.previousSession}>{item.previousSession}</time></span
+							>
+						{/if}
 						<a
 							aria-label={item.market === 'JP' ? '日本市場の内訳' : '米国市場の内訳'}
 							href={resolve(
@@ -133,10 +139,10 @@
 		<div class="brief-columns" class:with-learning={examples.length > 0}>
 			<div class="main-column">
 				{#if brief.savedCount}
-					<section>
+					<section class="panel panel-body activity-section">
 						<header>
 							<div>
-								<h2>気になる銘柄の変化</h2>
+								<h2 class="research-section-title">気になる銘柄の変化</h2>
 								<p>{brief.savedCount}銘柄のうち {brief.unreadCount}銘柄に未確認の変化</p>
 							</div>
 							<a href={resolve(`/saved?market=${market}`)}>すべて見る</a>
@@ -162,9 +168,9 @@
 					</section>
 				{/if}
 				{#if brief.ready.length}
-					<section>
+					<section class="panel panel-body activity-section">
 						<header>
-							<h2>振り返れるようになりました</h2>
+							<h2 class="research-section-title">振り返れるようになりました</h2>
 							<a href={resolve('/review')}>振り返り一覧</a>
 						</header>
 						{#each brief.ready.slice(0, 2) as item (`${item.id}:${item.horizon}`)}
@@ -180,9 +186,11 @@
 					</section>
 				{/if}
 				{#if examples.length}
-					<section>
+					<section class="panel panel-body activity-section">
 						<header>
-							<h2>{brief.savedCount ? 'ほかに起きた変化' : '今日起きた変化'}</h2>
+							<h2 class="research-section-title">
+								{brief.savedCount ? 'ほかに起きた変化' : '今日起きた変化'}
+							</h2>
 							<a href={resolve(`/discover?view=changes&market=${market}`)}>事象一覧</a>
 						</header>
 						{#each examples as item (item.id)}
@@ -201,8 +209,8 @@
 			{#if examples[0]}
 				{@const item = examples[0]}
 				{@const context = new URL(companyUrl(item), 'https://trendivis.invalid').searchParams}
-				<aside aria-labelledby="learning-heading">
-					<h2 id="learning-heading">この動きの読み方</h2>
+				<aside class="panel panel-body" aria-labelledby="learning-heading">
+					<h2 id="learning-heading" class="research-section-title">この動きの読み方</h2>
 					<p>{item.question}</p>
 					<a href={resolve(companyUrl(item))}>今日の根拠を見る</a>
 					<a
@@ -214,7 +222,7 @@
 			{/if}
 		</div>
 	{:else if brief.markets.length}
-		<section aria-labelledby="brief-today-heading">
+		<section class="panel panel-body activity-section" aria-labelledby="brief-today-heading">
 			<h2 id="brief-today-heading" class="research-section-title">今日起きた変化</h2>
 			<p class="muted">表示できる銘柄の変化はありません。</p>
 		</section>
@@ -236,13 +244,8 @@
 		grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
 		gap: clamp(12px, 2vw, 24px);
 	}
-	.market-summaries article {
-		border: 1px solid var(--border);
+	.market-summary {
 		border-top: 2px solid var(--brand);
-		border-radius: var(--radius);
-		padding: 12px 14px;
-		background: var(--surface);
-		min-width: 0;
 	}
 	.market-label,
 	.market-count,
@@ -271,9 +274,12 @@
 	.market-count {
 		line-height: 1.45;
 	}
+	.market-count span,
+	.market-count a {
+		white-space: nowrap;
+	}
 	.market-count a {
 		margin-inline-start: 6px;
-		white-space: nowrap;
 	}
 	p {
 		margin: 0.3rem 0;
@@ -286,16 +292,19 @@
 		grid-template-columns: minmax(0, 1fr) minmax(170px, 27%);
 		gap: clamp(12px, 3vw, 32px);
 	}
-	section header {
+	.activity-section > header {
 		display: flex;
 		align-items: start;
 		justify-content: space-between;
 		gap: 8px;
 		margin-bottom: 9px;
 	}
-	section header p {
+	.activity-section header p {
 		font-size: 0.8rem;
 		color: var(--muted);
+	}
+	.activity-section h2 {
+		text-wrap: pretty;
 	}
 	header > a {
 		flex-shrink: 0;
@@ -304,15 +313,11 @@
 	h3 {
 		margin: 0;
 	}
-	.main-column h2,
-	aside h2 {
-		font-size: 1.05rem;
-	}
 	h3 {
 		font-size: 1rem;
 	}
 	.change {
-		padding: 10px 0;
+		padding: 12px 0;
 		border-top: 1px solid var(--border);
 	}
 	.change > div + div {
@@ -350,7 +355,7 @@
 	.review {
 		display: grid;
 		gap: 3px;
-		padding: 10px 0;
+		padding: 12px 0;
 		border-top: 1px solid var(--border);
 		text-decoration: none;
 	}
@@ -361,8 +366,6 @@
 		align-self: start;
 		display: grid;
 		gap: 8px;
-		border-left: 1px solid var(--border);
-		padding-inline-start: 14px;
 	}
 	.brief-status {
 		display: flex;
@@ -377,19 +380,14 @@
 		.market-summaries {
 			gap: 0.75rem;
 		}
-		.market-summaries article {
-			padding: 8px 11px;
+		.market-summary {
+			padding-block: 9px;
 		}
-		.market-summaries h2 {
-			line-height: 1.35;
+		.review {
+			padding-block: 9px;
 		}
 		.brief-columns.with-learning {
 			grid-template-columns: minmax(0, 1fr);
-		}
-		aside {
-			border: 0;
-			border-top: 1px solid var(--border);
-			padding: 10px 0;
 		}
 	}
 </style>

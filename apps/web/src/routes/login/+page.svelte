@@ -138,12 +138,7 @@
 <style>
 	.login-card {
 		width: min(100%, 480px);
-		min-width: 0;
 		padding: clamp(22px, 5vw, 40px);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
-		box-shadow: var(--research-shadow);
 	}
 	.login-heading {
 		display: grid;

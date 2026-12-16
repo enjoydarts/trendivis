@@ -14,8 +14,14 @@ test('daily brief opens evidence, saves a five-session observation and brings th
 		await expect(
 			page.getByRole('heading', { name: '今日のマーケット', exact: true })
 		).toBeVisible();
-		await expect(page.getByRole('heading', { name: '今日起きた変化' })).toBeVisible();
+		for (const name of ['今日起きた変化', 'この動きの読み方']) {
+			const card = page.locator('.panel').filter({ has: page.getByRole('heading', { name }) });
+			await expect(card).toBeVisible();
+			await expect(card).toHaveCSS('border-top-width', '1px');
+			await expect(card).toHaveCSS('border-radius', '12px');
+		}
 		const marketDetails = page.getByRole('region', { name: '市場の詳しい内訳・取得状況' });
+		await expect(marketDetails.locator('.market-card.panel')).toHaveCount(2);
 		await expect(marketDetails.getByRole('heading', { name: '日本市場' })).toBeVisible();
 		await expect(marketDetails.getByRole('heading', { name: '米国市場' })).toBeVisible();
 		const grid = await marketDetails.locator('.market-grid').boundingBox();
@@ -149,6 +155,7 @@ test('research, workbench and settings share a responsive page frame', async ({
 				expect(response?.status()).toBe(200);
 				const main = page.locator('main.workspace-content');
 				await expect(main.getByRole('heading', { level: 1 })).toBeVisible();
+				await expect(main.locator('.panel').first()).toBeVisible();
 				await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
 				await expect(page.getByRole('link', { name: 'Trendivis', exact: true })).toBeVisible();
 				expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(

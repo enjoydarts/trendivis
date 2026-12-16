@@ -428,131 +428,141 @@
 {/snippet}
 
 <section class="panel ai-analysis" aria-labelledby={headingId}>
-	<div class="ai-heading">
+	<div class="panel-head ai-heading">
 		<div>
 			<h2 id={headingId}>{title}</h2>
 			<p class="ai-description">{description}</p>
 		</div>
 		<div class="ai-actions">
-			<a href={resolve('/ai-settings')}>AI設定</a>
+			<a class="button" href={resolve('/ai-settings')}>AI設定</a>
 			{#if analysisId}<a
+					class="button"
 					href={resolve(
 						runDetailPath?.(analysisId) ?? `/analyses/${encodeURIComponent(analysisId)}`
 					)}>分析の詳細</a
 				>{/if}
 		</div>
 	</div>
-	<div class="ai-toolbar">
-		<button class="ai-run" type="button" disabled={busy || invalidRequest} onclick={runAnalysis}
-			>{busy ? '分析中…' : completed ? '最新データで確認' : '分析する'}</button
-		>
-		{#if analysisId && !busy && !completed}<button
-				class="ai-refresh"
+	<div class="panel-body ai-body">
+		<div class="ai-toolbar">
+			<button
+				class="button primary"
 				type="button"
-				onclick={() => refresh()}>状態を確認</button
-			>{/if}
-		{#if statusMessage}<span role="status">{statusMessage}</span>{/if}
-	</div>
-	{#if errorMessage}<p class="ai-error" role="status">{errorMessage}</p>{/if}
-	{#if analysis?.context?.session_date}<p class="ai-asof">
-			対象取引日 {analysis.context.session_date} · {analysis.context.market === 'JP'
-				? 'J-Quants'
-				: 'EODHD'}
-			{#if analysis.context.as_of}
-				· 基準日時 {new Date(analysis.context.as_of).toLocaleString('ja-JP', {
-					timeZone: 'Asia/Tokyo'
-				})}（日本時間）
-			{/if}
-		</p>{/if}
-	{#if completed && analysis?.result}
-		{@const headlineSubject = comparisonNames(objectValue(analysis.result.headline).evidence_keys)}
-		<div class="ai-result">
-			<div class="ai-overview">
-				{#if headlineSubject}<p class="ai-subject">{headlineSubject}</p>{/if}
-				{#if headlineText}<h3>{headlineText}</h3>{/if}
-				{#if summaryText}<p class="ai-summary">{summaryText}</p>{/if}
-				{@render evidenceChips(objectValue(analysis.result.summary).evidence_keys)}
-			</div>
-			{#if aggregate}
-				<MarketAnalysisEvidence
-					evidence={analysis.context?.evidence ?? {}}
-					focus={observations.map(({ indicator }) => textValue(indicator))}
-				/>
-			{:else}
-				{#if knownStatuses.length}
-					<h4 class="ai-section-title">指標が示す状態</h4>
-					<div class="ai-status-list">
-						{#each knownStatuses as { key, status, meaning, evidence } (key)}
-							{@const names = comparisonNames(evidence)}
-							<div>
-								<span
-									>{statusLabel(key)}{#if names}
-										· {names}{/if}</span
-								><strong>{statusText(status)}</strong>
-								{#if meaning}<p>{meaning}</p>{/if}
-							</div>
+				disabled={busy || invalidRequest}
+				onclick={runAnalysis}
+				>{busy ? '分析中…' : completed ? '最新データで確認' : '分析する'}</button
+			>
+			{#if analysisId && !busy && !completed}<button
+					class="button"
+					type="button"
+					onclick={() => refresh()}>状態を確認</button
+				>{/if}
+			{#if statusMessage}<span role="status">{statusMessage}</span>{/if}
+		</div>
+		{#if errorMessage}<p class="ai-error" role="status">{errorMessage}</p>{/if}
+		{#if analysis?.context?.session_date}<p class="ai-asof">
+				対象取引日 {analysis.context.session_date} · {analysis.context.market === 'JP'
+					? 'J-Quants'
+					: 'EODHD'}
+				{#if analysis.context.as_of}
+					· 基準日時 {new Date(analysis.context.as_of).toLocaleString('ja-JP', {
+						timeZone: 'Asia/Tokyo'
+					})}（日本時間）
+				{/if}
+			</p>{/if}
+		{#if completed && analysis?.result}
+			{@const headlineSubject = comparisonNames(
+				objectValue(analysis.result.headline).evidence_keys
+			)}
+			<div class="ai-result">
+				<div class="ai-overview">
+					{#if headlineSubject}<p class="ai-subject">{headlineSubject}</p>{/if}
+					{#if headlineText}<h3>{headlineText}</h3>{/if}
+					{#if summaryText}<p class="ai-summary">{summaryText}</p>{/if}
+					{@render evidenceChips(objectValue(analysis.result.summary).evidence_keys)}
+				</div>
+				{#if aggregate}
+					<MarketAnalysisEvidence
+						evidence={analysis.context?.evidence ?? {}}
+						focus={observations.map(({ indicator }) => textValue(indicator))}
+					/>
+				{:else}
+					{#if knownStatuses.length}
+						<h4 class="ai-section-title">指標が示す状態</h4>
+						<div class="ai-status-list">
+							{#each knownStatuses as { key, status, meaning, evidence } (key)}
+								{@const names = comparisonNames(evidence)}
+								<div>
+									<span
+										>{statusLabel(key)}{#if names}
+											· {names}{/if}</span
+									><strong>{statusText(status)}</strong>
+									{#if meaning}<p>{meaning}</p>{/if}
+								</div>
+							{/each}
+						</div>
+					{/if}
+					{#if observations.length}<h4 class="ai-section-title">データから分かること</h4>{/if}
+					<div class="ai-sections">
+						{#each observations as observation, index (`${textValue(observation.indicator)}-${index}`)}
+							{@const names = comparisonNames(observation.evidence_keys)}
+							<article class="ai-observation">
+								<div class="ai-observation-heading">
+									<h4>
+										{[names, textValue(observation.indicator) || '観測']
+											.filter(Boolean)
+											.join(' · ')}
+									</h4>
+									{#if typeof observation.fact === 'string'}<span>{observation.fact}</span>{/if}
+								</div>
+								{#if typeof observation.interpretation === 'string'}<p>
+										{observation.interpretation}
+									</p>{/if}
+								{#if typeof observation.education_key === 'string' && educationKeys.has(observation.education_key)}
+									<a href={resolve(`/learn${guideSource}#${observation.education_key}`)}
+										>指標の読み方</a
+									>
+								{/if}
+								{@render evidenceChips(observation.evidence_keys)}
+							</article>
 						{/each}
 					</div>
 				{/if}
-				{#if observations.length}<h4 class="ai-section-title">データから分かること</h4>{/if}
-				<div class="ai-sections">
-					{#each observations as observation, index (`${textValue(observation.indicator)}-${index}`)}
-						{@const names = comparisonNames(observation.evidence_keys)}
-						<article class="ai-observation">
-							<div class="ai-observation-heading">
-								<h4>
-									{[names, textValue(observation.indicator) || '観測'].filter(Boolean).join(' · ')}
-								</h4>
-								{#if typeof observation.fact === 'string'}<span>{observation.fact}</span>{/if}
-							</div>
-							{#if typeof observation.interpretation === 'string'}<p>
-									{observation.interpretation}
-								</p>{/if}
-							{#if typeof observation.education_key === 'string' && educationKeys.has(observation.education_key)}
-								<a href={resolve(`/learn${guideSource}#${observation.education_key}`)}
-									>指標の読み方</a
-								>
-							{/if}
-							{@render evidenceChips(observation.evidence_keys)}
-						</article>
-					{/each}
-				</div>
-			{/if}
-			{#if conflicts.length}<section class="ai-note" aria-label="指標の食い違い">
-					<h4>指標の食い違い</h4>
-					<ul>
-						{#each conflicts as conflict, index (`conflict-${index}`)}<li>
-								{textValue(conflict.text)}
-								{#if kind === 'comparison'}{@render evidenceChips(conflict.evidence_keys)}{/if}
-							</li>{/each}
-					</ul>
-				</section>{/if}
-			{#if watchpoints.length}<section class="ai-note" aria-label="今後確認できること">
-					<h4>次に確認できること</h4>
-					<ul>
-						{#each watchpoints as point, index (`watch-${index}`)}<li>
-								{textValue(point.text)}
-								{@render evidenceChips(point.evidence_keys)}
-							</li>{/each}
-					</ul>
-				</section>{/if}
-			{#if limitations.length}<p class="ai-limitations">{limitations.join(' ')}</p>{/if}
-		</div>
-	{:else if analysis && ['queued', 'running'].includes(analysis.status)}<p
-			class="ai-pending"
-			role="status"
-		>
-			{displayStatus(analysis.status)}。この間も株価チャートは利用できます。
-		</p>
-	{:else if !errorMessage}<p class="ai-empty">
-			分析を実行すると、指標の状態とその根拠をチャートと照らして確認できます。
-		</p>{/if}
+				{#if conflicts.length}<section class="ai-note" aria-label="指標の食い違い">
+						<h4>指標の食い違い</h4>
+						<ul>
+							{#each conflicts as conflict, index (`conflict-${index}`)}<li>
+									{textValue(conflict.text)}
+									{#if kind === 'comparison'}{@render evidenceChips(conflict.evidence_keys)}{/if}
+								</li>{/each}
+						</ul>
+					</section>{/if}
+				{#if watchpoints.length}<section class="ai-note" aria-label="今後確認できること">
+						<h4>次に確認できること</h4>
+						<ul>
+							{#each watchpoints as point, index (`watch-${index}`)}<li>
+									{textValue(point.text)}
+									{@render evidenceChips(point.evidence_keys)}
+								</li>{/each}
+						</ul>
+					</section>{/if}
+				{#if limitations.length}<p class="ai-limitations">{limitations.join(' ')}</p>{/if}
+			</div>
+		{:else if analysis && ['queued', 'running'].includes(analysis.status)}<p
+				class="ai-pending"
+				role="status"
+			>
+				{displayStatus(analysis.status)}。この間も株価チャートは利用できます。
+			</p>
+		{:else if !errorMessage}<p class="ai-empty">
+				分析を実行すると、指標の状態とその根拠をチャートと照らして確認できます。
+			</p>{/if}
+	</div>
 </section>
 
 <style>
 	.ai-analysis {
-		margin-block: 16px;
-		padding: clamp(16px, 2.5vw, 24px);
+		margin-block: var(--page-section-gap);
 		color: var(--text);
 	}
 	.ai-heading {
@@ -560,10 +570,6 @@
 		justify-content: space-between;
 		align-items: flex-start;
 		gap: 20px;
-	}
-	.ai-heading h2 {
-		margin: 0;
-		font-size: 1.35rem;
 	}
 	.ai-description,
 	.ai-empty,
@@ -584,54 +590,20 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 8px;
-		white-space: nowrap;
-		font-size: 0.86rem;
-	}
-	.ai-actions a {
-		padding: 6px 10px;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		color: var(--text);
 	}
 	.ai-toolbar {
 		display: flex;
 		align-items: center;
 		gap: 12px;
-		margin-top: 18px;
+		margin-top: 0;
 		font-size: 0.85rem;
 		color: var(--muted);
-	}
-	.ai-run,
-	.ai-refresh {
-		min-height: 42px;
-		border: 1px solid var(--border);
-		border-radius: 9px;
-		padding: 0 14px;
-		color: var(--text);
-		background: var(--surface);
-		font: inherit;
-		font-weight: 700;
-		cursor: pointer;
-	}
-	.ai-run {
-		color: var(--on-brand);
-		background: var(--brand);
-		border-color: var(--brand);
-	}
-	.ai-run:disabled {
-		background: var(--panel-raised);
-		border-color: var(--border);
-		color: var(--muted);
-		opacity: 1;
-		cursor: not-allowed;
 	}
 	.ai-error,
 	.ai-pending,
 	.ai-empty {
-		padding: 14px;
-		border: 1px solid var(--border);
-		border-radius: 10px;
-		background: var(--panel-raised);
+		margin-block-start: 14px;
+		color: var(--muted);
 	}
 	.ai-error {
 		border-inline-start: 3px solid var(--brand);
@@ -643,14 +615,17 @@
 		margin: 0;
 		font-size: 1.2rem;
 	}
-	.ai-overview,
-	.ai-observation {
-		padding: 16px;
-		border: 1px solid var(--border);
-		border-radius: 12px;
-	}
 	.ai-overview {
-		background: var(--panel-raised);
+		padding-block-end: 16px;
+		border-block-end: 1px solid var(--border);
+	}
+	.ai-observation {
+		display: grid;
+		gap: 10px;
+		padding-block: 14px;
+	}
+	.ai-observation + .ai-observation {
+		border-block-start: 1px solid var(--border);
 	}
 	.ai-summary {
 		margin-block: 8px;
@@ -666,9 +641,8 @@
 		display: grid;
 		gap: 4px;
 		align-content: start;
-		padding: 12px;
-		border: 1px solid var(--border);
-		border-radius: 10px;
+		padding-block: 12px;
+		border-block-start: 1px solid var(--border);
 	}
 	.ai-section-title {
 		margin: 20px 0 10px;

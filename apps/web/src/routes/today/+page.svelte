@@ -201,7 +201,7 @@
 			{@const amount = report.coverage}
 			{@const benchmarkChange = report.benchmark?.change ?? null}
 			{@const sessionNote = timeLabel(report)}
-			<section class="market-card" aria-labelledby={`market-${country}`}>
+			<section class="panel market-card" aria-labelledby={`market-${country}`}>
 				<div
 					class={[
 						'market-hero',
@@ -238,12 +238,12 @@
 						/>{/if}
 				</div>
 				{#if report.status === 'preparing'}
-					<div class="market-body market-pending" role="status">
+					<div class="market-body panel-body market-pending" role="status">
 						<strong>この市場の集計版を準備しています</strong>
 						<p>準備が整うと、取引日と銘柄数を表示します。</p>
 					</div>
 				{:else}
-					<div class="market-body">
+					<div class="market-body panel-body">
 						<div class="market-benchmark">
 							{#if report.scope === 'imported'}
 								<div class="market-scope">
@@ -328,6 +328,128 @@
 		</details>
 	</div>
 	{#if mode === 'private' && signedIn}
+		<section class="owner-data panel" aria-labelledby="collection-status-heading">
+			<header class="panel-head">
+				<h2 id="collection-status-heading">運用情報・収集状況</h2>
+			</header>
+			<div class="panel-body">
+				{#if data.usLiveEnabled && market !== 'JP'}
+					<section class="collection-progress" aria-labelledby="us-live-heading">
+						<h3 id="us-live-heading">米国株・取引中の遅延株価</h3>
+						{#if data.usLive}
+							<div>
+								<span>{data.usLive.session} 取引分</span>
+								<strong>{numbers.format(data.usLive.quoteCount)} 銘柄</strong>
+								<small
+									>株価時刻 <time datetime={new Date(data.usLive.quoteTimestamp).toISOString()}
+										>{updateTime.format(data.usLive.quoteTimestamp)}</time
+									>（日本時間）</small
+								>
+								<small
+									>取得時刻 <time datetime={new Date(data.usLive.observedAt).toISOString()}
+										>{updateTime.format(data.usLive.observedAt)}</time
+									></small
+								>
+							</div>
+							<div>
+								<span
+									>上昇 {numbers.format(data.usLive.risingCount)} ・ 横ばい {numbers.format(
+										data.usLive.flatCount
+									)} ・ 下落 {numbers.format(data.usLive.fallingCount)}</span
+								>
+							</div>
+						{:else}
+							<p>米国の通常取引時間中に15分おきに取得します。</p>
+						{/if}
+					</section>
+				{/if}
+				{#if data.usUniverse || data.jpHistory}
+					<section class="collection-progress" aria-labelledby="collection-heading">
+						<h3 id="collection-heading">データ収集</h3>
+						{#if data.usUniverse}
+							<div>
+								<label for="us-progress">米国株・{data.usUniverse.session}</label>
+								<strong
+									>{data.usUniverse.completeCount.toLocaleString('ja-JP')} / {data.usUniverse.expectedCount.toLocaleString(
+										'ja-JP'
+									)} 銘柄</strong
+								>
+								<progress
+									id="us-progress"
+									max={data.usUniverse.expectedCount || 1}
+									value={data.usUniverse.completeCount}
+								></progress>
+								{#if data.usUniverse.failedCount}<small
+										>要確認 {data.usUniverse.failedCount.toLocaleString('ja-JP')} 銘柄</small
+									>{/if}
+							</div>
+						{/if}
+						{#if data.jpHistory}
+							<div>
+								<label for="jp-progress">日本株・日足の履歴</label>
+								<strong
+									>{data.jpHistory.completed.toLocaleString('ja-JP')} / {data.jpHistory.total.toLocaleString(
+										'ja-JP'
+									)} 取引日</strong
+								>
+								<progress
+									id="jp-progress"
+									max={data.jpHistory.total || 1}
+									value={data.jpHistory.completed}
+								></progress>
+								{#if data.jpHistory.status === 'paused'}<small
+										><a class="text-link" href={resolve('/market-data/backfill')}
+											>履歴の収集設定を確認</a
+										></small
+									>{/if}
+							</div>
+						{/if}
+					</section>
+				{:else if !data.usLiveEnabled || market === 'JP'}
+					<p class="collection-progress muted">表示できる収集の進捗情報はありません。</p>
+				{/if}
+				<details class="owner-publish" open={Boolean(actionStatus)}>
+					<summary>所有者向け: 市場データの更新</summary>
+					<p>
+						定期収集を有効にすると、日本株はJ-Quantsの収集完了後に反映され、米国株はEODHDから取得します。
+					</p>
+					{#if actionStatus?.published}
+						<p class="publish-status positive" role="status">
+							{#if actionStatus.isLatest === false}
+								{actionStatus.market === 'JP' ? '日本' : '米国'}の集計を過去版として保存しました。
+							{:else}
+								{actionStatus.market === 'JP' ? '日本' : '米国'}の集計版を公開しました。
+							{/if}
+						</p>
+					{:else if actionStatus?.queued}
+						<p class="publish-status positive" role="status">米国株の収集を受け付けました。</p>
+					{:else if actionStatus?.alreadyCurrent}
+						<p class="publish-status positive" role="status">
+							米国株は最新の取引日まで反映済みです。
+						</p>
+					{:else if actionStatus?.message}
+						<p class="publish-status warning" role="alert">{actionStatus.message}</p>
+					{/if}
+					<div class="publish-forms">
+						<form method="POST" action="?/publishJp" use:enhance>
+							<label for="jp-session">日本の取引日</label>
+							<input id="jp-session" type="date" name="session" required />
+							<button class="button" type="submit">日本の版を公開</button>
+						</form>
+						<form method="POST" action="?/refreshUs" use:enhance>
+							{#if data.usBulkEnabled}
+								<p>確定日足と株式分割を一括取得し、保存済みの履歴に追加します。</p>
+							{:else}
+								<p>
+									NYSE・Nasdaqの米ドル建て普通株を対象に、EODHDから過去1年分の日足と株式分割を取得します。
+								</p>
+							{/if}
+							<button class="button" type="submit">米国株をAPIで更新</button>
+						</form>
+					</div>
+				</details>
+			</div>
+		</section>
 		<div class="market-ai-panels">
 			{#each reports.filter(({ status }) => status === 'ready') as report (report.market)}
 				<AiAnalysisPanel
@@ -339,130 +461,10 @@
 			{/each}
 		</div>
 	{/if}
-	{#if mode === 'private' && signedIn}
-		<details class="owner-data">
-			<summary>運用情報・収集状況</summary>
-			{#if data.usLiveEnabled && market !== 'JP'}
-				<section class="summary-panel collection-progress" aria-labelledby="us-live-heading">
-					<header class="section-header">
-						<h2 id="us-live-heading">米国株・取引中の遅延株価</h2>
-					</header>
-					{#if data.usLive}
-						<div>
-							<span>{data.usLive.session} 取引分</span>
-							<strong>{numbers.format(data.usLive.quoteCount)} 銘柄</strong>
-							<small
-								>株価時刻 <time datetime={new Date(data.usLive.quoteTimestamp).toISOString()}
-									>{updateTime.format(data.usLive.quoteTimestamp)}</time
-								>（日本時間）</small
-							>
-							<small
-								>取得時刻 <time datetime={new Date(data.usLive.observedAt).toISOString()}
-									>{updateTime.format(data.usLive.observedAt)}</time
-								></small
-							>
-						</div>
-						<div>
-							<span
-								>上昇 {numbers.format(data.usLive.risingCount)} ・ 横ばい {numbers.format(
-									data.usLive.flatCount
-								)} ・ 下落 {numbers.format(data.usLive.fallingCount)}</span
-							>
-						</div>
-					{:else}
-						<p>米国の通常取引時間中に15分おきに取得します。</p>
-					{/if}
-				</section>
-			{/if}
-			{#if data.usUniverse || data.jpHistory}
-				<section class="summary-panel collection-progress" aria-labelledby="collection-heading">
-					<header class="section-header"><h2 id="collection-heading">データ収集</h2></header>
-					{#if data.usUniverse}
-						<div>
-							<label for="us-progress">米国株・{data.usUniverse.session}</label>
-							<strong
-								>{data.usUniverse.completeCount.toLocaleString('ja-JP')} / {data.usUniverse.expectedCount.toLocaleString(
-									'ja-JP'
-								)} 銘柄</strong
-							>
-							<progress
-								id="us-progress"
-								max={data.usUniverse.expectedCount || 1}
-								value={data.usUniverse.completeCount}
-							></progress>
-							{#if data.usUniverse.failedCount}<small
-									>要確認 {data.usUniverse.failedCount.toLocaleString('ja-JP')} 銘柄</small
-								>{/if}
-						</div>
-					{/if}
-					{#if data.jpHistory}
-						<div>
-							<label for="jp-progress">日本株・日足の履歴</label>
-							<strong
-								>{data.jpHistory.completed.toLocaleString('ja-JP')} / {data.jpHistory.total.toLocaleString(
-									'ja-JP'
-								)} 取引日</strong
-							>
-							<progress
-								id="jp-progress"
-								max={data.jpHistory.total || 1}
-								value={data.jpHistory.completed}
-							></progress>
-							{#if data.jpHistory.status === 'paused'}<small
-									><a class="text-link" href={resolve('/market-data/backfill')}
-										>履歴の収集設定を確認</a
-									></small
-								>{/if}
-						</div>
-					{/if}
-				</section>
-			{/if}
-			<details class="owner-publish">
-				<summary>所有者向け: 市場データの更新</summary>
-				<p>
-					定期収集を有効にすると、日本株はJ-Quantsの収集完了後に反映され、米国株はEODHDから取得します。
-				</p>
-				{#if actionStatus?.published}
-					<p class="publish-status positive" role="status">
-						{#if actionStatus.isLatest === false}
-							{actionStatus.market === 'JP' ? '日本' : '米国'}の集計を過去版として保存しました。
-						{:else}
-							{actionStatus.market === 'JP' ? '日本' : '米国'}の集計版を公開しました。
-						{/if}
-					</p>
-				{:else if actionStatus?.queued}
-					<p class="publish-status positive" role="status">米国株の収集を受け付けました。</p>
-				{:else if actionStatus?.alreadyCurrent}
-					<p class="publish-status positive" role="status">
-						米国株は最新の取引日まで反映済みです。
-					</p>
-				{:else if actionStatus?.message}
-					<p class="publish-status warning" role="alert">{actionStatus.message}</p>
-				{/if}
-				<div class="publish-forms">
-					<form method="POST" action="?/publishJp" use:enhance>
-						<label for="jp-session">日本の取引日</label>
-						<input id="jp-session" type="date" name="session" required />
-						<button class="button" type="submit">日本の版を公開</button>
-					</form>
-					<form method="POST" action="?/refreshUs" use:enhance>
-						{#if data.usBulkEnabled}
-							<p>確定日足と株式分割を一括取得し、保存済みの履歴に追加します。</p>
-						{:else}
-							<p>
-								NYSE・Nasdaqの米ドル建て普通株を対象に、EODHDから過去1年分の日足と株式分割を取得します。
-							</p>
-						{/if}
-						<button class="button" type="submit">米国株をAPIで更新</button>
-					</form>
-				</div>
-			</details>
-		</details>
-	{/if}
 
 	<div class="secondary-grid" class:with-sectors={sectors.length > 0}>
 		{#if sectors.length}
-			<section class="summary-panel" aria-labelledby="sector-heading">
+			<section class="panel summary-panel" aria-labelledby="sector-heading">
 				<header class="section-header">
 					<h2 id="sector-heading">業種の動き</h2>
 					<a href={discoverUrl({ market })}>業種から探す <Icon name="arrow" size={16} /></a>
@@ -488,7 +490,7 @@
 			</section>
 		{/if}
 
-		<section class="summary-panel" aria-labelledby="watch-heading">
+		<section class="panel summary-panel" aria-labelledby="watch-heading">
 			<header class="section-header">
 				<h2 id="watch-heading">気になる銘柄</h2>
 				<a href={resolve('/saved')}>一覧へ <Icon name="arrow" size={16} /></a>
@@ -639,24 +641,33 @@
 	.secondary-grid {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 20px;
+		gap: var(--panel-gap);
+	}
+	.market-ai-panels {
+		display: grid;
+		gap: var(--panel-gap);
+	}
+	.market-ai-panels > :global(.ai-analysis) {
+		margin-block: 0;
+	}
+	.owner-data,
+	.market-ai-panels:not(:empty),
+	.secondary-grid {
+		margin-top: var(--panel-gap);
 	}
 	.market-grid:has(.market-card:only-child),
 	.secondary-grid:not(.with-sectors) {
 		grid-template-columns: minmax(0, 1fr);
 	}
-	.market-card,
-	.summary-panel,
-	.goal-links a,
-	.owner-publish {
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
-		box-shadow: var(--research-shadow);
-	}
 	.market-card {
 		min-width: 0;
 		overflow: hidden;
+	}
+	.goal-links a {
+		border: 1px solid var(--border);
+		border-radius: var(--control-radius);
+		background: var(--surface);
+		box-shadow: var(--research-shadow);
 	}
 	.market-hero {
 		background: var(--research-jp);
@@ -855,14 +866,12 @@
 		max-width: 280px;
 		text-align: left;
 	}
-	.summary-panel,
-	.owner-publish {
-		min-width: 0;
-		padding: clamp(14px, 2vw, 23px);
+	.summary-panel {
+		padding: var(--panel-padding);
 	}
 	.section-header h2 {
-		font-size: clamp(18px, 1.65vw, 24px);
-		font-weight: 790;
+		font-size: var(--section-heading-size);
+		font-weight: 700;
 	}
 	.section-header a,
 	.watch-empty a {
@@ -991,24 +1000,10 @@
 		cursor: pointer;
 		font-weight: 740;
 	}
-	.owner-data {
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
-		padding: 12px 16px;
-		color: var(--muted);
-	}
-	.owner-data > summary {
-		cursor: pointer;
-		font-size: 13px;
-		font-weight: 700;
-	}
-	.owner-data[open] {
-		display: grid;
-		gap: 12px;
-	}
 	.collection-progress {
-		margin-bottom: 16px;
+		margin-bottom: var(--panel-gap);
+		padding-bottom: var(--panel-gap);
+		border-bottom: 1px solid var(--border);
 	}
 	.collection-progress > div {
 		display: grid;

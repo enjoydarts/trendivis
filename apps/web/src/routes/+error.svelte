@@ -7,10 +7,10 @@
 
 <svelte:head><title>{page.status} · Trendivis</title></svelte:head>
 
-<div class="error-content">
+<section class="error-content panel panel-body" aria-labelledby="error-title">
 	<header class="research-page-header">
 		<div>
-			<h1>{page.status === 404 ? t.missingTitle : t.errorTitle}</h1>
+			<h1 id="error-title">{page.status === 404 ? t.missingTitle : t.errorTitle}</h1>
 			<p>{t.errorBody}</p>
 		</div>
 	</header>
@@ -20,4 +20,4 @@
 		>
 		<a class="button" href={resolve('/')}>{t.overview}</a>
 	</div>
-</div>
+</section>

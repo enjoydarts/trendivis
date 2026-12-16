@@ -64,17 +64,17 @@
 	</header>
 
 	<section class="summary-grid" aria-label="選択した期間の利用状況">
-		<article class="summary-card">
+		<article class="panel panel-body summary-card">
 			<span>金額が記録された費用</span>
 			<strong>{usd(data.knownUsd)}</strong>
 			<small>{data.from} 〜 {data.to} · 選択した条件</small>
 		</article>
-		<article class="summary-card">
+		<article class="panel panel-body summary-card">
 			<span>未確定の費用</span>
 			<strong>{data.unknown.toLocaleString()} 件</strong>
 			<small>費用額を確認できない呼び出し</small>
 		</article>
-		<article class="summary-card">
+		<article class="panel panel-body summary-card">
 			<span>API呼び出し</span>
 			<strong>{data.callCount.toLocaleString()} 回</strong>
 			<small>選択した期間と条件に一致</small>
@@ -82,7 +82,7 @@
 	</section>
 
 	{#if data.budget}
-		<aside class="budget-note" aria-label="設定されている予算上限">
+		<aside class="panel panel-body budget-note" aria-label="設定されている予算上限">
 			<div>
 				<strong>設定中の予算上限</strong>
 				<p>下記は日次・月次の上限です。上の費用集計は選択した期間の実績です。</p>
@@ -101,57 +101,59 @@
 	{/if}
 
 	<section class="panel section" aria-labelledby="filters-title">
-		<div class="section-heading">
+		<div class="panel-head section-heading">
 			<div>
 				<h2 id="filters-title" class="research-section-title">集計条件</h2>
 				<p>期間と条件を選んで、内訳と明細を絞り込みます。</p>
 			</div>
 		</div>
-		<form method="GET" class="filters">
-			<label
-				>集計単位<select name="period" value={data.period}>
-					<option value="day">日ごと</option><option value="month">月ごと</option>
-				</select></label
-			>
-			<label>開始日<input name="from" type="date" value={data.from} /></label>
-			<label>終了日<input name="to" type="date" value={data.to} /></label>
-			<label
-				>内訳<select name="groupBy" value={data.axis}>
-					<option value="provider">プロバイダー</option>
-					<option value="model">モデル</option>
-					<option value="task">タスク</option>
-					<option value="purpose">呼び出し目的</option>
-					<option value="status">状態</option>
-				</select></label
-			>
-			<details class="filter-details" open={Object.values(data.filters).some(Boolean)}>
-				<summary>モデルや状態でさらに絞る</summary>
-				<div class="filters">
-					<label
-						>プロバイダー<input
-							name="provider"
-							value={data.filters.provider ?? ''}
-							placeholder="例 openrouter"
-						/></label
-					>
-					<label
-						>モデルID<input
-							name="model"
-							value={data.filters.model ?? ''}
-							placeholder="例 openai/gpt-5-mini"
-						/></label
-					>
-					<label>タスク<input name="task" value={data.filters.task ?? ''} /></label>
-					<label>呼び出し目的<input name="purpose" value={data.filters.purpose ?? ''} /></label>
-					<label>状態<input name="status" value={data.filters.status ?? ''} /></label>
-				</div>
-			</details>
-			<button class="button primary" type="submit">この条件で表示</button>
-		</form>
+		<div class="panel-body">
+			<form method="GET" class="filters">
+				<label
+					>集計単位<select name="period" value={data.period}>
+						<option value="day">日ごと</option><option value="month">月ごと</option>
+					</select></label
+				>
+				<label>開始日<input name="from" type="date" value={data.from} /></label>
+				<label>終了日<input name="to" type="date" value={data.to} /></label>
+				<label
+					>内訳<select name="groupBy" value={data.axis}>
+						<option value="provider">プロバイダー</option>
+						<option value="model">モデル</option>
+						<option value="task">タスク</option>
+						<option value="purpose">呼び出し目的</option>
+						<option value="status">状態</option>
+					</select></label
+				>
+				<details class="filter-details" open={Object.values(data.filters).some(Boolean)}>
+					<summary>モデルや状態でさらに絞る</summary>
+					<div class="filters">
+						<label
+							>プロバイダー<input
+								name="provider"
+								value={data.filters.provider ?? ''}
+								placeholder="例 openrouter"
+							/></label
+						>
+						<label
+							>モデルID<input
+								name="model"
+								value={data.filters.model ?? ''}
+								placeholder="例 openai/gpt-5-mini"
+							/></label
+						>
+						<label>タスク<input name="task" value={data.filters.task ?? ''} /></label>
+						<label>呼び出し目的<input name="purpose" value={data.filters.purpose ?? ''} /></label>
+						<label>状態<input name="status" value={data.filters.status ?? ''} /></label>
+					</div>
+				</details>
+				<button class="button primary" type="submit">この条件で表示</button>
+			</form>
+		</div>
 	</section>
 
 	<section class="panel section" aria-labelledby="breakdown-title">
-		<div class="section-heading">
+		<div class="panel-head section-heading">
 			<div>
 				<h2 id="breakdown-title" class="research-section-title">費用の内訳</h2>
 				<p>
@@ -160,41 +162,43 @@
 				</p>
 			</div>
 		</div>
-		{#if data.groups.length}
-			<ul class="breakdown-list">
-				{#each data.groups as group (`${group.bucket}-${group.axis}-${group.basis}`)}
-					<li class="breakdown-row">
-						<div class="breakdown-heading">
-							<div class="breakdown-name">
-								<strong>{group.axis}</strong><span>{group.bucket}</span>
+		<div class="panel-body">
+			{#if data.groups.length}
+				<ul class="breakdown-list">
+					{#each data.groups as group (`${group.bucket}-${group.axis}-${group.basis}`)}
+						<li class="breakdown-row">
+							<div class="breakdown-heading">
+								<div class="breakdown-name">
+									<strong>{group.axis}</strong><span>{group.bucket}</span>
+								</div>
+								<strong class="breakdown-amount">{usd(group.usd)}</strong>
 							</div>
-							<strong class="breakdown-amount">{usd(group.usd)}</strong>
-						</div>
-						<div class="bar-track" aria-hidden="true">
-							<span
-								class="bar"
-								style:width={group.amount !== null && maxAmount > 0
-									? (group.amount / maxAmount) * 100 + '%'
-									: '0%'}
-							></span>
-						</div>
-						<div class="breakdown-meta">
-							<span>{group.calls.toLocaleString()} 回</span>
-							<span
-								>トークン {group.tokens === null ? '未確定' : group.tokens.toLocaleString()}</span
-							>
-							<span>{labels[group.basis] ?? '未確定'}</span>
-						</div>
-					</li>
-				{/each}
-			</ul>
-		{:else}
-			<p class="empty-state">この条件に一致するAPI呼び出しはありません。</p>
-		{/if}
+							<div class="bar-track" aria-hidden="true">
+								<span
+									class="bar"
+									style:width={group.amount !== null && maxAmount > 0
+										? (group.amount / maxAmount) * 100 + '%'
+										: '0%'}
+								></span>
+							</div>
+							<div class="breakdown-meta">
+								<span>{group.calls.toLocaleString()} 回</span>
+								<span
+									>トークン {group.tokens === null ? '未確定' : group.tokens.toLocaleString()}</span
+								>
+								<span>{labels[group.basis] ?? '未確定'}</span>
+							</div>
+						</li>
+					{/each}
+				</ul>
+			{:else}
+				<p class="empty-state">この条件に一致するAPI呼び出しはありません。</p>
+			{/if}
+		</div>
 	</section>
 
 	<section class="panel section" aria-labelledby="calls-title">
-		<div class="section-heading calls-heading">
+		<div class="panel-head section-heading calls-heading">
 			<div>
 				<h2 id="calls-title" class="research-section-title">API呼び出し明細</h2>
 				<p>各行から分析結果を開けます。</p>
@@ -203,47 +207,50 @@
 				明細をCSVで保存
 			</button>
 		</div>
-		{#if data.callCount > data.ledger.length}
-			<p class="result-count">
-				最新 {data.ledger.length.toLocaleString()} 件を表示しています。全 {data.callCount.toLocaleString()}
-				件は上の集計に含まれます。
-			</p>
-		{/if}
-		{#if data.ledger.length}
-			<div class="table-wrap">
-				<table>
-					<thead
-						><tr
-							><th scope="col">日時（日本時間）</th><th scope="col">モデル・タスク</th><th
-								scope="col">目的</th
-							><th scope="col">状態</th><th scope="col">費用</th><th scope="col">費用の根拠</th></tr
-						></thead
-					>
-					<tbody>
-						{#each data.ledger as call (call.id)}
-							<tr>
-								<td
-									>{new Date(call.requested_at).toLocaleString('ja-JP', {
-										timeZone: 'Asia/Tokyo'
-									})}</td
-								>
-								<td
-									><a href={resolve('/analyses/[id]', { id: call.run_id })}>{call.model}</a><small
-										>{call.provider} · {call.kind}</small
-									></td
-								>
-								<td>{call.purpose}</td>
-								<td>{call.status}</td>
-								<td class="cost-cell">{usd(call.usd)}</td>
-								<td>{labels[call.cost_basis] ?? '未確定'}</td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			</div>
-		{:else}
-			<p class="empty-state">この条件に一致する呼び出し明細はありません。</p>
-		{/if}
+		<div class="panel-body">
+			{#if data.callCount > data.ledger.length}
+				<p class="result-count">
+					最新 {data.ledger.length.toLocaleString()} 件を表示しています。全 {data.callCount.toLocaleString()}
+					件は上の集計に含まれます。
+				</p>
+			{/if}
+			{#if data.ledger.length}
+				<div class="table-wrap">
+					<table>
+						<thead
+							><tr
+								><th scope="col">日時（日本時間）</th><th scope="col">モデル・タスク</th><th
+									scope="col">目的</th
+								><th scope="col">状態</th><th scope="col">費用</th><th scope="col">費用の根拠</th
+								></tr
+							></thead
+						>
+						<tbody>
+							{#each data.ledger as call (call.id)}
+								<tr>
+									<td
+										>{new Date(call.requested_at).toLocaleString('ja-JP', {
+											timeZone: 'Asia/Tokyo'
+										})}</td
+									>
+									<td
+										><a href={resolve('/analyses/[id]', { id: call.run_id })}>{call.model}</a><small
+											>{call.provider} · {call.kind}</small
+										></td
+									>
+									<td>{call.purpose}</td>
+									<td>{call.status}</td>
+									<td class="cost-cell">{usd(call.usd)}</td>
+									<td>{labels[call.cost_basis] ?? '未確定'}</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			{:else}
+				<p class="empty-state">この条件に一致する呼び出し明細はありません。</p>
+			{/if}
+		</div>
 	</section>
 </div>
 
@@ -277,10 +284,6 @@
 		align-content: start;
 		gap: 8px;
 		min-width: 0;
-		padding: var(--panel-padding);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
 	}
 	.summary-card > span,
 	.summary-card small {
@@ -301,9 +304,6 @@
 		align-items: center;
 		gap: 18px;
 		margin-block-end: var(--page-section-gap);
-		padding: var(--panel-padding);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
 		background: var(--panel-raised);
 	}
 	.budget-note p {
@@ -332,7 +332,6 @@
 	}
 	.section {
 		margin-block: var(--page-section-gap);
-		padding: var(--panel-padding);
 	}
 	.section-heading {
 		margin-block-end: 18px;
@@ -379,10 +378,11 @@
 		display: grid;
 		gap: 10px;
 		min-width: 0;
-		padding: var(--panel-padding);
-		border: 1px solid var(--border);
-		border-radius: var(--control-radius);
-		background: var(--surface);
+		padding-block: 12px;
+		border-block-end: 1px solid var(--border);
+	}
+	.breakdown-row:last-child {
+		border-block-end: 0;
 	}
 	.breakdown-heading,
 	.breakdown-meta {

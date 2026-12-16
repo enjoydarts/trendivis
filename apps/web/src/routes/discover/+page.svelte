@@ -301,24 +301,24 @@
 					? 'この条件に一致した変化はありません。'
 					: 'この市場の朝刊は準備中です。'}
 			</p>{/if}
-		<ol class="change-list">
-			{#each data.changes.events.slice(0, 25) as item (item.id)}
-				{@const query = new URLSearchParams({
-					market: item.market,
-					event: item.id,
-					snapshotId: item.snapshotId,
-					returnTo: page.url.pathname + page.url.search + '#change-' + item.id
-				})}
-				<li id={`change-${item.id}`}>
-					<strong>{item.name} ({item.symbol})</strong><span>{item.session} · {item.title}</span>
-					<a
-						href={resolve(
-							`/companies/${encodeURIComponent(item.instrumentId)}?${query}#price-analysis`
-						)}>チャートで確認</a
-					>
-				</li>
-			{/each}
-		</ol>
+		{#if data.changes.events.length}<ol class="change-list panel panel-body">
+				{#each data.changes.events.slice(0, 25) as item (item.id)}
+					{@const query = new URLSearchParams({
+						market: item.market,
+						event: item.id,
+						snapshotId: item.snapshotId,
+						returnTo: page.url.pathname + page.url.search + '#change-' + item.id
+					})}
+					<li id={`change-${item.id}`}>
+						<strong>{item.name} ({item.symbol})</strong><span>{item.session} · {item.title}</span>
+						<a
+							href={resolve(
+								`/companies/${encodeURIComponent(item.instrumentId)}?${query}#price-analysis`
+							)}>チャートで確認</a
+						>
+					</li>
+				{/each}
+			</ol>{/if}
 		{#if data.changes.events.length > 25 || data.changesPage > 1}
 			<nav aria-label="変化一覧のページ">
 				{#each [data.changesPage - 1, data.changesPage + 1] as target (target)}
@@ -504,7 +504,7 @@
 
 		<section class="results" aria-live="polite" aria-atomic="false">
 			{#if pendingMarkets.length}
-				<div class="pending-markets" role="status">
+				<div class="pending-markets panel panel-body" role="status">
 					<strong>市場データを準備しています</strong>
 					<p>
 						{pendingMarkets
@@ -581,14 +581,14 @@
 						</nav>
 					{/if}
 				{:else}
-					<div class="no-results">
+					<div class="no-results panel panel-body">
 						<strong>条件に合う銘柄がありません</strong>
 						<p>別の目的を選ぶか、検索条件を変更してください。</p>
 					</div>
 				{/if}
 				{#each groups as group (group.market)}
 					<section
-						class="market-results"
+						class="market-results panel panel-body"
 						class:jp={group.market === 'JP'}
 						class:us={group.market === 'US'}
 						aria-labelledby={`results-${group.market}`}
@@ -656,7 +656,7 @@
 					</section>
 				{/each}
 			{:else if !pendingMarkets.length && !marketErrors.length}
-				<p class="empty-note">選択した市場の集計版はまだありません。</p>
+				<p class="empty-note panel panel-body">選択した市場の集計版はまだありません。</p>
 			{/if}
 		</section>
 	</div>
@@ -665,13 +665,16 @@
 <style>
 	.change-list {
 		list-style: none;
-		padding: 0;
+		padding: var(--panel-padding);
+		margin: 0;
 	}
 	.change-list li {
 		display: grid;
 		gap: 5px;
-		border-top: 1px solid var(--border);
 		padding: 12px 0;
+	}
+	.change-list li + li {
+		border-top: 1px solid var(--border);
 	}
 	.change-list li > a {
 		color: var(--brand);
@@ -742,8 +745,7 @@
 		padding-top: 30px;
 	}
 	.pending-markets {
-		padding: 16px 0;
-		border-bottom: 1px solid var(--border);
+		margin-block: 12px;
 	}
 	.pending-markets p {
 		margin-top: 5px;
@@ -788,11 +790,6 @@
 	}
 	.market-results {
 		margin: 0 0 18px;
-		padding: 20px clamp(16px, 2vw, 26px) 10px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius, 18px);
-		background: var(--surface);
-		box-shadow: var(--research-shadow, 0 8px 24px rgb(23 47 51 / 4%));
 	}
 	.market-results.jp {
 		--market-accent: var(--research-jp, #df4053);
@@ -1021,8 +1018,7 @@
 		font-size: 13px;
 	}
 	.no-results {
-		padding: 24px 0;
-		border-top: 1px solid var(--border);
+		margin-block: 12px;
 	}
 	.no-results p {
 		margin-top: 5px;
@@ -1055,8 +1051,7 @@
 			justify-content: space-between;
 		}
 		.market-results {
-			padding: 16px 13px 8px;
-			border-radius: 15px;
+			padding: var(--panel-padding, 14px);
 		}
 		.market-results-heading {
 			gap: 8px;

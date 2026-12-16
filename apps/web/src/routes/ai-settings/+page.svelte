@@ -298,38 +298,40 @@
 				<p>AI分析に使う株式・指数の指標をOpenRouterへ送るか設定します。</p>
 			</div>
 		</div>
-		{#if form?.saved === 'dataSharing'}<p class="notice workspace-notice" role="status">
-				{form.enabled
-					? 'OpenRouterへの分析データ送信を許可しました。'
-					: 'OpenRouterへの分析データ送信を停止しました。'}
-			</p>{/if}
-		{#if form?.error === 'invalid_data_sharing' || form?.error === 'data_sharing_save_failed'}<p
-				class="notice workspace-notice"
-				role="alert"
-			>
-				{errors[form.error]}
-			</p>{/if}
-		<div class="sharing-control">
-			<div class="sharing-state">
-				<strong
-					>{data.openRouterMarketDataEnabled
-						? '送信を許可しています'
-						: '送信を停止しています'}</strong
+		<div class="panel-body settings-body">
+			{#if form?.saved === 'dataSharing'}<p class="notice workspace-notice" role="status">
+					{form.enabled
+						? 'OpenRouterへの分析データ送信を許可しました。'
+						: 'OpenRouterへの分析データ送信を停止しました。'}
+				</p>{/if}
+			{#if form?.error === 'invalid_data_sharing' || form?.error === 'data_sharing_save_failed'}<p
+					class="notice workspace-notice"
+					role="alert"
 				>
-				<p>設定は保存されます。分析のたびの確認は不要で、いつでも停止できます。</p>
+					{errors[form.error]}
+				</p>{/if}
+			<div class="sharing-control">
+				<div class="sharing-state">
+					<strong
+						>{data.openRouterMarketDataEnabled
+							? '送信を許可しています'
+							: '送信を停止しています'}</strong
+					>
+					<p>設定は保存されます。分析のたびの確認は不要で、いつでも停止できます。</p>
+				</div>
+				<form method="POST" action="?/dataSharing" use:enhance={requestPasskey}>
+					<input
+						type="hidden"
+						name="enabled"
+						value={data.openRouterMarketDataEnabled ? 'false' : 'true'}
+					/>
+					<button class="button" class:primary={!data.openRouterMarketDataEnabled} type="submit">
+						{data.openRouterMarketDataEnabled
+							? 'OpenRouterへの送信を停止'
+							: 'OpenRouterへの送信を許可'}
+					</button>
+				</form>
 			</div>
-			<form method="POST" action="?/dataSharing" use:enhance={requestPasskey}>
-				<input
-					type="hidden"
-					name="enabled"
-					value={data.openRouterMarketDataEnabled ? 'false' : 'true'}
-				/>
-				<button class="button" class:primary={!data.openRouterMarketDataEnabled} type="submit">
-					{data.openRouterMarketDataEnabled
-						? 'OpenRouterへの送信を停止'
-						: 'OpenRouterへの送信を許可'}
-				</button>
-			</form>
 		</div>
 	</section>
 
@@ -342,91 +344,93 @@
 				</p>
 			</div>
 		</div>
-		<div class="provider-grid">
-			{#each data.settings.providers.filter((item) => item.provider === 'openrouter') as provider (provider.provider)}
-				<article class="provider-card">
-					<div class="provider-title">
-						<h3>{providerNames[provider.provider]}</h3>
-						<span class:enabled={provider.enabled && provider.configured} class="state-pill"
-							>{provider.enabled && provider.configured ? '接続有効' : '未接続'}</span
-						>
-					</div>
-					<dl class="provider-status">
-						<div>
-							<dt>APIキー</dt>
-							<dd>{provider.configured ? '設定済み' : '未設定'}</dd>
-						</div>
-						<div>
-							<dt>モデル一覧</dt>
-							<dd>{provider.syncedAt ? `同期済み · ${provider.syncedAt}` : '未同期'}</dd>
-						</div>
-					</dl>
-					<form
-						id="openrouter-api-key"
-						method="POST"
-						action="?/apiKey"
-						class="api-key-form"
-						use:enhance={requestPasskey}
-					>
-						<label
-							>OpenRouter APIキー（登録または置換）
-							<input
-								type="password"
-								name="apiKey"
-								maxlength="512"
-								autocomplete="new-password"
-								spellcheck="false"
-								required
-								disabled={!data.keyStorageReady}
-							/>
-						</label>
-						{#if !data.keyStorageReady}<p class="key-unavailable workspace-notice" role="status">
-								APIキー用の暗号化保存先が利用できないため、現在は登録できません。保存先の準備が完了すると、この入力欄から登録できます。
-							</p>{/if}
-						{#if provider.enabled}
-							<button class="button primary" type="submit" disabled={!data.keyStorageReady}
-								>APIキーを安全に保存</button
+		<div class="panel-body settings-body">
+			<div class="provider-grid">
+				{#each data.settings.providers.filter((item) => item.provider === 'openrouter') as provider (provider.provider)}
+					<article class="provider-card">
+						<div class="provider-title">
+							<h3>{providerNames[provider.provider]}</h3>
+							<span class:enabled={provider.enabled && provider.configured} class="state-pill"
+								>{provider.enabled && provider.configured ? '接続有効' : '未接続'}</span
 							>
-						{:else}
-							<button
-								class="button primary"
-								type="submit"
-								name="activate"
-								value="true"
-								disabled={!data.keyStorageReady}>APIキーを保存して有効にする</button
-							>
-						{/if}
-						<p class="key-help">
-							キーは暗号化されたサーバー保存先に保管し、保存後も値を表示しません。再入力すると現在のキーを置き換えます。
-						</p>
-					</form>
-					{#if provider.configured || provider.enabled}
+						</div>
+						<dl class="provider-status">
+							<div>
+								<dt>APIキー</dt>
+								<dd>{provider.configured ? '設定済み' : '未設定'}</dd>
+							</div>
+							<div>
+								<dt>モデル一覧</dt>
+								<dd>{provider.syncedAt ? `同期済み · ${provider.syncedAt}` : '未同期'}</dd>
+							</div>
+						</dl>
 						<form
+							id="openrouter-api-key"
 							method="POST"
-							action="?/provider"
-							class="inline-form"
+							action="?/apiKey"
+							class="api-key-form"
 							use:enhance={requestPasskey}
 						>
-							<input type="hidden" name="provider" value={provider.provider} />
-							<button
-								class="button"
-								type="submit"
-								name="enabled"
-								value={provider.enabled ? 'false' : 'true'}
-							>
-								{provider.enabled ? 'OpenRouterを無効にする' : 'OpenRouterを有効にする'}
-							</button>
+							<label
+								>OpenRouter APIキー（登録または置換）
+								<input
+									type="password"
+									name="apiKey"
+									maxlength="512"
+									autocomplete="new-password"
+									spellcheck="false"
+									required
+									disabled={!data.keyStorageReady}
+								/>
+							</label>
+							{#if !data.keyStorageReady}<p class="key-unavailable workspace-notice" role="status">
+									APIキー用の暗号化保存先が利用できないため、現在は登録できません。保存先の準備が完了すると、この入力欄から登録できます。
+								</p>{/if}
+							{#if provider.enabled}
+								<button class="button primary" type="submit" disabled={!data.keyStorageReady}
+									>APIキーを安全に保存</button
+								>
+							{:else}
+								<button
+									class="button primary"
+									type="submit"
+									name="activate"
+									value="true"
+									disabled={!data.keyStorageReady}>APIキーを保存して有効にする</button
+								>
+							{/if}
+							<p class="key-help">
+								キーは暗号化されたサーバー保存先に保管し、保存後も値を表示しません。再入力すると現在のキーを置き換えます。
+							</p>
 						</form>
-					{/if}
-					<form method="POST" action="?/sync" class="sync-form" use:enhance={requestPasskey}>
-						<input type="hidden" name="provider" value={provider.provider} />
-						<button class="button primary" type="submit" disabled={!provider.configured}
-							>モデル一覧を同期</button
-						>
-						<span>モデル名と対応情報を読み取ります。推論リクエストは送信しません。</span>
-					</form>
-				</article>
-			{/each}
+						{#if provider.configured || provider.enabled}
+							<form
+								method="POST"
+								action="?/provider"
+								class="inline-form"
+								use:enhance={requestPasskey}
+							>
+								<input type="hidden" name="provider" value={provider.provider} />
+								<button
+									class="button"
+									type="submit"
+									name="enabled"
+									value={provider.enabled ? 'false' : 'true'}
+								>
+									{provider.enabled ? 'OpenRouterを無効にする' : 'OpenRouterを有効にする'}
+								</button>
+							</form>
+						{/if}
+						<form method="POST" action="?/sync" class="sync-form" use:enhance={requestPasskey}>
+							<input type="hidden" name="provider" value={provider.provider} />
+							<button class="button primary" type="submit" disabled={!provider.configured}
+								>モデル一覧を同期</button
+							>
+							<span>モデル名と対応情報を読み取ります。推論リクエストは送信しません。</span>
+						</form>
+					</article>
+				{/each}
+			</div>
 		</div>
 	</section>
 
@@ -439,57 +443,59 @@
 				</p>
 			</div>
 		</div>
-		<div class="task-grid">
-			{#each data.settings.tasks as task (task.task)}
-				<form class="task-card" method="POST" action="?/task" use:enhance={requestPasskey}>
-					<div class="task-title">
-						<h3>{taskNames[task.task]}</h3>
-						<span>{task.enabled ? '有効' : '停止中'}</span>
-					</div>
-					<input type="hidden" name="task" value={task.task} />
-					<input type="hidden" name="provider" value="openrouter" />
-					<input type="hidden" name="model" value={modelForTask(task)} />
-					<div class="task-fields">
-						<div class="model-field">
-							<span>モデル</span>
-							<button
-								class="model-picker-trigger"
-								type="button"
-								aria-haspopup="dialog"
-								onclick={(event) => void openModelPicker(task.task, event.currentTarget)}
-							>
-								<strong>{modelNameForTask(task)}</strong>
-								<span>{modelForTask(task) || '公式一覧から検索'}</span>
-								<span class="model-trigger-action">モデルを選ぶ</span>
-							</button>
+		<div class="panel-body settings-body">
+			<div class="task-grid">
+				{#each data.settings.tasks as task (task.task)}
+					<form class="task-card" method="POST" action="?/task" use:enhance={requestPasskey}>
+						<div class="task-title">
+							<h3>{taskNames[task.task]}</h3>
+							<span>{task.enabled ? '有効' : '停止中'}</span>
 						</div>
-						<label
-							>最大出力トークン<input
-								type="number"
-								name="maxOutputTokens"
-								min="1"
-								max="8192"
-								step="1"
-								value={taskOutputLimits[task.task] ?? task.maxOutputTokens}
-								oninput={(event) => (taskOutputLimits[task.task] = event.currentTarget.value)}
-								required
-							/></label
-						>
-					</div>
-					<div class="task-actions">
-						<label class="check"
-							><input
-								type="checkbox"
-								name="enabled"
-								value="true"
-								checked={taskEnabled[task.task] ?? task.enabled}
-								onchange={(event) => (taskEnabled[task.task] = event.currentTarget.checked)}
-							/>このタスクを有効にする</label
-						>
-						<button class="button primary" type="submit">設定を保存</button>
-					</div>
-				</form>
-			{/each}
+						<input type="hidden" name="task" value={task.task} />
+						<input type="hidden" name="provider" value="openrouter" />
+						<input type="hidden" name="model" value={modelForTask(task)} />
+						<div class="task-fields">
+							<div class="model-field">
+								<span>モデル</span>
+								<button
+									class="model-picker-trigger"
+									type="button"
+									aria-haspopup="dialog"
+									onclick={(event) => void openModelPicker(task.task, event.currentTarget)}
+								>
+									<strong>{modelNameForTask(task)}</strong>
+									<span>{modelForTask(task) || '公式一覧から検索'}</span>
+									<span class="model-trigger-action">モデルを選ぶ</span>
+								</button>
+							</div>
+							<label
+								>最大出力トークン<input
+									type="number"
+									name="maxOutputTokens"
+									min="1"
+									max="8192"
+									step="1"
+									value={taskOutputLimits[task.task] ?? task.maxOutputTokens}
+									oninput={(event) => (taskOutputLimits[task.task] = event.currentTarget.value)}
+									required
+								/></label
+							>
+						</div>
+						<div class="task-actions">
+							<label class="check"
+								><input
+									type="checkbox"
+									name="enabled"
+									value="true"
+									checked={taskEnabled[task.task] ?? task.enabled}
+									onchange={(event) => (taskEnabled[task.task] = event.currentTarget.checked)}
+								/>このタスクを有効にする</label
+							>
+							<button class="button primary" type="submit">設定を保存</button>
+						</div>
+					</form>
+				{/each}
+			</div>
 		</div>
 	</section>
 
@@ -575,25 +581,28 @@
 				</p>
 			</div>
 		</div>
-		{#if data.settings.prices.length}<div class="table-wrap">
-				<table>
-					<thead
-						><tr
-							><th>モデル</th><th>最大入力 USD / 1M</th><th>最大出力 USD / 1M</th><th>確認日</th
-							></tr
-						></thead
-					><tbody>
-						{#each data.settings.prices as price (price.id)}{@const rates = rateSummary(
-								price.rates
-							)}<tr
-								><td>{price.model}</td><td>{rates?.input ?? '—'}</td><td>{rates?.output ?? '—'}</td
-								><td>{price.verified_at}</td></tr
-							>{/each}
-					</tbody>
-				</table>
-			</div>{:else}<p class="muted">
-				料金はまだありません。モデルを選択して設定を保存すると取得されます。
-			</p>{/if}
+		<div class="panel-body settings-body">
+			{#if data.settings.prices.length}<div class="table-wrap">
+					<table>
+						<thead
+							><tr
+								><th>モデル</th><th>最大入力 USD / 1M</th><th>最大出力 USD / 1M</th><th>確認日</th
+								></tr
+							></thead
+						><tbody>
+							{#each data.settings.prices as price (price.id)}{@const rates = rateSummary(
+									price.rates
+								)}<tr
+									><td>{price.model}</td><td>{rates?.input ?? '—'}</td><td
+										>{rates?.output ?? '—'}</td
+									><td>{price.verified_at}</td></tr
+								>{/each}
+						</tbody>
+					</table>
+				</div>{:else}<p class="muted">
+					料金はまだありません。モデルを選択して設定を保存すると取得されます。
+				</p>{/if}
+		</div>
 	</section>
 
 	<section class="panel settings-section" aria-labelledby="budget-heading">
@@ -606,76 +615,78 @@
 				</p>
 			</div>
 		</div>
-		{#if form?.saved === 'budget'}<p class="notice workspace-notice" role="status">
-				予算上限を保存しました。
-			</p>{/if}
-		{#if authenticating && verifyingBudget}<p class="notice workspace-notice" role="status">
-				パスキーで本人確認しています。ブラウザーの案内に従ってください。
-			</p>{/if}
-		{#if verificationMessage && verifyingBudget}<p class="notice workspace-notice" role="alert">
-				{verificationMessage}
-			</p>{/if}
-		{#if form?.error === 'invalid_budget' || form?.error === 'budget_save_failed'}<p
-				class="notice workspace-notice"
-				role="alert"
-			>
-				{errors[form.error]}
-			</p>{/if}
-		<form class="budget-form" method="POST" action="?/budget" use:enhance={requestPasskey}>
-			<label
-				>日次上限（USD）<input
-					type="text"
-					inputmode="decimal"
-					name="dailyUsd"
-					maxlength="128"
-					bind:value={budgetValues.dailyUsd}
-					required
-				/></label
-			>
-			<label
-				>月次上限（USD）<input
-					type="text"
-					inputmode="decimal"
-					name="monthlyUsd"
-					maxlength="128"
-					bind:value={budgetValues.monthlyUsd}
-					required
-				/></label
-			>
-			<label
-				>1分析上限（USD）<input
-					type="text"
-					inputmode="decimal"
-					name="perRunUsd"
-					maxlength="128"
-					bind:value={budgetValues.perRunUsd}
-					required
-				/></label
-			>
-			<label
-				>日次API呼出上限<input
-					type="number"
-					name="dailyCalls"
-					min="1"
-					max="100000"
-					step="1"
-					bind:value={budgetValues.dailyCalls}
-					required
-				/></label
-			>
-			<label
-				>同時実行上限<input
-					type="number"
-					name="concurrentCalls"
-					min="1"
-					max="1000"
-					step="1"
-					bind:value={budgetValues.concurrentCalls}
-					required
-				/></label
-			>
-			<button class="button primary" type="submit">予算を保存</button>
-		</form>
+		<div class="panel-body settings-body">
+			{#if form?.saved === 'budget'}<p class="notice workspace-notice" role="status">
+					予算上限を保存しました。
+				</p>{/if}
+			{#if authenticating && verifyingBudget}<p class="notice workspace-notice" role="status">
+					パスキーで本人確認しています。ブラウザーの案内に従ってください。
+				</p>{/if}
+			{#if verificationMessage && verifyingBudget}<p class="notice workspace-notice" role="alert">
+					{verificationMessage}
+				</p>{/if}
+			{#if form?.error === 'invalid_budget' || form?.error === 'budget_save_failed'}<p
+					class="notice workspace-notice"
+					role="alert"
+				>
+					{errors[form.error]}
+				</p>{/if}
+			<form class="budget-form" method="POST" action="?/budget" use:enhance={requestPasskey}>
+				<label
+					>日次上限（USD）<input
+						type="text"
+						inputmode="decimal"
+						name="dailyUsd"
+						maxlength="128"
+						bind:value={budgetValues.dailyUsd}
+						required
+					/></label
+				>
+				<label
+					>月次上限（USD）<input
+						type="text"
+						inputmode="decimal"
+						name="monthlyUsd"
+						maxlength="128"
+						bind:value={budgetValues.monthlyUsd}
+						required
+					/></label
+				>
+				<label
+					>1分析上限（USD）<input
+						type="text"
+						inputmode="decimal"
+						name="perRunUsd"
+						maxlength="128"
+						bind:value={budgetValues.perRunUsd}
+						required
+					/></label
+				>
+				<label
+					>日次API呼出上限<input
+						type="number"
+						name="dailyCalls"
+						min="1"
+						max="100000"
+						step="1"
+						bind:value={budgetValues.dailyCalls}
+						required
+					/></label
+				>
+				<label
+					>同時実行上限<input
+						type="number"
+						name="concurrentCalls"
+						min="1"
+						max="1000"
+						step="1"
+						bind:value={budgetValues.concurrentCalls}
+						required
+					/></label
+				>
+				<button class="button primary" type="submit">予算を保存</button>
+			</form>
+		</div>
 	</section>
 </div>
 
@@ -705,12 +716,6 @@
 		padding: 0;
 		overflow: hidden;
 	}
-	.settings-section > :not(.panel-head) {
-		margin-inline: 19px;
-	}
-	.settings-section > :last-child {
-		margin-block-end: 19px;
-	}
 	.provider-grid {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
@@ -719,7 +724,7 @@
 	.task-grid {
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 14px;
+		gap: 0 24px;
 	}
 	.provider-card,
 	.task-card {
@@ -727,10 +732,10 @@
 		align-content: start;
 		gap: 14px;
 		min-width: 0;
-		padding: 18px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
+	}
+	.task-card {
+		padding-block: var(--panel-padding);
+		border-block-start: 1px solid var(--border);
 	}
 	.provider-card {
 		grid-template-columns: minmax(220px, 0.7fr) minmax(0, 1.3fr);
@@ -760,12 +765,6 @@
 	h3,
 	p {
 		margin-block: 0;
-	}
-	.panel-head {
-		margin-block-end: 18px;
-	}
-	.settings-section > .panel-head {
-		margin-block-end: 0;
 	}
 	.provider-title,
 	.task-title {
@@ -809,10 +808,8 @@
 		align-content: start;
 		gap: 10px;
 		min-width: 0;
-		padding: 14px;
-		border: 1px solid var(--border);
-		border-radius: var(--control-radius);
-		background: var(--bg);
+		padding-block-start: 12px;
+		border-block-start: 1px solid var(--border);
 	}
 	.api-key-form input {
 		max-width: 560px;
@@ -888,11 +885,8 @@
 		justify-content: space-between;
 		align-items: center;
 		gap: 18px;
-		margin: 0 19px 19px;
-		padding: 16px;
-		border: 1px solid var(--border);
-		border-radius: var(--control-radius);
-		background: var(--surface);
+		padding-block-start: var(--panel-padding);
+		border-block-start: 1px solid var(--border);
 	}
 	.sharing-state {
 		display: grid;

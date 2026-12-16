@@ -116,7 +116,7 @@
 			<a href={resolve('/review?tab=tracking')}>追跡中</a>
 		</nav>
 		{#if showing === 'unread'}
-			<section class="renewal-saved">
+			<section class="renewal-saved panel panel-body">
 				<h2 class="research-section-title">前回の確認以降の変化</h2>
 				<form method="GET" action={resolve('/saved')} class="research-filter-controls">
 					<input type="hidden" name="market" value={market} />
@@ -184,7 +184,7 @@
 	{/if}
 	{#if !data.renewal || showing !== 'unread'}
 		{#if items.length}
-			<div class="saved-summary">
+			<div class="saved-summary panel panel-body">
 				<strong>保存した銘柄 <span>{items.length}</span></strong>
 				<p>価格と条件は市場ごとの最新集計日を基準にします。保存日時とは異なる場合があります。</p>
 			</div>
@@ -374,7 +374,7 @@
 				{/each}
 			</div>
 		{:else}
-			<div class="empty-state">
+			<div class="empty-state panel panel-body">
 				<p class="eyebrow">NO SAVED COMPANIES</p>
 				<h2>まだ保存した会社はありません</h2>
 				<p>気になった会社を保存すると、株価や選んだ条件を確認できます。</p>
@@ -659,7 +659,6 @@
 		color: var(--negative);
 	}
 	.empty-state {
-		padding: 55px 0;
 		text-align: center;
 	}
 	.empty-state h2 {

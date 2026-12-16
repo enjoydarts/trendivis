@@ -404,7 +404,7 @@
 			</div>{/if}
 	</header>
 
-	<section class="analysis-mode" aria-label="分析の表示レベル">
+	<section class="analysis-mode panel panel-body" aria-label="分析の表示レベル">
 		<div class="detail-toggle" role="group" aria-label="株価チャートの表示モード">
 			<button
 				type="button"
@@ -424,7 +424,7 @@
 		</p>
 	</section>
 
-	{#if hasPriceMetrics}<div class="company-meta">
+	{#if hasPriceMetrics}<div class="company-meta panel panel-body">
 			{#if company.close !== null}<div class="price-summary">
 					<span>直近の終値</span><strong
 						>{formatCurrency(company.close, currency, market === 'JP' ? 'ja-JP' : 'en-US')}</strong
@@ -453,7 +453,11 @@
 
 	<div class="company-grid">
 		<div class="company-content">
-			<section id="price-analysis" class="price-history" aria-labelledby="history-heading">
+			<section
+				id="price-analysis"
+				class="price-history panel panel-body"
+				aria-labelledby="history-heading"
+			>
 				{#if data.change}
 					{@const change = data.change}
 					<div class="renewal-evidence">
@@ -841,7 +845,7 @@
 			</section>
 			{#if data.news}
 				{#await data.news then articles}
-					<section class="renewal-news">
+					<section class="renewal-news panel panel-body">
 						<h2 class="research-section-title">同じ時期に報じられたこと</h2>
 						{#each articles as article (article.id)}
 							<p>
@@ -865,7 +869,7 @@
 				{/await}
 			{/if}
 			{#if view.isSaved}
-				<section class="watch-next panel" aria-labelledby="memo-heading">
+				<section class="watch-next panel panel-body" aria-labelledby="memo-heading">
 					<div>
 						<h2 class="research-section-title" id="memo-heading">この銘柄のメモ</h2>
 						<p class="muted">次に確認したいことを書き留めておけます。</p>
@@ -929,7 +933,10 @@
 				{#if analysis}
 					{@const metrics = technicalMetrics(analysis)}
 					{#if metrics.length && chartPoints.length}
-						<section class="technical-analysis" aria-labelledby="technical-heading">
+						<section
+							class="technical-analysis panel panel-body"
+							aria-labelledby="technical-heading"
+						>
 							<div class="section-title">
 								<h2 class="research-section-title" id="technical-heading">テクニカル指標</h2>
 							</div>
@@ -971,7 +978,10 @@
 					{/if}
 				{/if}
 			{/await}
-			{#if hasFinancialComparisons}<section class="financials" aria-labelledby="financials-heading">
+			{#if hasFinancialComparisons}<section
+					class="financials panel panel-body"
+					aria-labelledby="financials-heading"
+				>
 					<div class="section-title">
 						<h2 class="research-section-title" id="financials-heading">利益はどう変わった？</h2>
 					</div>
@@ -1034,7 +1044,7 @@
 
 		{#if hasEvidencePanel}<aside class="evidence-panel">
 				{#if selectedGoals.length}
-					<section aria-labelledby="reason-heading">
+					<section class="panel panel-body" aria-labelledby="reason-heading">
 						<div class="section-title">
 							<h2 class="research-section-title" id="reason-heading">条件に合った理由</h2>
 						</div>
@@ -1079,7 +1089,7 @@
 					</section>
 				{/if}
 				{#if financialDataFresh && profitGrowth !== null && profitGrowth < 0}
-					<section class="caution-panel" aria-labelledby="caution-heading">
+					<section class="caution-panel panel panel-body" aria-labelledby="caution-heading">
 						<div class="caution-label"><Icon name="trend" size={17} /> ここに注目</div>
 						<h2 class="research-section-title" id="caution-heading">
 							{(revenueGrowth ?? 0) > 0 ? '増収・営業減益' : '営業利益が減少'}
@@ -1247,11 +1257,6 @@
 		grid-template-columns: 1.2fr 1fr 1fr;
 		gap: 16px;
 		align-items: center;
-		padding: 16px 20px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
-		box-shadow: var(--research-shadow);
 	}
 	.company-meta > div {
 		display: grid;
@@ -1291,13 +1296,14 @@
 		min-width: 0;
 		display: flex;
 		flex-direction: column;
+		gap: var(--page-section-gap);
 	}
-	.company-grid .company-content > section,
-	.evidence-panel > section {
+	.company-grid .company-content > section:not(.panel),
+	.evidence-panel > section:not(.panel) {
 		padding-bottom: 26px;
 	}
-	.company-grid .company-content > section + section,
-	.evidence-panel > section + section {
+	.company-grid .company-content > section:not(.panel) + section:not(.panel),
+	.evidence-panel > section:not(.panel) + section:not(.panel) {
 		padding-top: 25px;
 		border-top: 1px solid var(--border);
 	}
@@ -1434,9 +1440,7 @@
 	.caution-panel {
 		margin-top: 16px;
 		border: 1px solid color-mix(in srgb, var(--warning) 20%, var(--border));
-		border-radius: var(--radius);
 		background: var(--warn-soft);
-		padding-inline: clamp(14px, 2vw, 22px);
 	}
 	.caution-label {
 		display: flex;
@@ -1519,13 +1523,6 @@
 		align-items: start;
 		gap: 16px;
 	}
-	.price-history {
-		padding: 20px !important;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
-		box-shadow: var(--research-shadow);
-	}
 	.detail-toggle {
 		display: inline-flex;
 		align-items: center;
@@ -1542,10 +1539,6 @@
 		align-items: center;
 		gap: 12px;
 		margin-bottom: 14px;
-		padding: 10px 12px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
 	}
 	.analysis-mode .detail-toggle {
 		flex: 0 0 auto;
@@ -1644,12 +1637,6 @@
 		color: var(--brand);
 	}
 	.technical-analysis {
-		margin-top: 16px;
-		padding: 20px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
-		box-shadow: var(--research-shadow);
 		scroll-margin-top: 20px;
 	}
 	.technical-analysis .section-title {
@@ -1697,16 +1684,6 @@
 	.technical-metric strong {
 		font: 650 14px/1.35 var(--mono);
 		overflow-wrap: anywhere;
-	}
-	.financials {
-		padding-top: 24px;
-	}
-	.evidence-panel > section:first-child {
-		padding: 20px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
-		box-shadow: var(--research-shadow);
 	}
 	.checks {
 		list-style: none;
@@ -1760,8 +1737,6 @@
 	.watch-next {
 		display: grid;
 		gap: 14px;
-		margin-block: 16px;
-		padding: clamp(16px, 2.5vw, 24px);
 	}
 	.watch-next h2 {
 		margin: 0;
@@ -1824,16 +1799,12 @@
 		.company-meta {
 			grid-template-columns: repeat(2, minmax(0, 1fr));
 			gap: 14px;
-			padding: 15px;
 		}
 		.company-grid {
 			grid-template-columns: 1fr;
 		}
 		.technical-metrics {
 			grid-template-columns: repeat(3, minmax(0, 1fr));
-		}
-		.evidence-panel > section:first-child {
-			margin-top: 2px;
 		}
 	}
 	@media (max-width: 430px) {
@@ -1862,7 +1833,6 @@
 		}
 		.company-meta {
 			gap: 12px 10px;
-			padding: 13px;
 		}
 		.company-meta > div {
 			min-width: 0;
@@ -1878,9 +1848,6 @@
 			gap: 18px;
 			padding-top: 18px;
 		}
-		.technical-analysis {
-			padding: 15px;
-		}
 		.analysis-mode {
 			align-items: flex-start;
 			flex-direction: column;
@@ -1892,10 +1859,6 @@
 		}
 		.technical-metric {
 			padding: 9px;
-		}
-		.price-history,
-		.evidence-panel > section:first-child {
-			padding: 15px !important;
 		}
 		.chart-visual :global(.chart:not(.indicator-pane):not(.volume-pane)) {
 			height: 230px;

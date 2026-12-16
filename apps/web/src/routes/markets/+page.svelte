@@ -62,7 +62,7 @@
 	</div>
 </header>
 {#if data.report.status === 'ready'}
-	<dl class="data-context" aria-label="データの対象と取得元">
+	<dl class="data-context panel panel-body" aria-label="データの対象と取得元">
 		<div>
 			<dt>対象取引日</dt>
 			<dd><time datetime={data.report.session}>{sessionDate}</time></dd>
@@ -246,7 +246,9 @@
 	{/if}
 	<p><a class="text-link" href={resolve('/learn')}>チャートや値動きの読み方を学ぶ</a></p>
 {:else}
-	<p class="workspace-notice" role="status">この市場は最初の集計を準備しています。</p>
+	<p class="workspace-notice panel panel-body" role="status">
+		この市場は最初の集計を準備しています。
+	</p>
 {/if}
 
 <style>
@@ -266,9 +268,6 @@
 		flex-wrap: wrap;
 		gap: 8px 24px;
 		margin: 0 0 24px;
-		padding: 12px 16px;
-		border-left: 2px solid var(--brand);
-		background: var(--surface);
 	}
 	.data-context div {
 		display: grid;
