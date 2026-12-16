@@ -37,6 +37,10 @@
 	--sidebar-width: clamp(180px, 15.4vw, 222px);
 	--page-heading-size: clamp(25px, 2.35vw, 34px);
 	--section-heading-size: clamp(16px, 1.7vw, 20px);
+	--page-section-gap: 24px;
+	--panel-padding: 20px;
+	--panel-heading-padding: 14px;
+	--workspace-bar-height: 68px;
 }
 
 :root[data-theme='dark'],
@@ -73,5 +77,8 @@
 	:root,
 	.research-root {
 		--page-gutter: 15px;
+		--page-section-gap: 18px;
+		--panel-padding: 14px;
+		--workspace-bar-height: 62px;
 	}
 }

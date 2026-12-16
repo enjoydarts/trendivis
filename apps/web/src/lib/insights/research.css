@@ -1,70 +1,11 @@
 .research-root {
 	color: var(--text);
 	background: var(--bg);
-	font: 14px/1.55 var(--font);
 }
 
-/* Existing dashboard tools rendered inside the Research workspace. */
+/* Wide operational tables scroll inside the work area. */
 .research-tools {
 	min-width: 0;
-	color: var(--text);
-}
-
-.research-tools :is(h1, h2, h3) {
-	color: var(--text);
-}
-
-.research-tools h1 {
-	font-size: clamp(25px, 2.35vw, 34px);
-	font-weight: 740;
-	letter-spacing: -0.045em;
-	line-height: 1.15;
-}
-
-.research-tools h2 {
-	font-size: var(--section-heading-size);
-	font-weight: 720;
-}
-
-.research-tools .page-heading {
-	align-items: flex-start;
-	margin: 2px 0 22px;
-}
-
-.research-tools .page-heading p,
-.research-tools .muted,
-.research-tools .panel-head p {
-	color: var(--muted);
-}
-
-.research-tools :is(.panel, .panel-stack) {
-	min-width: 0;
-}
-
-.research-tools .panel {
-	border-color: var(--border);
-	border-radius: var(--radius);
-	background: var(--surface);
-}
-
-.research-tools .panel-head {
-	padding: 16px 19px;
-	border-color: var(--border);
-}
-
-.research-tools .panel-body {
-	padding: 17px 19px;
-}
-
-.research-tools :is(.data-layout, .panel-stack) {
-	gap: 17px;
-}
-
-.research-tools .table-wrap {
-	max-width: 100%;
-	overflow-x: auto;
-	overscroll-behavior-inline: contain;
-	-webkit-overflow-scrolling: touch;
 }
 
 .research-tools .table-wrap .table {
@@ -72,53 +13,5 @@
 }
 
 .research-tools .table th {
-	background: var(--panel-raised);
-	color: var(--muted);
 	white-space: nowrap;
-}
-
-.research-tools .table td {
-	border-color: var(--border);
-}
-
-.research-tools :is(input:not([type='checkbox']):not([type='radio']), select, textarea) {
-	max-width: 100%;
-	min-height: var(--control-height);
-	border: 1px solid var(--border);
-	border-radius: var(--control-radius);
-	background: var(--surface);
-	color: var(--text);
-}
-
-.research-tools :is(input, select, textarea)::placeholder {
-	color: var(--muted);
-	opacity: 1;
-}
-
-.research-tools :is(.button, .icon-button) {
-	border-radius: var(--control-radius);
-}
-
-.research-tools .status-message {
-	margin: 0 0 14px;
-}
-
-@media (max-width: 767px) {
-	.research-tools .page-heading {
-		flex-direction: column;
-		gap: 12px;
-		margin-bottom: 17px;
-	}
-
-	.research-tools .panel-head {
-		padding: 13px 15px;
-	}
-
-	.research-tools .panel-body {
-		padding: 14px 15px;
-	}
-
-	.research-tools :is(.data-layout, .panel-stack) {
-		gap: 13px;
-	}
 }

@@ -257,7 +257,7 @@
 		<header class="page-heading research-page-header">
 			<div>
 				<h1>今日の変化</h1>
-				<a href={resolve('/discover')}>目的から探す・条件検索</a>
+				<a class="text-link" href={resolve('/discover')}>目的から探す・条件検索</a>
 			</div>
 			<MarketTabs
 				value={market}
@@ -271,7 +271,11 @@
 				{edition.compared} / {edition.total} 銘柄
 			</p>
 		{/each}
-		<form method="GET" action={resolve('/discover')} class="research-filter-controls">
+		<form
+			method="GET"
+			action={resolve('/discover')}
+			class="change-filters panel panel-body research-filter-controls"
+		>
 			<input type="hidden" name="view" value="changes" />
 			<input type="hidden" name="market" value={market} />
 			{#if page.url.searchParams.get('snapshotId')}<input
@@ -292,7 +296,7 @@
 			</label>
 			<button class="button">絞り込む</button>
 		</form>
-		{#if !data.changes.events.length}<p role="status">
+		{#if !data.changes.events.length}<p class="workspace-notice" role="status">
 				{data.changes.markets.length
 					? 'この条件に一致した変化はありません。'
 					: 'この市場の朝刊は準備中です。'}
@@ -336,8 +340,9 @@
 			<div>
 				<h1>銘柄を探す</h1>
 				<p>目的を選ぶと、条件と根拠を確認できます。</p>
-				{#if data.renewalEnabled}<a href={resolve(`/discover?view=changes&market=${market}`)}
-						>今日の変化を見る</a
+				{#if data.renewalEnabled}<a
+						class="text-link"
+						href={resolve(`/discover?view=changes&market=${market}`)}>今日の変化を見る</a
 					>{/if}
 			</div>
 			<MarketTabs
@@ -357,7 +362,11 @@
 				· 「{filters.q}」で検索中{/if}
 		</p>
 
-		<form method="GET" action={resolve('/discover')} class="filters research-filter-controls">
+		<form
+			method="GET"
+			action={resolve('/discover')}
+			class="filters panel panel-body research-filter-controls"
+		>
 			<input type="hidden" name="market" value={market} />
 			{#if preset}<input type="hidden" name="preset" value={preset} />{/if}
 			{#each ['snapshotJP', 'snapshotUS'] as name (name)}
@@ -668,69 +677,26 @@
 		color: var(--brand);
 		font-weight: 650;
 	}
-	.discover-page > form:not(.filters) {
+	.change-filters {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: end;
 		gap: 10px;
+		margin-block: 10px;
 	}
-	.discover-page > form:not(.filters) label {
+	.change-filters label {
+		display: grid;
+		gap: 4px;
 		flex: 1 1 220px;
-	}
-	.discover-page {
-		max-width: 1280px;
-		margin-inline: auto;
-	}
-	.page-heading {
-		margin: 4px 0 22px;
-		align-items: end;
-	}
-	.page-heading h1 {
-		margin-top: 5px;
-		font-size: clamp(26px, 4vw, 34px);
-	}
-	.page-heading p {
-		margin-top: 8px;
-		color: var(--muted);
-	}
-	.page-heading > div {
-		min-width: 0;
-	}
-	.page-heading > div > a {
-		color: var(--brand);
 	}
 	.filters {
 		display: grid;
 		gap: 18px;
-		padding: clamp(17px, 2.5vw, 26px);
-		border: 1px solid var(--border);
-		border-radius: var(--radius, 18px);
-		background: var(--surface);
-		box-shadow: var(--research-shadow, 0 8px 24px rgb(23 47 51 / 4%));
 	}
 	input:not([type='checkbox']),
 	select {
 		width: 100%;
 		min-width: 0;
-		min-height: 44px;
-		padding: 8px 11px;
-		border: 1px solid var(--border);
-		border-radius: 10px;
-		background: var(--surface);
-	}
-	.button {
-		min-height: 44px;
-		padding: 0 16px;
-		border: 1px solid var(--border);
-		border-radius: 10px;
-		background: transparent;
-		font-weight: 650;
-		white-space: nowrap;
-	}
-	.button.primary {
-		color: var(--on-brand);
-		border-color: var(--brand);
-		background: var(--brand);
 	}
 	.advanced {
 		border-top: 1px solid var(--border);
@@ -1050,7 +1016,7 @@
 		white-space: nowrap;
 	}
 	.search-scope {
-		margin: -10px 0 18px;
+		margin: 0 0 12px;
 		color: var(--muted);
 		font-size: 13px;
 	}
@@ -1064,11 +1030,6 @@
 		font-size: 13px;
 	}
 	@media (max-width: 650px) {
-		.page-heading {
-			align-items: start;
-			flex-direction: column;
-			gap: 8px;
-		}
 		.advanced-fields {
 			grid-template-columns: 1fr;
 		}
@@ -1083,10 +1044,6 @@
 		}
 		.filter-actions .button {
 			width: 100%;
-		}
-		.filters {
-			padding: 14px;
-			border-radius: 15px;
 		}
 		.pagination {
 			align-items: stretch;

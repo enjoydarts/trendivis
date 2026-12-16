@@ -44,6 +44,7 @@ import {
 
 const setupKey = 'local-playwright-test-fixture-token-00001';
 const analysisWorkerKey = randomBytes(32).toString('base64url');
+const vaultKey = randomBytes(32).toString('base64');
 const webhookTarget = 'browser-receiver';
 const api = '/api/v1/auth/';
 const protectedApi = '/api/v1/private-analysis/runs';
@@ -1127,12 +1128,20 @@ test.beforeAll(async () => {
 		maxBuffer: 4 * 1024 * 1024
 	});
 	importedHistory = await seedImportedHistory(configPath, state);
+	await startWorker(state);
+});
+
+async function startWorker(persist: string, renewalHome = false) {
 	const child = spawn(
 		process.execPath,
 		[
 			wrangler,
 			'dev',
-			...local,
+			'--config',
+			join(persist, 'wrangler.json'),
+			'--local',
+			'--persist-to',
+			persist,
 			'--ip',
 			'127.0.0.1',
 			'--port',
@@ -1141,6 +1150,10 @@ test.beforeAll(async () => {
 			'FIXTURE_MODE:enabled',
 			'--var',
 			'INSIGHTS_MODE:private',
+			'--var',
+			`RENEWAL_HOME:${renewalHome ? 'enabled' : 'disabled'}`,
+			'--var',
+			'RENEWAL_NEWS:enabled',
 			'--var',
 			'MARKET_BACKFILL_MODE:fixture',
 			'--var',
@@ -1154,11 +1167,15 @@ test.beforeAll(async () => {
 			'--var',
 			'ANALYSIS_WORKER_KEY:' + analysisWorkerKey,
 			'--var',
-			'MARKET_DATA_VAULT_KEY:' + randomBytes(32).toString('base64'),
+			'MARKET_DATA_VAULT_KEY:' + vaultKey,
 			'--var',
 			'WATCHLIST_WEBHOOK_TARGET:' + webhookTarget
 		],
-		{ ...options, stdio: ['ignore', 'pipe', 'pipe'] }
+		{
+			cwd: persist,
+			env: { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false' },
+			stdio: ['ignore', 'pipe', 'pipe']
+		}
 	);
 	worker = child;
 	let output = '';
@@ -1184,14 +1201,19 @@ test.beforeAll(async () => {
 			{ timeout: 20_000, message: 'The built Worker listens on ' + origin }
 		)
 		.toBe(true);
-});
+}
 
-test.afterAll(async () => {
+async function stopWorker() {
 	if (worker && worker.exitCode === null && worker.signalCode === null) {
 		const stopped = new Promise<void>((resolve) => worker?.once('exit', () => resolve()));
 		worker.kill();
 		await stopped;
 	}
+	worker = undefined;
+}
+
+test.afterAll(async () => {
+	await stopWorker();
 	if (state) await rm(state, { recursive: true, force: true });
 });
 
@@ -1360,6 +1382,50 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	await page.getByRole('button', { name: 'Register passkey' }).click();
 	await expect(page).toHaveURL(origin + '/today');
 	expect((await page.request.get(origin + protectedApi)).status()).toBe(200);
+	await test.step('keep owner tools inside the shared frame on a narrow screen', async () => {
+		const desktop = page.viewportSize();
+		await page.setViewportSize({ width: 360, height: 800 });
+		for (const path of [
+			'/today',
+			'/analyses',
+			'/ai-settings',
+			'/ai-costs',
+			'/connections',
+			'/passkeys',
+			'/market-data',
+			csvPath,
+			backfillPath,
+			topixPath,
+			recoveryPath,
+			'/market-data/news',
+			'/market-data/budget',
+			'/market-data/watchlist',
+			'/market-data/watchlist/analysis',
+			'/market-data/watchlist/analysis/alerts',
+			watchlistRunsPath,
+			comparisonPath,
+			historicalRosterPath,
+			historicalInputPath,
+			chartPath
+		]) {
+			await test.step(path, async () => {
+				expect((await page.goto(origin + path))?.status()).toBe(200);
+				const main = page.locator('main.workspace-content');
+				await expect(main.getByRole('heading', { level: 1 })).toBeVisible();
+				expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+					360
+				);
+				if (['/today', '/market-data', '/ai-settings'].includes(path)) {
+					await page.screenshot({ path: test.info().outputPath(`${path.slice(1)}-owner-360.png`) });
+				}
+			});
+		}
+		await page.goto(origin + '/today');
+		await page.getByRole('link', { name: 'データ状況', exact: true }).click();
+		await expect(page).toHaveURL(origin + '/today#market-details');
+		await expect(page.locator('#market-details h2').first()).toBeInViewport();
+		if (desktop) await page.setViewportSize(desktop);
+	});
 	await expect(page.getByRole('link', { name: '分析ツール' })).toHaveCount(0);
 	await page.getByRole('button', { name: '設定・その他' }).click();
 	const settings = page.getByRole('dialog', { name: '設定・その他' });
@@ -2956,7 +3022,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		expect(invalidImport.status()).toBe(400);
 
 		await page.goto(origin + '/market-data');
-		await expect(page.getByRole('heading', { name: 'Market data' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Market data', level: 1 })).toBeVisible();
 		await expect(page.getByRole('link', { name: /AAPL.*Apple Inc\./ })).toBeVisible();
 		await expect(page.getByText(/100 left today · 3,000 left this month/)).toBeVisible();
 		await page.getByLabel('Market and provider').selectOption('eodhd');
@@ -3629,4 +3695,28 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			await page.request.post(origin + connectionApi, { headers: { origin }, data: checkRequest })
 		).status()
 	).toBe(409);
+
+	await test.step('keep the private brief compact while editions are being prepared', async () => {
+		if (!state) throw new Error('Missing local Worker fixture');
+		await stopWorker();
+		await startWorker(state, true);
+		for (const width of [360, 1440]) {
+			await page.setViewportSize({ width, height: 800 });
+			await page.goto(origin + '/today?market=ALL');
+			await expect(page.getByRole('heading', { name: '今日のマーケット' })).toBeVisible();
+			await expect(page.getByText('市場の朝刊を準備しています。')).toBeVisible();
+			const marketDetails = page.getByRole('region', { name: '市場の詳しい内訳・取得状況' });
+			await expect(
+				marketDetails.getByRole('heading', { name: '日本市場', exact: true })
+			).toBeVisible();
+			await expect(
+				marketDetails.getByRole('heading', { name: '米国市場', exact: true })
+			).toBeVisible();
+			await expect(page.getByRole('heading', { name: 'この動きの読み方' })).toHaveCount(0);
+			expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+				width
+			);
+			await page.screenshot({ path: test.info().outputPath(`today-private-renewal-${width}.png`) });
+		}
+	});
 });

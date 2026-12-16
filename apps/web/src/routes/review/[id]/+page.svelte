@@ -119,7 +119,7 @@
 
 <style>
 	.review-detail {
-		max-width: 760px;
+		max-width: var(--page-max-width, 1490px);
 		margin: 0 auto;
 	}
 	header,

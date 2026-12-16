@@ -612,16 +612,20 @@
 				</form>
 			{/if}
 			{#if logoPending || logoStatus}
-				<p class="connection-status muted" role="status">
+				<p class="connection-status muted workspace-notice" role="status">
 					{logoPending ? t.logoSaving : logoStatus}
 				</p>
 			{/if}
-			{#if logoError}<p class="connection-status connection-error" role="alert">{logoError}</p>{/if}
+			{#if logoError}<p class="connection-status connection-error workspace-notice" role="alert">
+					{logoError}
+				</p>{/if}
 		</div>
 	</section>
 
-	<p class="connection-status muted" role="status">{pending ? progress[pending] : status}</p>
-	<p class="connection-status connection-error" role="alert">{errorMessage}</p>
+	<p class="connection-status muted workspace-notice" role="status">
+		{pending ? progress[pending] : status}
+	</p>
+	<p class="connection-status connection-error workspace-notice" role="alert">{errorMessage}</p>
 
 	{#if result}
 		<section class="panel" aria-labelledby="connection-result">
@@ -683,11 +687,11 @@
 <style>
 	.connection-page {
 		display: grid;
-		gap: 16px;
+		gap: var(--page-section-gap);
 		max-width: 680px;
 	}
-	.page-heading {
-		margin-block-end: 4px;
+	.connection-page > .page-heading {
+		margin-block-end: 0;
 	}
 	fieldset {
 		display: grid;
@@ -714,11 +718,6 @@
 	select {
 		width: 100%;
 		min-width: 0;
-		min-height: 44px;
-		padding: 0 10px;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		background: var(--bg);
 		font-weight: 400;
 	}
 	.button {
@@ -741,9 +740,6 @@
 	}
 	.verify {
 		margin-block-start: 12px;
-	}
-	.connection-error {
-		color: var(--negative);
 	}
 	.result-grid,
 	dd {

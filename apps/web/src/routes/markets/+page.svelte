@@ -53,9 +53,13 @@
 <svelte:head><title>マーケット · Trendivis</title></svelte:head>
 
 <header class="page-heading research-page-header">
-	<h1>マーケット</h1>
-	<p>どのくらいの銘柄が値上がりし、どの業種で動きが大きかったかを確認できます。</p>
-	<MarketTabs value={market} path="/markets" ariaLabel="市場を選ぶ" />
+	<div>
+		<h1>マーケット</h1>
+		<p>どのくらいの銘柄が値上がりし、どの業種で動きが大きかったかを確認できます。</p>
+	</div>
+	<div class="research-page-actions">
+		<MarketTabs value={market} path="/markets" ariaLabel="市場を選ぶ" />
+	</div>
 </header>
 {#if data.report.status === 'ready'}
 	<dl class="data-context" aria-label="データの対象と取得元">
@@ -78,7 +82,7 @@
 		<p>次の確定データを待っています。最後に保存した取引日を表示しています。</p>
 	{/if}
 	{#if data.edition}
-		<section aria-labelledby="edition-breadth">
+		<section class="panel panel-body" aria-labelledby="edition-breadth">
 			<h2 id="edition-breadth" class="research-section-title">朝刊で確認した銘柄の動き</h2>
 			<p>{data.edition.session} · {data.edition.headline}</p>
 			<p>
@@ -115,7 +119,7 @@
 			{/if}
 		</section>
 	{/if}
-	<section aria-labelledby="breadth">
+	<section class="panel panel-body" aria-labelledby="breadth">
 		<h2 id="breadth" class="research-section-title">値上がり・値下がりの広がり</h2>
 		<p class="coverage-description">
 			{data.report.scope === 'imported'
@@ -159,8 +163,8 @@
 		{/if}
 	</section>
 	{#if data.index.filter(({ close }) => close !== null).length > 1}
-		<section aria-labelledby="index">
-			<h2 id="index">{data.indexName}の推移</h2>
+		<section class="panel panel-body" aria-labelledby="index">
+			<h2 id="index" class="research-section-title">{data.indexName}の推移</h2>
 			{#if data.ytd !== null}<p>前年の最終取引日の終値から {formatChange(data.ytd)}</p>{/if}
 			<p class="source">単位は指数ポイント。保存されている取引日を表示しています。</p>
 			<div class="chart">
@@ -181,14 +185,14 @@
 				</div>{/if}
 		</section>
 	{:else if data.report.benchmark?.change != null}
-		<section aria-labelledby="index">
-			<h2 id="index">{data.report.benchmark.name}</h2>
+		<section class="panel panel-body" aria-labelledby="index">
+			<h2 id="index" class="research-section-title">{data.report.benchmark.name}</h2>
 			<p>前日比 {formatChange(data.report.benchmark.change)}</p>
 		</section>
 	{/if}
 	{#if sectors.length}
-		<section aria-labelledby="sectors">
-			<h2 id="sectors">動きが目立った業種</h2>
+		<section class="panel panel-body" aria-labelledby="sectors">
+			<h2 id="sectors" class="research-section-title">動きが目立った業種</h2>
 			<p>業種ごとに、比較できた銘柄の前日比の中央値を表示します。</p>
 			<ul>
 				{#each sectors as sector (sector.code)}<li>
@@ -230,8 +234,8 @@
 		</section>
 	{/if}
 	{#if data.volume}
-		<section aria-labelledby="volume">
-			<h2 id="volume">取引された株数の変化</h2>
+		<section class="panel panel-body" aria-labelledby="volume">
+			<h2 id="volume" class="research-section-title">取引された株数の変化</h2>
 			<p>
 				直近5取引日の1日平均は、その前の25取引日より {formatChange(data.volume.change)} でした。
 			</p>
@@ -240,35 +244,16 @@
 			</p>
 		</section>
 	{/if}
-	<p><a href={resolve('/learn')}>チャートや値動きの読み方を学ぶ</a></p>
+	<p><a class="text-link" href={resolve('/learn')}>チャートや値動きの読み方を学ぶ</a></p>
 {:else}
-	<p role="status">この市場は最初の集計を準備しています。</p>
+	<p class="workspace-notice" role="status">この市場は最初の集計を準備しています。</p>
 {/if}
 
 <style>
-	.page-heading {
-		display: grid;
-		justify-items: start;
-		gap: 10px;
-		margin-bottom: 24px;
-		min-width: 0;
-	}
-	h1,
-	h2 {
-		margin-bottom: 8px;
-	}
-	p {
-		margin-block: 8px;
-	}
 	section {
-		margin-bottom: 24px;
-		min-width: 0;
-		padding: 20px;
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: 16px;
+		margin-block-end: var(--page-section-gap);
 	}
-	.page-heading > p,
+	.page-heading > div > p,
 	.coverage-description {
 		max-width: 100%;
 	}
@@ -380,10 +365,6 @@
 		.page-heading {
 			gap: 8px;
 		}
-		section {
-			padding: 16px;
-			border-radius: 12px;
-		}
 		.data-context {
 			gap: 10px 16px;
 			padding: 10px 12px;
@@ -393,8 +374,5 @@
 			gap: 4px 10px;
 			padding-inline: 8px;
 		}
-	}
-	a:not(.button) {
-		text-decoration: underline;
 	}
 </style>

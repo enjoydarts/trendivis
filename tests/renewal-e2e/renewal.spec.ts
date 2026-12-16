@@ -18,6 +18,11 @@ test('daily brief opens evidence, saves a five-session observation and brings th
 		const marketDetails = page.getByRole('region', { name: '市場の詳しい内訳・取得状況' });
 		await expect(marketDetails.getByRole('heading', { name: '日本市場' })).toBeVisible();
 		await expect(marketDetails.getByRole('heading', { name: '米国市場' })).toBeVisible();
+		const grid = await marketDetails.locator('.market-grid').boundingBox();
+		const caption = await marketDetails.locator('.market-caption').boundingBox();
+		expect(caption!.y, `${size.name}: update caption must clear the market cards`).toBeGreaterThan(
+			grid!.y + grid!.height
+		);
 		const dimensions = await page.evaluate(() => [
 			document.documentElement.scrollWidth,
 			innerWidth
@@ -46,6 +51,17 @@ test('daily brief opens evidence, saves a five-session observation and brings th
 			firstViewportAction,
 			`${size.name}: first change or review entry should be above the fold`
 		).toBe(true);
+		await page.getByRole('link', { name: 'データ状況', exact: true }).click();
+		await expect(page).toHaveURL(/#market-details$/);
+		const detailHeading = marketDetails.getByRole('heading', { level: 2 }).first();
+		await expect(detailHeading).toBeInViewport();
+		if (size.width < 768) {
+			const topbar = await page.locator('.research-topbar').boundingBox();
+			const heading = await detailHeading.boundingBox();
+			expect(heading!.y, `${size.name}: the fixed header must clear the anchor`).toBeGreaterThan(
+				topbar!.y + topbar!.height
+			);
+		}
 		const action = page.getByRole('link', { name: 'チャートで確認' }).first();
 		await action.click();
 		await expect(page).toHaveURL(/event=[a-f0-9]{64}/);
@@ -100,7 +116,9 @@ test('research, workbench and settings share a responsive page frame', async ({
 		'/discover?view=changes',
 		'/saved',
 		'/markets',
+		'/markets?market=US',
 		'/compare',
+		'/compare?symbols=7001,MPLH',
 		'/learn',
 		'/review',
 		'/review?tab=models',
@@ -114,6 +132,7 @@ test('research, workbench and settings share a responsive page frame', async ({
 
 	for (const { width, theme } of [
 		{ width: 1440, theme: 'light' },
+		{ width: 820, theme: 'light' },
 		{ width: 360, theme: 'light' },
 		{ width: 360, theme: 'dark' }
 	]) {
@@ -128,7 +147,8 @@ test('research, workbench and settings share a responsive page frame', async ({
 			await test.step(`${theme}, ${width}px ${path}`, async () => {
 				const response = await page.goto(path);
 				expect(response?.status()).toBe(200);
-				await expect(page.locator('main h1')).toBeVisible();
+				const main = page.locator('main.workspace-content');
+				await expect(main.getByRole('heading', { level: 1 })).toBeVisible();
 				await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
 				await expect(page.getByRole('link', { name: 'Trendivis', exact: true })).toBeVisible();
 				expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(

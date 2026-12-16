@@ -265,12 +265,6 @@
 	select,
 	textarea {
 		width: 100%;
-		padding: 9px 11px;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		background: var(--bg);
-		color: var(--text);
-		font: inherit;
 		font-weight: 400;
 	}
 	textarea {

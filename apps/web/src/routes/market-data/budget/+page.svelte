@@ -44,8 +44,10 @@
 	<a class="button" href={resolve('/market-data')}>{market.title}</a>
 </div>
 
-{#if form?.saved}<p role="status">{t.saved(providerNames[form.saved])}</p>{/if}
-{#if form?.error}<p class="negative" role="alert">{t.errors[form.error]}</p>{/if}
+{#if form?.saved}<p class="workspace-notice" role="status">
+		{t.saved(providerNames[form.saved])}
+	</p>{/if}
+{#if form?.error}<p class="workspace-notice" role="alert">{t.errors[form.error]}</p>{/if}
 
 <div class="budget-list">
 	{#each data.policies as entry (entry.provider)}
@@ -94,15 +96,6 @@
 	label {
 		display: grid;
 		gap: 8px;
-	}
-	input[type='number'] {
-		min-height: 40px;
-		color: var(--text);
-		background: var(--bg);
-		border: 1px solid var(--border);
-		border-radius: 6px;
-		padding: 6px 10px;
-		font: inherit;
 	}
 	button {
 		justify-self: start;

@@ -57,10 +57,10 @@
 			<h1>分析履歴</h1>
 			<p>過去の解説と、そのときに使った株価・根拠を確認できます。</p>
 		</div>
-		<nav class="page-actions" aria-label="AI関連画面">
-			{#if data.renewalEnabled}<a href={resolve('/review')}>観察と振り返り →</a>{/if}
-			<a href={resolve('/ai-costs')}>AI利用状況と費用 →</a>
-			<a href={resolve('/ai-settings')}>AI設定 →</a>
+		<nav class="research-page-actions" aria-label="AI関連画面">
+			{#if data.renewalEnabled}<a class="button" href={resolve('/review')}>観察と振り返り</a>{/if}
+			<a class="button" href={resolve('/ai-costs')}>AI利用状況と費用</a>
+			<a class="button" href={resolve('/ai-settings')}>AI設定</a>
 		</nav>
 	</header>
 	<section class="panel section" aria-labelledby="filters-heading">
@@ -133,7 +133,7 @@
 			>
 			<button class="button primary" type="submit">過去時点分析を準備</button>
 		</form>
-		{#if historicalError}<p role="alert">{historicalError}</p>{/if}
+		{#if historicalError}<p class="workspace-notice" role="alert">{historicalError}</p>{/if}
 		{#if historicalRequest}
 			{#key `${historicalRequest.market}-${historicalRequest.asOf}-${historicalRequest.subjects.join(',')}`}
 				<AiAnalysisPanel
@@ -202,40 +202,23 @@
 		max-width: 1200px;
 		margin-inline: auto;
 	}
-	h1,
-	h2,
-	p {
-		margin: 0;
-	}
-	.page-heading,
 	.section-heading {
 		display: flex;
 		justify-content: space-between;
 		align-items: flex-start;
-		gap: 20px;
+		gap: 12px 20px;
 	}
-	.page-heading {
-		margin-block-end: 22px;
-	}
-	.page-heading p,
 	.section-heading p {
 		margin-block-start: 6px;
 		color: var(--muted);
 		line-height: 1.55;
 	}
-	.page-actions {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 12px 18px;
-		white-space: nowrap;
-	}
-	.page-actions a,
 	.next-page {
 		color: var(--brand);
 	}
 	.section {
-		margin-block: 16px;
-		padding: clamp(16px, 2.5vw, 24px);
+		margin-block: var(--page-section-gap);
+		padding: var(--panel-padding);
 	}
 	.section-heading {
 		margin-block-end: 18px;
@@ -275,29 +258,9 @@
 	.historical-form select {
 		width: 100%;
 		min-width: 0;
-		min-height: 42px;
-		padding: 8px 10px;
-		color: var(--text);
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		font: inherit;
 	}
 	.button {
 		justify-self: start;
-		min-height: 40px;
-		padding: 8px 13px;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		background: var(--surface);
-		color: var(--text);
-		font: inherit;
-		cursor: pointer;
-	}
-	.button.primary {
-		background: var(--brand);
-		color: var(--on-brand);
-		border-color: var(--brand);
 	}
 	.table-wrap {
 		overflow: auto;
@@ -362,7 +325,6 @@
 		}
 	}
 	@media (max-width: 640px) {
-		.page-heading,
 		.section-heading {
 			flex-direction: column;
 		}

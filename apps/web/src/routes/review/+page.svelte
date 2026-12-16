@@ -25,7 +25,7 @@
 			<a class="button" href={resolve('/today')}>今日の変化を見る</a>
 		</div>
 	</header>
-	<nav aria-label="振り返りの表示">
+	<nav class="segment" aria-label="振り返りの表示">
 		{#each options as option (option.key)}
 			<a
 				href={resolve(`/review?tab=${option.key}`)}
@@ -126,7 +126,7 @@
 		</form>
 		<ol>
 			{#each data.items as item (item.result_id)}
-				<li>
+				<li class="panel">
 					<a href={resolve('/review/[id]', { id: item.id })}
 						><strong>{item.name}</strong> · {item.question_text}</a
 					>
@@ -164,57 +164,31 @@
 
 <style>
 	.review-index {
-		max-width: 1240px;
+		max-width: var(--page-max-width, 1490px);
 		margin: 0 auto;
 	}
-	.review-index > header {
-		padding: 4px 0 22px;
-	}
-	.review-index > header p {
-		margin: 6px 0 0;
-		color: var(--muted);
-	}
-	.review-index > nav {
-		padding-bottom: 12px;
-		border-bottom: 1px solid var(--border);
-	}
-	header,
-	.filters,
-	nav {
+	.filters {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 12px;
 	}
-	header {
-		justify-content: space-between;
-	}
-	nav,
+	.review-index > nav,
 	.filters {
-		margin-bottom: 18px;
-	}
-	nav a {
-		padding: 5px 0;
-	}
-	nav a[aria-current='page'] {
-		font-weight: 700;
-		border-bottom: 2px solid var(--brand);
+		margin-bottom: var(--page-section-gap);
 	}
 	ol {
 		padding: 0;
 		list-style: none;
 	}
-	li {
-		padding: 16px;
+	ol > li {
+		padding: var(--panel-padding, 20px);
 		margin-bottom: 10px;
-		border: 1px solid var(--border);
-		border-radius: 12px;
-		background: var(--surface);
 	}
 	li p {
 		margin: 6px 0;
 	}
-	a {
+	a:not(.button, .segment a) {
 		color: var(--brand);
 	}
 	.table-overflow {
@@ -231,9 +205,6 @@
 		border-bottom: 1px solid var(--border);
 	}
 	@media (max-width: 520px) {
-		.review-index > header {
-			align-items: flex-start;
-		}
 		.review-index > header .research-page-actions {
 			width: 100%;
 		}

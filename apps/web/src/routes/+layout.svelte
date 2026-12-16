@@ -118,8 +118,8 @@
 
 {#if data.passkeyEnabled && !data.signedIn}
 	<div class="sign-in-shell">
-		<header class="sign-in-header">
-			<div class="sign-in-header-inner">
+		<header class="sign-in-header workspace-topbar">
+			<div class="workspace-topbar-inner">
 				<WorkspaceBrand href={resolve('/login')} class="brand" />
 				{@render preferences()}
 			</div>
@@ -149,26 +149,29 @@
 		</aside>
 
 		<div class="workspace">
-			<header class="topbar">
-				<div class="top-context">
-					<button
-						class="icon-button menu-trigger"
-						aria-label={t.openMenu}
-						disabled={!menu}
-						onclick={() => menu?.showModal()}><Icon name="menu" /></button
-					>
-					<WorkspaceBrand href={resolve('/')} class="mobile-brand" compact />
-					<span class="desktop-context">{t.workspace}</span>
-					<span class="context-slash" aria-hidden="true">/</span>
-					<span class="desktop-context current-context">{t[route]}</span>
+			<header class="workspace-topbar">
+				<div class="workspace-topbar-inner">
+					<div class="top-context">
+						<button
+							class="icon-button menu-trigger"
+							aria-label={t.openMenu}
+							disabled={!menu}
+							onclick={() => menu?.showModal()}><Icon name="menu" /></button
+						>
+						<WorkspaceBrand href={resolve('/')} class="mobile-brand" compact />
+						<span class="desktop-context">{t.workspace}</span>
+						<span class="context-slash" aria-hidden="true">/</span>
+						<span class="desktop-context current-context">{t[route]}</span>
+					</div>
+					{#if route !== 'marketData'}
+						<span class="fixture-label"
+							><Icon name="lab" size={15} /> <span>{t.synthetic}</span></span
+						>
+					{/if}
 				</div>
-				{#if route !== 'marketData'}
-					<span class="fixture-label"><Icon name="lab" size={15} /> <span>{t.synthetic}</span></span
-					>
-				{/if}
 			</header>
 
-			<main id="main" class="main-content" tabindex="-1">
+			<main id="main" class="workspace-content" tabindex="-1">
 				{@render children()}
 			</main>
 		</div>
@@ -192,20 +195,6 @@
 		grid-template-rows: auto 1fr;
 		min-height: 100dvh;
 	}
-	.sign-in-header {
-		background: var(--surface);
-		border-bottom: 1px solid var(--border);
-	}
-	.sign-in-header-inner {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 12px;
-		min-height: 72px;
-		max-width: 1200px;
-		margin-inline: auto;
-		padding-inline: clamp(16px, 4vw, 36px);
-	}
 	.sign-in-header :global(.preferences) {
 		display: flex;
 		flex: none;
@@ -221,11 +210,6 @@
 		place-items: center;
 		min-width: 0;
 		padding: clamp(24px, 6vh, 72px) clamp(16px, 4vw, 36px);
-	}
-	@media (max-width: 540px) {
-		.sign-in-header-inner {
-			min-height: 64px;
-		}
 	}
 	@media (max-width: 540px) and (max-height: 700px) {
 		.sign-in-main {

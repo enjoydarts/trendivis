@@ -144,7 +144,7 @@
 				>
 			</div>
 		{/if}
-		<p class="passkey-status muted" role="status">
+		<p class="passkey-status muted workspace-notice" role="status">
 			{pending === 'remove'
 				? t.removing
 				: pending === 'logout'
@@ -153,7 +153,7 @@
 						? t.waiting
 						: statusMessage}
 		</p>
-		<p class="passkey-error" role="alert">{errorMessage}</p>
+		<p class="passkey-error workspace-notice" role="alert">{errorMessage}</p>
 	</section>
 </div>
 

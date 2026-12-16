@@ -123,7 +123,7 @@
 
 <style>
 	.learn-page {
-		max-width: 1200px;
+		max-width: var(--page-max-width, 1490px);
 		margin-inline: auto;
 	}
 	h1,
@@ -153,11 +153,6 @@
 		grid-template-columns: minmax(200px, 245px) minmax(0, 1fr);
 		align-items: start;
 		gap: 20px;
-	}
-	.panel {
-		border: 1px solid var(--border);
-		border-radius: 12px;
-		background: var(--surface);
 	}
 	.contents {
 		position: sticky;

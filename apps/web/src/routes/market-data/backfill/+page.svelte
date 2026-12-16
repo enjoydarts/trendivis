@@ -376,19 +376,12 @@
 	input:not([type='hidden']) {
 		width: 100%;
 		min-width: 0;
-		min-height: 44px;
-		padding: 8px 10px;
-		background: var(--bg);
-		color: var(--text);
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		font: inherit;
 	}
 	input[type='file']::file-selector-button {
 		margin-inline-end: 8px;
 		padding: 4px 8px;
 		border: 1px solid var(--border);
-		border-radius: 5px;
+		border-radius: var(--control-radius);
 		background: var(--surface);
 		color: var(--text);
 		font: inherit;

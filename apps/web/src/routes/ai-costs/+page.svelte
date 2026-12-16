@@ -60,7 +60,7 @@
 			<h1>AI利用状況と費用</h1>
 			<p>AI分析の費用とAPI呼び出しを、日本時間で確認できます。</p>
 		</div>
-		<a class="settings-link" href={resolve('/ai-settings')}>AI設定を見る →</a>
+		<a class="button settings-link" href={resolve('/ai-settings')}>AI設定を見る →</a>
 	</header>
 
 	<section class="summary-grid" aria-label="選択した期間の利用状況">
@@ -252,22 +252,12 @@
 		max-width: 1200px;
 		margin-inline: auto;
 	}
-	h1,
-	h2,
-	p {
-		margin: 0;
-	}
-	.page-heading,
 	.section-heading {
 		display: flex;
 		justify-content: space-between;
 		align-items: flex-start;
-		gap: 20px;
+		gap: 12px 20px;
 	}
-	.page-heading {
-		margin-block-end: 22px;
-	}
-	.page-heading p,
 	.section-heading p {
 		margin-block-start: 6px;
 		color: var(--muted);
@@ -287,9 +277,9 @@
 		align-content: start;
 		gap: 8px;
 		min-width: 0;
-		padding: 18px;
+		padding: var(--panel-padding);
 		border: 1px solid var(--border);
-		border-radius: 12px;
+		border-radius: var(--radius);
 		background: var(--surface);
 	}
 	.summary-card > span,
@@ -310,10 +300,10 @@
 		justify-content: space-between;
 		align-items: center;
 		gap: 18px;
-		margin-block-end: 16px;
-		padding: 16px 18px;
+		margin-block-end: var(--page-section-gap);
+		padding: var(--panel-padding);
 		border: 1px solid var(--border);
-		border-radius: 12px;
+		border-radius: var(--radius);
 		background: var(--panel-raised);
 	}
 	.budget-note p {
@@ -341,8 +331,8 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.section {
-		margin-block: 16px;
-		padding: clamp(16px, 2.5vw, 24px);
+		margin-block: var(--page-section-gap);
+		padding: var(--panel-padding);
 	}
 	.section-heading {
 		margin-block-end: 18px;
@@ -373,36 +363,9 @@
 	.filters select {
 		width: 100%;
 		min-width: 0;
-		min-height: 42px;
-		padding: 8px 10px;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		background: var(--bg);
-		color: var(--text);
-		font: inherit;
 	}
 	.button {
 		justify-self: start;
-		min-height: 40px;
-		padding: 8px 13px;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		background: var(--surface);
-		color: var(--text);
-		font: inherit;
-		cursor: pointer;
-	}
-	.button.primary {
-		background: var(--brand);
-		color: var(--on-brand);
-		border-color: var(--brand);
-	}
-	.button:disabled {
-		background: var(--panel-raised);
-		border-color: var(--border);
-		color: var(--muted);
-		opacity: 1;
-		cursor: not-allowed;
 	}
 	.breakdown-list {
 		display: grid;
@@ -416,9 +379,9 @@
 		display: grid;
 		gap: 10px;
 		min-width: 0;
-		padding: 14px;
+		padding: var(--panel-padding);
 		border: 1px solid var(--border);
-		border-radius: 10px;
+		border-radius: var(--control-radius);
 		background: var(--surface);
 	}
 	.breakdown-heading,
@@ -460,8 +423,8 @@
 		font-size: 0.84rem;
 	}
 	.empty-state {
-		padding: 18px;
-		border-radius: 10px;
+		padding: var(--panel-padding);
+		border-radius: var(--control-radius);
 		background: var(--bg);
 		color: var(--muted);
 	}
@@ -508,7 +471,6 @@
 		}
 	}
 	@media (max-width: 640px) {
-		.page-heading,
 		.section-heading,
 		.budget-note {
 			flex-direction: column;

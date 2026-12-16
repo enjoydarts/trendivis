@@ -31,19 +31,21 @@
 </script>
 
 <svelte:head><title>関連記事の取り込み · Trendivis</title></svelte:head>
-<main>
+<div class="news-import-page">
 	<header class="research-page-header">
 		<div>
-			<a href={resolve('/market-data')}>市場データ</a>
+			<a class="text-link" href={resolve('/market-data')}>市場データ</a>
 			<h1>関連記事の取り込み</h1>
 			<p>Trendivis 用の JSON 配列を確認してから保存します。記事 URL は表示用です。</p>
 		</div>
 	</header>
-	{#if result?.imported !== undefined}<p role="status">{result.imported}件を保存しました。</p>{/if}
-	{#if result?.error}<p role="alert">
+	{#if result?.imported !== undefined}<p class="workspace-notice" role="status">
+			{result.imported}件を保存しました。
+		</p>{/if}
+	{#if result?.error}<p class="workspace-notice" role="alert">
 			プレビューを作成できませんでした。JSON と形式を確認してください。 ({result.error})
 		</p>{/if}
-	<form method="POST" action="?/preview" enctype="multipart/form-data">
+	<form class="panel panel-body" method="POST" action="?/preview" enctype="multipart/form-data">
 		<label
 			>JSON ファイル <input
 				name="file"
@@ -55,47 +57,49 @@
 		<button class="button primary">プレビュー</button>
 	</form>
 	{#if result?.preview}
-		<section aria-labelledby="preview-heading">
-			<h2 id="preview-heading" class="research-section-title">保存前の確認 · {rows.length}件</h2>
-			{#if result.errors?.length}<p>{result.errors.length}行は形式エラーのため除外します。</p>
+		<section class="panel" aria-labelledby="preview-heading">
+			<div class="panel-head">
+				<h2 id="preview-heading" class="research-section-title">保存前の確認 · {rows.length}件</h2>
+			</div>
+			<div class="panel-body">
+				{#if result.errors?.length}<p>{result.errors.length}行は形式エラーのため除外します。</p>
+					<ul>
+						{#each result.errors as issue (issue.index)}<li>
+								行 {issue.index + 1}: {issue.reason}
+							</li>{/each}
+					</ul>{/if}
 				<ul>
-					{#each result.errors as issue (issue.index)}<li>
-							行 {issue.index + 1}: {issue.reason}
+					{#each rows as row (row.item.id)}<li>
+							<strong>{row.item.title}</strong><span
+								>{row.item.source} · {row.item.publishedAt}</span
+							><small
+								>{row.item.entities
+									.map((entity) => `${entity.market} ${entity.instrumentId}`)
+									.join('、')}</small
+							>
 						</li>{/each}
-				</ul>{/if}
-			<ul>
-				{#each rows as row (row.item.id)}<li>
-						<strong>{row.item.title}</strong><span>{row.item.source} · {row.item.publishedAt}</span
-						><small
-							>{row.item.entities
-								.map((entity) => `${entity.market} ${entity.instrumentId}`)
-								.join('、')}</small
-						>
-					</li>{/each}
-			</ul>
-			<form method="POST" action="?/confirm">
-				<input type="hidden" name="preview" value={result.preview} />
-				<button class="button primary" disabled={!rows.length}>確認して保存</button>
-			</form>
+				</ul>
+				<form method="POST" action="?/confirm">
+					<input type="hidden" name="preview" value={result.preview} />
+					<button class="button primary" type="submit" disabled={!rows.length}>確認して保存</button>
+				</form>
+			</div>
 		</section>
 	{/if}
-</main>
+</div>
 
 <style>
-	main {
+	.news-import-page {
 		max-width: 760px;
-		margin: auto;
-		padding: 20px;
-	}
-	header {
-		margin-bottom: 24px;
+		margin-inline: auto;
 	}
 	header p,
 	li span,
 	li small {
 		color: var(--muted);
 	}
-	form {
+	.news-import-page > form,
+	form:not(.panel) {
 		display: grid;
 		gap: 14px;
 		margin: 18px 0;
@@ -113,8 +117,5 @@
 		gap: 4px;
 		padding: 12px 0;
 		border-bottom: 1px solid var(--border);
-	}
-	a {
-		color: var(--brand);
 	}
 </style>

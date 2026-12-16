@@ -103,7 +103,7 @@
 				<button class="button">直前の確認を取り消す</button>
 			</form>
 		{/if}
-		<nav class="heading-actions research-page-actions" aria-label="気になる銘柄の表示">
+		<nav class="heading-actions research-page-actions segment" aria-label="気になる銘柄の表示">
 			<a
 				href={resolve(`/saved?market=${market}&tab=unread`)}
 				aria-current={showing === 'unread' ? 'page' : undefined}
@@ -208,7 +208,7 @@
 						(check) => check.value != null && item.previousValues[check.goal] != null
 					)}
 					{@const purchaseCost = item.costYen ?? item.nativeCost}
-					<article id={`saved-${item.market}-${company.id}`} class="saved-company">
+					<article id={`saved-${item.market}-${company.id}`} class="panel saved-company">
 						<header class="saved-heading">
 							<div class="saved-company-identity">
 								<CompanyLogo
@@ -402,7 +402,7 @@
 	}
 
 	.saved-page {
-		max-width: 1240px;
+		max-width: var(--page-max-width, 1490px);
 		margin-inline: auto;
 	}
 	.eyebrow {
@@ -410,19 +410,7 @@
 		font: 650 10px/1.4 var(--mono);
 		letter-spacing: 0.1em;
 	}
-	.page-heading {
-		align-items: end;
-		margin: 4px 0 24px;
-	}
-	.page-heading h1 {
-		margin-top: 5px;
-		font-size: clamp(26px, 4vw, 34px);
-	}
-	.page-heading p:not(.eyebrow) {
-		margin-top: 8px;
-		color: var(--muted);
-	}
-	.heading-actions > a,
+	.heading-actions:not(.segment) > a,
 	.details {
 		color: var(--brand);
 		font-size: 12px;
@@ -433,6 +421,9 @@
 		display: flex;
 		align-items: center;
 		gap: 16px;
+	}
+	.heading-actions.segment {
+		gap: 2px;
 	}
 	.saved-summary p {
 		max-width: 52ch;
@@ -474,11 +465,7 @@
 		min-width: 0;
 		display: flex;
 		flex-direction: column;
-		padding: clamp(16px, 2vw, 23px);
-		border: 1px solid var(--border);
-		border-radius: var(--radius, 18px);
-		background: var(--surface);
-		box-shadow: var(--research-shadow, 0 8px 24px rgb(23 47 51 / 4%));
+		padding: var(--panel-padding, 20px);
 	}
 	.saved-heading {
 		display: flex;

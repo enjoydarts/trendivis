@@ -25,7 +25,7 @@
 	const choices = $derived(path === '/markets' ? markets.slice(1) : markets);
 </script>
 
-<nav class="market-tabs" class:two-markets={path === '/markets'} aria-label={ariaLabel}>
+<nav class="segment market-tabs" class:two-markets={path === '/markets'} aria-label={ariaLabel}>
 	{#each choices as market (market.value)}
 		<a
 			href={`${resolve(path)}?${query(market.value)}`}
@@ -39,41 +39,16 @@
 	.market-tabs {
 		display: grid;
 		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 3px;
 		width: fit-content;
-		max-width: 100%;
-		padding: 4px;
-		border-radius: 13px;
-		background: var(--research-tabs, var(--panel-raised));
 	}
 	.market-tabs.two-markets {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-	}
-	a {
-		display: grid;
-		place-items: center;
-		min-height: 44px;
-		padding-inline: 12px;
-		border-radius: 10px;
-		color: var(--muted);
-		white-space: nowrap;
-		font-weight: 630;
-	}
-	a:hover {
-		color: var(--text);
-	}
-	a[aria-current='page'] {
-		color: var(--selected-text);
-		background: var(--surface);
-		box-shadow: var(--research-shadow);
-		font-weight: 760;
 	}
 	@media (max-width: 767px) {
 		.market-tabs {
 			width: 100%;
 		}
 		a {
-			min-height: 44px;
 			padding-inline: 4px;
 		}
 	}

@@ -534,8 +534,8 @@
 						</details>
 					</div>
 				{/if}
-				<div class="section-title research-section-title">
-					<h2 id="history-heading">株価の推移</h2>
+				<div class="section-title">
+					<h2 class="research-section-title" id="history-heading">株価の推移</h2>
 					<span
 						>{historyPeriod === 'range'
 							? `${data.historyFrom}〜${data.historyTo}`
@@ -842,7 +842,7 @@
 			{#if data.news}
 				{#await data.news then articles}
 					<section class="renewal-news">
-						<h2>同じ時期に報じられたこと</h2>
+						<h2 class="research-section-title">同じ時期に報じられたこと</h2>
 						{#each articles as article (article.id)}
 							<p>
 								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve --><a
@@ -867,7 +867,7 @@
 			{#if view.isSaved}
 				<section class="watch-next panel" aria-labelledby="memo-heading">
 					<div>
-						<h2 id="memo-heading">この銘柄のメモ</h2>
+						<h2 class="research-section-title" id="memo-heading">この銘柄のメモ</h2>
 						<p class="muted">次に確認したいことを書き留めておけます。</p>
 					</div>
 					<form
@@ -930,8 +930,8 @@
 					{@const metrics = technicalMetrics(analysis)}
 					{#if metrics.length && chartPoints.length}
 						<section class="technical-analysis" aria-labelledby="technical-heading">
-							<div class="section-title research-section-title">
-								<h2 id="technical-heading">テクニカル指標</h2>
+							<div class="section-title">
+								<h2 class="research-section-title" id="technical-heading">テクニカル指標</h2>
 							</div>
 							<p class="technical-basis">
 								最新の終値 {analysis.asOf} ·
@@ -972,8 +972,8 @@
 				{/if}
 			{/await}
 			{#if hasFinancialComparisons}<section class="financials" aria-labelledby="financials-heading">
-					<div class="section-title research-section-title">
-						<h2 id="financials-heading">利益はどう変わった？</h2>
+					<div class="section-title">
+						<h2 class="research-section-title" id="financials-heading">利益はどう変わった？</h2>
 					</div>
 					<div class="metric-table">
 						<div class="metric-header">
@@ -1035,8 +1035,8 @@
 		{#if hasEvidencePanel}<aside class="evidence-panel">
 				{#if selectedGoals.length}
 					<section aria-labelledby="reason-heading">
-						<div class="section-title research-section-title">
-							<h2 id="reason-heading">条件に合った理由</h2>
+						<div class="section-title">
+							<h2 class="research-section-title" id="reason-heading">条件に合った理由</h2>
 						</div>
 						{#if selectedGoals.length}
 							<ul class="checks">
@@ -1081,7 +1081,7 @@
 				{#if financialDataFresh && profitGrowth !== null && profitGrowth < 0}
 					<section class="caution-panel" aria-labelledby="caution-heading">
 						<div class="caution-label"><Icon name="trend" size={17} /> ここに注目</div>
-						<h2 id="caution-heading">
+						<h2 class="research-section-title" id="caution-heading">
 							{(revenueGrowth ?? 0) > 0 ? '増収・営業減益' : '営業利益が減少'}
 						</h2>
 						<p>
@@ -1151,7 +1151,7 @@
 	}
 
 	.company-page {
-		max-width: 1400px;
+		max-width: var(--page-max-width, 1490px);
 		margin-inline: auto;
 		color: var(--text);
 	}
@@ -1187,8 +1187,6 @@
 	}
 	h1 {
 		margin-top: 7px;
-		font-size: clamp(28px, 4vw, 38px);
-		letter-spacing: -0.035em;
 	}
 	.heading-actions {
 		display: grid;
@@ -1309,8 +1307,6 @@
 	.section-title h2,
 	.evidence-panel h2 {
 		margin-top: 4px;
-		font-size: 20px;
-		letter-spacing: -0.025em;
 	}
 	.muted {
 		color: var(--muted);

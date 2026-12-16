@@ -145,24 +145,32 @@
 {/snippet}
 
 <div class="today-page">
-	<header class="today-heading research-page-header" class:brief-heading={Boolean(data.renewal)}>
+	<header class="today-heading research-page-header">
 		<div class="title">
 			<h1>{data.renewal ? '今日のマーケット' : 'マーケット概況'}</h1>
-			{#if data.updatedAt}
+			{#if data.updatedAt && !data.renewal}
 				<time datetime={data.updatedAt}
 					><Icon name="calendar" size={16} /> {updateDate.format(Date.parse(data.updatedAt))}</time
 				>
 			{/if}
 		</div>
-		<MarketTabs value={market} path="/today" />
-		{#if !data.renewal}<nav class="today-actions" aria-label="銘柄リサーチ">
-				<a class="button primary" href={discoverUrl({ market })}
-					><Icon name="compass" size={17} />銘柄を探す</a
+		<div class="today-toolbar">
+			{#if data.updatedAt && data.renewal}
+				<time class="today-updated" datetime={data.updatedAt}
+					>{updateDate.format(Date.parse(data.updatedAt))} 更新</time
 				>
-				<a class="button secondary" href={resolve('/saved')}
-					><Icon name="bookmark" size={17} />気になる</a
-				>
-			</nav>{:else}<a class="data-status" href="#market-details">データ状況</a>{/if}
+			{/if}
+			<MarketTabs value={market} path="/today" />
+			<a class="data-status text-link" href="#market-details">データ状況</a>
+			{#if !data.renewal}
+				<nav class="today-actions" aria-label="銘柄リサーチ">
+					<a class="button primary" href={discoverUrl({ market })}
+						><Icon name="compass" size={17} />銘柄を探す</a
+					>
+					<a class="button" href={resolve('/saved')}><Icon name="bookmark" size={17} />気になる</a>
+				</nav>
+			{/if}
+		</div>
 	</header>
 	{#if data.renewal}
 		{#if page.url.searchParams.get('ack')}
@@ -182,7 +190,7 @@
 			{@render marketDetails()}
 		</section>
 	{:else}
-		{@render marketDetails()}
+		<div id="market-details">{@render marketDetails()}</div>
 	{/if}
 </div>
 
@@ -238,7 +246,9 @@
 					<div class="market-body">
 						<div class="market-benchmark">
 							{#if report.scope === 'imported'}
-								<div><span>集計範囲</span><strong>取り込み済み銘柄</strong></div>
+								<div class="market-scope">
+									<span>集計範囲</span><strong>取り込み済み銘柄</strong>
+								</div>
 							{:else if benchmarkChange !== null}
 								<div>
 									<span>{report.benchmark?.name ?? (country === 'JP' ? 'TOPIX' : 'S&P 500')}</span>
@@ -251,9 +261,10 @@
 								</div>
 							{/if}
 							<p>
-								前日比を計算できた銘柄 {numbers.format(amount.comparable)} / {numbers.format(
-									amount.target
-								)}
+								前日比を計算できた銘柄
+								<span class="coverage-count"
+									>{numbers.format(amount.comparable)} / {numbers.format(amount.target)}</span
+								>
 							</p>
 						</div>
 						<p class="coverage-note">
@@ -554,15 +565,13 @@
 	.market-details {
 		border-top: 1px solid var(--border);
 		padding: 14px 0;
-		scroll-margin-top: 16px;
 	}
 	.market-details > h2 {
-		font-size: 1.125rem;
 		margin: 0 0 16px;
 	}
 	.today-page {
 		display: grid;
-		gap: 24px;
+		gap: var(--page-section-gap);
 	}
 	.today-heading,
 	.title,
@@ -579,59 +588,41 @@
 		align-items: center;
 		gap: 8px;
 	}
-	.today-actions :global(.button) {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		gap: 7px;
-		min-height: 42px;
-		padding: 0 14px;
-		border-radius: 10px;
-		font-size: 13px;
-		font-weight: 730;
-		text-decoration: none;
-	}
-	.today-actions :global(.button.secondary) {
-		border: 1px solid var(--border);
-		color: var(--text);
-		background: var(--surface);
-	}
-	.today-actions :global(.button.primary) {
-		border: 1px solid var(--brand);
-		color: white;
-		background: var(--brand);
-	}
 	.today-heading,
 	.section-header {
 		justify-content: space-between;
 		gap: 12px;
 	}
 	.today-heading {
-		flex-wrap: wrap;
+		align-items: flex-start;
 		margin: 0;
 	}
-	@media (max-width: 640px) {
-		.today-heading {
-			align-items: flex-start;
-		}
-		.title {
-			flex-wrap: wrap;
-		}
-		.today-actions {
-			width: 100%;
-		}
-		.today-actions :global(.button) {
-			flex: 1;
-		}
+	.today-heading .title {
+		align-items: baseline;
+		flex-wrap: wrap;
+		gap: 4px 12px;
+		min-width: 0;
+	}
+	.today-toolbar {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		flex-wrap: wrap;
+		gap: 8px 12px;
+		min-width: 0;
+		margin-left: auto;
+	}
+	.today-updated {
+		color: var(--muted);
+		font-size: 0.8rem;
+		white-space: nowrap;
+	}
+	.data-status {
+		white-space: nowrap;
 	}
 	.title {
 		gap: 12px;
 		min-width: 0;
-	}
-	.title h1 {
-		font-size: clamp(23px, 2.3vw, 35px);
-		font-weight: 790;
-		letter-spacing: -0.04em;
 	}
 	.title time,
 	.market-caption p {
@@ -765,7 +756,8 @@
 		display: flex;
 		align-items: flex-end;
 		justify-content: space-between;
-		gap: 10px;
+		flex-wrap: wrap;
+		gap: 6px 10px;
 	}
 	.market-benchmark > div {
 		display: grid;
@@ -791,6 +783,12 @@
 	}
 	.market-benchmark p {
 		text-align: right;
+	}
+	.market-scope strong {
+		font-size: var(--section-heading-size);
+	}
+	.coverage-count {
+		white-space: nowrap;
 	}
 	.up {
 		background: var(--research-up);
@@ -831,9 +829,10 @@
 	.market-caption {
 		display: flex;
 		justify-content: space-between;
-		align-items: start;
+		align-items: center;
+		flex-wrap: wrap;
 		gap: 8px 14px;
-		margin-top: -11px;
+		margin-top: 8px;
 	}
 	.market-caption p {
 		flex-wrap: wrap;
@@ -1057,31 +1056,26 @@
 		}
 	}
 	@media (max-width: 767px) {
-		.today-page {
-			gap: 15px;
-		}
 		.today-heading {
-			flex-direction: column;
-			align-items: stretch;
+			gap: 8px;
 		}
-		.today-heading.brief-heading {
-			display: grid;
-			grid-template-columns: minmax(0, 1fr) auto;
-			align-items: center;
-			gap: 10px;
+		.today-toolbar {
+			width: 100%;
+			justify-content: flex-start;
+			gap: 6px 10px;
 		}
-		.brief-heading .title {
-			grid-column: 1 / -1;
+		.today-toolbar :global(.market-tabs) {
+			width: auto;
+			flex: 1 1 auto;
+		}
+		.today-updated {
+			display: none;
 		}
 		.data-status {
-			display: inline-flex;
-			align-items: center;
-			min-height: var(--control-height);
-			color: var(--brand);
-			white-space: nowrap;
+			margin-left: auto;
 		}
 		.today-actions {
-			width: 100%;
+			flex: 1 1 100%;
 		}
 		.today-actions :global(.button) {
 			flex: 1;
@@ -1111,7 +1105,8 @@
 			margin-bottom: 9px;
 		}
 		.market-caption {
-			margin-top: -3px;
+			align-items: flex-start;
+			margin-top: 6px;
 		}
 		.market-caption p,
 		.market-method {

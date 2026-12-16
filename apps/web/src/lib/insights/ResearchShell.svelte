@@ -181,42 +181,44 @@
 	</aside>
 
 	<div class="research-workspace">
-		<header class="research-topbar">
-			<div class="research-mobile-brand"><WorkspaceBrand href={resolve('/today')} /></div>
-			<form class="global-search" action={resolve('/discover')} method="GET" role="search">
-				<input type="hidden" name="market" value="ALL" />
-				<button type="submit" aria-label="銘柄を検索"><Icon name="search" size={21} /></button>
-				<input
-					bind:this={desktopInput}
-					type="search"
-					name="q"
-					aria-label="日米の会社名・コード・ティッカーで検索"
-					placeholder="日米の会社名・コード・ティッカー"
-					value={page.url.searchParams.get('q') ?? ''}
-					maxlength="200"
-				/>
-				<kbd aria-label="Command または Control と K">⌘ K</kbd>
-			</form>
-			<div class="research-header-tools">
-				{#if fx}
-					<span class="header-fx" title={`基準日 ${fx.date}`}>
-						<Icon name="exchange" size={17} /> USD/JPY
-						<strong
-							>{fx.rate.toLocaleString('ja-JP', {
-								minimumFractionDigits: 2,
-								maximumFractionDigits: 4
-							})}</strong
-						>
-					</span>
-				{/if}
-				{#if modeLabel}<span class="research-mode">{modeLabel}</span>{/if}
+		<header class="research-topbar workspace-topbar">
+			<div class="research-topbar-inner workspace-topbar-inner">
+				<div class="research-mobile-brand"><WorkspaceBrand href={resolve('/today')} /></div>
+				<form class="global-search" action={resolve('/discover')} method="GET" role="search">
+					<input type="hidden" name="market" value="ALL" />
+					<button type="submit" aria-label="銘柄を検索"><Icon name="search" size={21} /></button>
+					<input
+						bind:this={desktopInput}
+						type="search"
+						name="q"
+						aria-label="日米の会社名・コード・ティッカーで検索"
+						placeholder="日米の会社名・コード・ティッカー"
+						value={page.url.searchParams.get('q') ?? ''}
+						maxlength="200"
+					/>
+					<kbd aria-label="Command または Control と K">⌘ K</kbd>
+				</form>
+				<div class="research-header-tools">
+					{#if fx}
+						<span class="header-fx" title={`基準日 ${fx.date}`}>
+							<Icon name="exchange" size={17} /> USD/JPY
+							<strong
+								>{fx.rate.toLocaleString('ja-JP', {
+									minimumFractionDigits: 2,
+									maximumFractionDigits: 4
+								})}</strong
+							>
+						</span>
+					{/if}
+					{#if modeLabel}<span class="research-mode">{modeLabel}</span>{/if}
+				</div>
+				<button type="button" class="mobile-search" aria-label="銘柄を検索" onclick={focusSearch}>
+					<Icon name="search" size={23} />
+				</button>
 			</div>
-			<button type="button" class="mobile-search" aria-label="銘柄を検索" onclick={focusSearch}>
-				<Icon name="search" size={23} />
-			</button>
 		</header>
 
-		<main id="main" class="research-main" tabindex="-1">
+		<main id="main" class="research-main workspace-content" tabindex="-1">
 			{#if toolsPage}
 				<div class="research-tools" lang={locale}>{@render children()}</div>
 			{:else}
@@ -339,7 +341,7 @@
 		display: flex;
 		flex-direction: column;
 		overflow-y: auto;
-		padding: 26px 16px 20px;
+		padding: 20px 16px;
 		border-right: 1px solid var(--border);
 		background: var(--surface);
 	}
@@ -400,14 +402,7 @@
 	.research-workspace {
 		min-width: 0;
 	}
-	.research-topbar {
-		max-width: var(--page-max-width);
-		margin-inline: auto;
-		min-height: 77px;
-		padding: 16px var(--page-gutter) 6px;
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
+	.research-topbar-inner {
 		gap: 24px;
 	}
 	.global-search {
@@ -419,7 +414,7 @@
 		padding-inline: 4px 11px;
 		border: 1px solid var(--border);
 		background: var(--surface);
-		border-radius: 13px;
+		border-radius: var(--control-radius);
 	}
 	.global-search:focus-within {
 		outline: 2px solid var(--brand);
@@ -463,10 +458,12 @@
 	}
 	.header-fx {
 		gap: 8px;
-		padding-right: 14px;
-		border-right: 1px solid var(--border);
 		color: var(--muted);
 		font-size: 13px;
+	}
+	.header-fx:has(+ .research-mode) {
+		padding-right: 14px;
+		border-right: 1px solid var(--border);
 	}
 	.header-fx strong {
 		font-size: 17px;
@@ -479,12 +476,6 @@
 		color: var(--muted);
 		font-size: 12px;
 		font-weight: 700;
-	}
-	.research-main {
-		min-width: 0;
-		max-width: var(--page-max-width);
-		margin-inline: auto;
-		padding: 20px var(--page-gutter) 48px;
 	}
 	.research-mobile-brand,
 	.mobile-search,
@@ -554,12 +545,10 @@
 			position: sticky;
 			z-index: 4;
 			top: 0;
+		}
+		.research-topbar-inner {
 			justify-content: flex-start;
-			min-height: 62px;
 			gap: 7px;
-			background: var(--surface);
-			border-bottom: 1px solid var(--border);
-			padding: 4px 15px;
 		}
 		.research-mobile-brand {
 			display: block;
@@ -582,7 +571,8 @@
 			background: var(--panel-raised);
 		}
 		.research-main {
-			padding: 19px var(--page-gutter) calc(78px + env(safe-area-inset-bottom));
+			padding-bottom: calc(78px + env(safe-area-inset-bottom));
+			--anchor-offset: calc(var(--workspace-bar-height) + 12px);
 		}
 		.research-bottom-nav {
 			z-index: 5;

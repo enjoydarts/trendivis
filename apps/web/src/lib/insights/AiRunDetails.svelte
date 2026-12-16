@@ -263,7 +263,7 @@
 				<div class="embedded-rerun">
 					<h3>同じデータで再分析</h3>
 					<p>新しい実行として保存します。許可された接続と予算がある場合、費用が発生します。</p>
-					<div class="rerun-controls">
+					<div class="rerun-controls research-filter-controls">
 						<label
 							>モデルID（任意）<input
 								bind:value={model}
@@ -277,7 +277,7 @@
 							>{running ? '開始しています…' : '再分析'}</button
 						>
 					</div>
-					{#if feedback}<p class="feedback" role="status">{feedback}</p>{/if}
+					{#if feedback}<p class="feedback workspace-notice" role="status">{feedback}</p>{/if}
 				</div>
 			</div>
 		</details>
@@ -329,7 +329,7 @@
 					<p>新しい実行として保存します。許可された接続と予算がある場合、費用が発生します。</p>
 				</div>
 			</div>
-			<div class="rerun-controls">
+			<div class="rerun-controls research-filter-controls">
 				<label
 					>モデルID（任意）<input bind:value={model} placeholder="設定中のモデルを使う" /></label
 				>
@@ -341,20 +341,12 @@
 					>{running ? '開始しています…' : '再分析'}</button
 				>
 			</div>
-			{#if feedback}<p class="feedback" role="status">{feedback}</p>{/if}
+			{#if feedback}<p class="feedback workspace-notice" role="status">{feedback}</p>{/if}
 		</section>
 	{/if}
 </div>
 
 <style>
-	.analysis-page {
-		max-width: 1200px;
-		margin-inline: auto;
-	}
-	.analysis-page.embedded {
-		max-width: none;
-		margin: 0;
-	}
 	h1,
 	h2,
 	h3,
@@ -369,15 +361,11 @@
 		color: var(--muted);
 		font-size: 0.9rem;
 	}
-	.page-heading,
 	.section-heading {
 		display: flex;
 		justify-content: space-between;
 		align-items: flex-start;
 		gap: 20px;
-	}
-	.page-heading {
-		margin-block-end: 20px;
 	}
 	.heading-copy {
 		min-width: 0;
@@ -388,10 +376,6 @@
 		font-size: 0.78rem;
 		font-weight: 700;
 		letter-spacing: 0.03em;
-	}
-	.page-heading h1 {
-		line-height: 1.25;
-		overflow-wrap: anywhere;
 	}
 	.context-line {
 		margin-block-start: 8px;
@@ -414,14 +398,9 @@
 		background: color-mix(in srgb, var(--negative) 12%, var(--surface));
 		color: var(--negative);
 	}
-	.panel {
-		border: 1px solid var(--border);
-		border-radius: 14px;
-		background: var(--surface);
-	}
 	.section {
-		margin-block: 16px;
-		padding: clamp(16px, 2.5vw, 24px);
+		margin-block: var(--page-section-gap);
+		padding: var(--panel-padding);
 	}
 	.section-heading {
 		align-items: center;
@@ -434,8 +413,8 @@
 		line-height: 1.5;
 	}
 	.summary-panel {
-		margin-block-end: 16px;
-		padding: clamp(18px, 3vw, 28px);
+		margin-block-end: var(--page-section-gap);
+		padding: var(--panel-padding);
 		background: var(--panel-raised);
 	}
 	.summary-text {
@@ -665,29 +644,9 @@
 	}
 	.rerun-controls input {
 		width: 100%;
-		min-height: 42px;
-		padding: 8px 10px;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		background: var(--bg);
-		color: var(--text);
-		font: inherit;
 	}
 	.button {
 		justify-self: start;
-		min-height: 40px;
-		padding: 8px 13px;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		background: var(--surface);
-		color: var(--text);
-		font: inherit;
-		cursor: pointer;
-	}
-	.button.primary {
-		background: var(--brand);
-		color: var(--on-brand);
-		border-color: var(--brand);
 	}
 	.button:disabled {
 		background: var(--panel-raised);
@@ -698,7 +657,7 @@
 	}
 
 	.advanced-details {
-		padding: 16px 20px;
+		padding: var(--panel-padding);
 	}
 	.advanced-details > summary {
 		cursor: pointer;
@@ -731,10 +690,6 @@
 	}
 	.feedback {
 		margin-block-start: 12px;
-		padding: 11px 13px;
-		border-radius: 8px;
-		background: var(--bg);
-		color: var(--muted);
 	}
 	@media (max-width: 760px) {
 		.chart-grid,
@@ -743,7 +698,6 @@
 		}
 	}
 	@media (max-width: 600px) {
-		.page-heading,
 		.section-heading {
 			align-items: flex-start;
 			flex-direction: column;

@@ -19,10 +19,16 @@
 
 <svelte:head><title>銘柄比較 · Trendivis</title></svelte:head>
 <header class="research-page-header">
-	<h1>銘柄比較</h1>
-	<p>同じ期間・基準日の値動きと指標を見比べます。</p>
+	<div>
+		<h1>銘柄比較</h1>
+		<p>同じ期間・基準日の値動きと指標を見比べます。</p>
+	</div>
 </header>
-<form method="get" action={resolve('/compare')} class="compare-form research-filter-controls">
+<form
+	method="get"
+	action={resolve('/compare')}
+	class="compare-form panel panel-body research-filter-controls"
+>
 	<label
 		>銘柄コード・ティッカー
 		<input
@@ -42,11 +48,11 @@
 <p class="muted">
 	カンマ区切りで4銘柄まで。コードが重複する場合は JP: または US: を付けて指定できます。
 </p>
-{#if data.missing.length}<p role="status">
+{#if data.missing.length}<p class="workspace-notice" role="status">
 		保存価格を確認できなかった銘柄 {data.missing.join('、')}
 	</p>{/if}
 {#if data.items.length > 1 && series[0]?.points.length}
-	<section aria-label="比較対象">
+	<section class="comparison-panel panel panel-body" aria-label="比較対象">
 		<h2 class="research-section-title">期間中の値動き比較</h2>
 		<div class="comparison-context">
 			<div>
@@ -113,17 +119,12 @@
 		{/if}
 	</section>
 {:else if data.symbols.length}
-	<p role="status">共通の取引日に終値がある銘柄を2つ以上指定してください。</p>
+	<p class="workspace-notice" role="status">
+		共通の取引日に終値がある銘柄を2つ以上指定してください。
+	</p>
 {/if}
 
 <style>
-	h1,
-	h2 {
-		margin-bottom: 8px;
-	}
-	p {
-		margin: 8px 0;
-	}
 	.muted {
 		color: var(--muted);
 	}
@@ -132,38 +133,19 @@
 		color: var(--muted);
 		font-weight: normal;
 	}
-	form {
+	.compare-form {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 12px;
 		align-items: end;
-		margin: 20px 0 8px;
-	}
-	.compare-form {
-		padding: 16px;
-		border: 1px solid var(--border);
-		border-radius: 12px;
-		background: var(--surface);
+		margin-block-end: 8px;
 	}
 	label {
 		display: grid;
 		gap: 5px;
 	}
-	input,
-	select {
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		padding: 8px;
-		background: var(--surface);
-		color: var(--text);
-		max-width: 100%;
-	}
-	section {
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: 16px;
-		padding: 18px;
-		margin-top: 20px;
+	.comparison-panel {
+		margin-block-start: var(--page-section-gap);
 	}
 	.comparison-context {
 		display: grid;
@@ -173,8 +155,8 @@
 		padding: 14px 16px;
 		margin: 14px 0 10px;
 		border: 1px solid var(--border);
-		border-radius: 12px;
-		background: var(--background, var(--surface));
+		border-radius: var(--control-radius);
+		background: var(--panel-raised);
 	}
 	.context-label {
 		margin: 0 0 8px;
@@ -201,7 +183,7 @@
 		background: var(--surface);
 	}
 	.subjects a:hover {
-		border-color: var(--primary, var(--text));
+		border-color: var(--brand);
 	}
 	.subjects span {
 		color: var(--muted);
@@ -216,9 +198,9 @@
 	}
 	.normalization-note {
 		padding: 10px 12px;
-		border-left: 3px solid var(--primary, var(--border));
-		border-radius: 4px;
-		background: var(--background, var(--surface));
+		border-left: 3px solid var(--brand);
+		border-radius: var(--control-radius);
+		background: var(--panel-raised);
 	}
 	@media (max-width: 640px) {
 		.compare-form label:first-child {
@@ -226,9 +208,6 @@
 		}
 		.compare-form .button {
 			width: 100%;
-		}
-		section {
-			padding: 14px;
 		}
 		.comparison-context {
 			grid-template-columns: 1fr;

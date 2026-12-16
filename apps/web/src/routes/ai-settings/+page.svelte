@@ -265,29 +265,29 @@
 				OpenRouter接続、タスクごとのモデル、利用上限を管理します。APIキーは保護された保存先へ登録し、画面には再表示しません。
 			</p>
 		</div>
-		<a class="cost-link" href={resolve('/ai-costs')}>AI利用状況と費用を見る →</a>
+		<a class="button cost-link" href={resolve('/ai-costs')}>AI利用状況と費用を見る →</a>
 	</header>
 
 	{#if form?.error && form.error !== 'invalid_budget' && form.error !== 'budget_save_failed' && form.error !== 'invalid_data_sharing' && form.error !== 'data_sharing_save_failed'}<p
-			class="notice negative"
+			class="notice workspace-notice"
 			role="alert"
 		>
 			{errors[form.error] ?? '設定を保存できませんでした。入力値とモデルの状態を確認してください。'}
 		</p>{/if}
-	{#if form?.saved === 'task'}<p class="notice" role="status">
+	{#if form?.saved === 'task'}<p class="notice workspace-notice" role="status">
 			{taskNames[form.task]} の設定を保存しました。
 		</p>{/if}
-	{#if form?.saved === 'apiKey'}<p class="notice" role="status">
+	{#if form?.saved === 'apiKey'}<p class="notice workspace-notice" role="status">
 			OpenRouter APIキーを保存しました。{#if form.activated}OpenRouterを有効にしました。{/if}
 		</p>{/if}
 
-	{#if !data.fresh}<p class="notice">
+	{#if !data.fresh}<p class="notice workspace-notice">
 			保存時にパスキーで本人確認します。予算が未設定の場合はAI分析を実行しません。
 		</p>{/if}
-	{#if authenticating && !verifyingBudget}<p class="notice" role="status">
+	{#if authenticating && !verifyingBudget}<p class="notice workspace-notice" role="status">
 			パスキーで本人確認しています。ブラウザーの案内に従ってください。
 		</p>{/if}
-	{#if verificationMessage && !verifyingBudget}<p class="notice negative" role="alert">
+	{#if verificationMessage && !verifyingBudget}<p class="notice workspace-notice" role="alert">
 			{verificationMessage}
 		</p>{/if}
 
@@ -298,13 +298,13 @@
 				<p>AI分析に使う株式・指数の指標をOpenRouterへ送るか設定します。</p>
 			</div>
 		</div>
-		{#if form?.saved === 'dataSharing'}<p class="notice" role="status">
+		{#if form?.saved === 'dataSharing'}<p class="notice workspace-notice" role="status">
 				{form.enabled
 					? 'OpenRouterへの分析データ送信を許可しました。'
 					: 'OpenRouterへの分析データ送信を停止しました。'}
 			</p>{/if}
 		{#if form?.error === 'invalid_data_sharing' || form?.error === 'data_sharing_save_failed'}<p
-				class="notice negative"
+				class="notice workspace-notice"
 				role="alert"
 			>
 				{errors[form.error]}
@@ -380,7 +380,7 @@
 								disabled={!data.keyStorageReady}
 							/>
 						</label>
-						{#if !data.keyStorageReady}<p class="key-unavailable" role="status">
+						{#if !data.keyStorageReady}<p class="key-unavailable workspace-notice" role="status">
 								APIキー用の暗号化保存先が利用できないため、現在は登録できません。保存先の準備が完了すると、この入力欄から登録できます。
 							</p>{/if}
 						{#if provider.enabled}
@@ -527,10 +527,13 @@
 			<p class="model-count" aria-live="polite">
 				{modelTotal.toLocaleString()} 件中 {modelResults.length.toLocaleString()} 件を表示
 			</p>
-			{#if modelLoading && modelResults.length === 0}<p class="model-state" role="status">
+			{#if modelLoading && modelResults.length === 0}<p
+					class="model-state workspace-notice"
+					role="status"
+				>
 					モデル一覧を読み込んでいます…
 				</p>{/if}
-			{#if modelError}<div class="model-error" role="alert">
+			{#if modelError}<div class="model-error workspace-notice" role="alert">
 					<p>{modelError}</p>
 					<button class="button" type="button" onclick={() => void fetchModels(true)}
 						>再読み込み</button
@@ -603,15 +606,17 @@
 				</p>
 			</div>
 		</div>
-		{#if form?.saved === 'budget'}<p class="notice" role="status">予算上限を保存しました。</p>{/if}
-		{#if authenticating && verifyingBudget}<p class="notice" role="status">
+		{#if form?.saved === 'budget'}<p class="notice workspace-notice" role="status">
+				予算上限を保存しました。
+			</p>{/if}
+		{#if authenticating && verifyingBudget}<p class="notice workspace-notice" role="status">
 				パスキーで本人確認しています。ブラウザーの案内に従ってください。
 			</p>{/if}
-		{#if verificationMessage && verifyingBudget}<p class="notice negative" role="alert">
+		{#if verificationMessage && verifyingBudget}<p class="notice workspace-notice" role="alert">
 				{verificationMessage}
 			</p>{/if}
 		{#if form?.error === 'invalid_budget' || form?.error === 'budget_save_failed'}<p
-				class="notice negative"
+				class="notice workspace-notice"
 				role="alert"
 			>
 				{errors[form.error]}
@@ -679,18 +684,12 @@
 		max-width: 1200px;
 		margin-inline: auto;
 	}
-	.page-heading,
-	.panel-head,
 	.section-heading {
 		display: flex;
 		justify-content: space-between;
 		align-items: flex-start;
-		gap: 20px;
+		gap: 12px 20px;
 	}
-	.page-heading {
-		margin-block-end: 22px;
-	}
-	.page-heading p,
 	.panel-head p,
 	.section-heading p {
 		margin-block-start: 6px;
@@ -702,7 +701,7 @@
 		flex: none;
 	}
 	.settings-section {
-		margin-block: 18px;
+		margin-block: var(--page-section-gap);
 		padding: 0;
 		overflow: hidden;
 	}
@@ -730,7 +729,7 @@
 		min-width: 0;
 		padding: 18px;
 		border: 1px solid var(--border);
-		border-radius: 12px;
+		border-radius: var(--radius);
 		background: var(--surface);
 	}
 	.provider-card {
@@ -812,7 +811,7 @@
 		min-width: 0;
 		padding: 14px;
 		border: 1px solid var(--border);
-		border-radius: 10px;
+		border-radius: var(--control-radius);
 		background: var(--bg);
 	}
 	.api-key-form input {
@@ -827,7 +826,7 @@
 	.key-unavailable {
 		margin: 0;
 		padding: 10px 12px;
-		border-radius: 8px;
+		border-radius: var(--control-radius);
 		background: var(--surface);
 		color: var(--negative);
 		line-height: 1.45;
@@ -873,13 +872,6 @@
 	input:not([type='checkbox']) {
 		width: 100%;
 		min-width: 0;
-		min-height: 42px;
-		padding: 8px 10px;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		color: var(--text);
-		background: var(--bg);
-		font: inherit;
 	}
 	input[type='checkbox'] {
 		width: 18px;
@@ -887,35 +879,9 @@
 	}
 	.button {
 		justify-self: start;
-		min-height: 40px;
-		padding: 8px 13px;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		background: var(--surface);
-		color: var(--text);
-		font: inherit;
-		cursor: pointer;
-	}
-	.button.primary {
-		background: var(--brand);
-		color: var(--on-brand);
-		border-color: var(--brand);
-	}
-	.button:disabled {
-		background: var(--panel-raised);
-		border-color: var(--border);
-		color: var(--muted);
-		opacity: 1;
-		cursor: not-allowed;
 	}
 	.notice {
 		margin-block: 14px;
-		padding: 12px 14px;
-		border-radius: 8px;
-		background: var(--surface);
-	}
-	.notice.negative {
-		color: var(--negative);
 	}
 	.sharing-control {
 		display: flex;
@@ -925,7 +891,7 @@
 		margin: 0 19px 19px;
 		padding: 16px;
 		border: 1px solid var(--border);
-		border-radius: 10px;
+		border-radius: var(--control-radius);
 		background: var(--surface);
 	}
 	.sharing-state {
@@ -964,7 +930,7 @@
 		grid-template-columns: minmax(0, 1fr);
 		padding: 9px 11px;
 		border: 1px solid var(--border);
-		border-radius: 8px;
+		border-radius: var(--control-radius);
 		background: var(--bg);
 		color: var(--text);
 		font: inherit;
@@ -1004,7 +970,7 @@
 		max-height: calc(100dvh - 32px);
 		padding: clamp(16px, 3vw, 24px);
 		border: 1px solid var(--border);
-		border-radius: 14px;
+		border-radius: var(--radius);
 		background: var(--surface);
 		color: var(--text);
 		box-shadow: 0 20px 70px rgb(0 0 0 / 28%);
@@ -1052,7 +1018,7 @@
 		width: 100%;
 		padding: 11px 12px;
 		border: 1px solid var(--border);
-		border-radius: 8px;
+		border-radius: var(--control-radius);
 		background: var(--bg);
 		color: var(--text);
 		text-align: start;
@@ -1070,7 +1036,6 @@
 	}
 	.model-state,
 	.model-error {
-		padding: 14px;
 		color: var(--muted);
 	}
 	.model-error {
@@ -1078,7 +1043,6 @@
 		justify-content: space-between;
 		align-items: center;
 		gap: 12px;
-		color: var(--negative);
 	}
 	.load-more {
 		justify-self: center;
@@ -1104,8 +1068,6 @@
 		}
 	}
 	@media (max-width: 640px) {
-		.page-heading,
-		.panel-head,
 		.section-heading {
 			flex-direction: column;
 		}
@@ -1128,7 +1090,7 @@
 		}
 		.model-dialog {
 			width: calc(100vw - 32px);
-			border-radius: 14px;
+			border-radius: var(--radius);
 		}
 		.model-results {
 			max-height: 45dvh;

@@ -127,35 +127,7 @@
 					: t.description}
 		</p>
 	</div>
-	<div class="market-actions research-page-actions">
-		{#if data.renewalEnabled}<a
-				class="button"
-				href={resolve('/today?detail=collection#market-details')}>日米の取得状況と更新操作</a
-			>{/if}
-		{#if data.source === 'native' && data.newsEnabled}<a
-				class="button"
-				href={resolve('/market-data/news')}>関連記事の取り込み</a
-			>{/if}
-		<a class="button" href={resolve('/market-data/csv')}>{csv.importTitle}</a>
-		{#if native?.backfillAvailable}
-			<a class="button" href={resolve('/market-data/backfill')}>{backfillMessages[locale].title}</a>
-		{/if}
-		<a class="button" href={resolve('/market-data/topix')}>{topixMessages[locale].title}</a>
-		<a class="button" href={resolve('/market-data/recovery')}
-			>{dailyRecoveryMessages[locale].title}</a
-		>
-		<a class="button" href={resolve('/market-data/budget')}>{t.budgetSettings}</a>
-		{#if native}
-			<a class="button" href={resolve('/market-data/watchlist')}>
-				<Icon name="filter" size={16} />
-				{t.watchlist}
-			</a>
-			<a class="button" href={resolve('/connections')}>
-				<Icon name="plug" size={16} />
-				{t.credentials}
-			</a>
-		{/if}
-	</div>
+	<a class="text-link" href="#market-tools-heading">{locale === 'ja' ? '管理メニュー' : 'Tools'}</a>
 </div>
 
 {#if data.source === 'native' && data.renewal}
@@ -241,10 +213,10 @@
 						<p class="muted">{t.connect}</p>
 					{/if}
 				</form>
-				<p class="import-feedback muted" role="status">
+				<p class="import-feedback muted workspace-notice" role="status">
 					{pending ? t.pending : result ? t.imported : ''}
 				</p>
-				<p class="import-feedback negative" role="alert">{errorMessage}</p>
+				<p class="import-feedback workspace-notice" role="alert">{errorMessage}</p>
 				{#if result}
 					<div class="import-summary">
 						<p><strong>{result.instrument.symbol}</strong> · {providerNames[provider]}</p>
@@ -353,9 +325,9 @@
 				</form>
 			{/if}
 			{#if form?.repairUnavailable}
-				<p class="negative" role="alert">{t.catalogRepairUnavailable}</p>
+				<p class="workspace-notice" role="alert">{t.catalogRepairUnavailable}</p>
 			{:else if form?.repair}
-				<p class="small muted" role="status">
+				<p class="small muted workspace-notice" role="status">
 					{t.catalogRepairResult(
 						number(form.repair.indexed, locale),
 						number(form.repair.failed, locale)
@@ -456,11 +428,86 @@
 	</section>
 </div>
 
+<section class="panel market-tools-panel" aria-labelledby="market-tools-heading">
+	<div class="panel-head">
+		<h2 id="market-tools-heading" class="research-section-title">
+			{locale === 'ja' ? '市場データの操作' : 'Market data tools'}
+		</h2>
+		{#if data.renewalEnabled}<a
+				class="text-link"
+				href={resolve('/today?detail=collection#market-details')}
+				>{locale === 'ja' ? '日米の取得状況を見る' : 'View collection status'}</a
+			>{/if}
+	</div>
+	<nav
+		class="panel-body market-tool-groups"
+		aria-label={locale === 'ja' ? '市場データの管理' : 'Market data tools'}
+	>
+		<div class="market-tool-group">
+			<h3>{locale === 'ja' ? '取り込み' : 'Import'}</h3>
+			<a class="button" href={resolve('/market-data/csv')}>{csv.importTitle}</a>
+			{#if data.source === 'native' && data.newsEnabled}<a
+					class="button"
+					href={resolve('/market-data/news')}
+					>{locale === 'ja' ? '関連記事の取り込み' : 'Import related news'}</a
+				>{/if}
+		</div>
+		<div class="market-tool-group">
+			<h3>{locale === 'ja' ? '更新と復旧' : 'Updates and recovery'}</h3>
+			{#if native?.backfillAvailable}<a class="button" href={resolve('/market-data/backfill')}
+					>{backfillMessages[locale].title}</a
+				>{/if}
+			<a class="button" href={resolve('/market-data/topix')}>{topixMessages[locale].title}</a>
+			<a class="button" href={resolve('/market-data/recovery')}
+				>{dailyRecoveryMessages[locale].title}</a
+			>
+		</div>
+		<div class="market-tool-group">
+			<h3>{locale === 'ja' ? '設定と分析' : 'Settings and analysis'}</h3>
+			<a class="button" href={resolve('/market-data/budget')}>{t.budgetSettings}</a>
+			{#if native}
+				<a class="button" href={resolve('/market-data/watchlist')}>
+					<Icon name="filter" size={16} />
+					{t.watchlist}
+				</a>
+				<a class="button" href={resolve('/connections')}>
+					<Icon name="plug" size={16} />
+					{t.credentials}
+				</a>
+			{/if}
+		</div>
+	</nav>
+</section>
+
 <style>
-	.market-actions {
-		display: flex;
-		flex-wrap: wrap;
+	.market-tools-panel {
+		margin-block-start: var(--page-section-gap);
+	}
+	.market-tool-groups {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 16px;
+	}
+	.market-tool-group {
+		display: grid;
+		align-content: start;
 		gap: 8px;
+		min-width: 0;
+	}
+	.market-tool-group h3 {
+		margin-block-end: 2px;
+		font-size: 0.9rem;
+	}
+	.market-tool-group .button {
+		justify-content: flex-start;
+		white-space: normal;
+		text-align: start;
+	}
+	@media (max-width: 767px) {
+		.market-tool-groups {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			gap: 14px;
+		}
 	}
 	.import-layout {
 		display: grid;
@@ -493,10 +540,9 @@
 		width: 100%;
 		min-width: 0;
 		min-height: 44px;
-		padding-inline: 10px;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		background: var(--bg);
+		padding: 8px 11px;
+		border-radius: var(--control-radius);
+		background: var(--surface);
 		font-weight: 400;
 	}
 	#import-symbol-help {
