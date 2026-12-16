@@ -665,6 +665,23 @@
 		min-width: 0;
 		overflow: hidden;
 	}
+	@media (min-width: 768px) {
+		.market-grid:has(.market-card + .market-card):not(:has(.market-pending)) {
+			grid-template-rows: repeat(5, auto);
+			row-gap: 0;
+
+			.market-card {
+				display: grid;
+				grid-row: 1 / span 5;
+				grid-template-rows: subgrid;
+			}
+			.market-body {
+				display: grid;
+				grid-row: span 4;
+				grid-template-rows: subgrid;
+			}
+		}
+	}
 	.goal-links a {
 		border: 1px solid var(--border);
 		border-radius: var(--control-radius);

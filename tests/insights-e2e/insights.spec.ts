@@ -1,5 +1,30 @@
 import { expect, test } from '@playwright/test';
 
+test('aligns the Japan and US breadth bars even with different note lengths', async ({ page }) => {
+	await page.setViewportSize({ width: 1024, height: 900 });
+	await page.goto('/today?market=ALL');
+	const bars = page.locator('.market-grid .market-body .plot.breadth');
+	await expect(bars).toHaveCount(2);
+	await page
+		.locator('.market-grid .coverage-note')
+		.first()
+		.evaluate((note) => {
+			note.append(' 比較できなかった銘柄についての追加情報です。'.repeat(12));
+		});
+	for (const width of [768, 1024, 1280]) {
+		await page.setViewportSize({ width, height: 900 });
+		const jp = await bars.first().boundingBox();
+		const us = await bars.last().boundingBox();
+		expect(jp).not.toBeNull();
+		expect(us).not.toBeNull();
+		expect(Math.abs(jp!.y - us!.y)).toBeLessThan(1);
+	}
+	await page.setViewportSize({ width: 390, height: 844 });
+	const jp = await bars.first().boundingBox();
+	const us = await bars.last().boundingBox();
+	expect(us!.y).toBeGreaterThan(jp!.y + jp!.height);
+});
+
 test('settings and other routes switch between research and the workbench', async ({ page }) => {
 	async function expectNoHorizontalOverflow() {
 		expect(
