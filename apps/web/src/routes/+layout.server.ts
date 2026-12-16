@@ -3,11 +3,12 @@ import type { LayoutServerLoad } from './$types';
 import { isResearchTool, researchSection } from '$lib/insights/navigation.ts';
 import { isTheme, themeCookie } from '$lib/server/preferences.ts';
 import { insightsContext, marketSummary } from '$lib/server/insights/service.ts';
+import { readUsdJpy } from '$lib/server/insights/usd-jpy.ts';
 import { resolveLogoDevPublishableKey } from '$lib/server/logo-dev-settings.ts';
 
 export const prerender = false;
 
-export const load: LayoutServerLoad = async ({ locals, platform, cookies, route }) => {
+export const load: LayoutServerLoad = async ({ locals, platform, cookies, route, depends }) => {
 	const env = platform?.env;
 	const mode = env?.INSIGHTS_MODE;
 	const researchMode: 'demo' | 'private' | null =
@@ -24,8 +25,12 @@ export const load: LayoutServerLoad = async ({ locals, platform, cookies, route 
 					env.LOGO_DEV_PUBLISHABLE_KEY
 				)
 			: undefined;
-	let researchFx = null;
-	if (insightsEnabled && section) {
+	const pollsFx = mode === 'private' && signedIn && Boolean(section && env?.DB);
+	if (pollsFx) depends('app:usd-jpy');
+	const quote = pollsFx && env?.DB ? await readUsdJpy(env.DB).catch(() => null) : null;
+	const quoteIsFresh = quote !== null && Date.now() - quote.quoteTimestamp < 15 * 60_000;
+	let dailyFx: { rate: number; date: string } | null = null;
+	if (insightsEnabled && section && !quoteIsFresh) {
 		try {
 			const market = await marketSummary(
 				insightsContext({
@@ -39,12 +44,16 @@ export const load: LayoutServerLoad = async ({ locals, platform, cookies, route 
 			);
 			if (market.fx && market.session) {
 				const age = (Date.parse(market.session) - Date.parse(market.fx.date)) / 86_400_000;
-				if (age >= 0 && age <= 3 && market.fx.rate > 0) researchFx = market.fx;
+				if (age >= 0 && age <= 3 && market.fx.rate > 0) dailyFx = market.fx;
 			}
 		} catch {
 			// An unavailable quote must not block navigation.
 		}
 	}
+	const researchFx =
+		quote && (quoteIsFresh || !dailyFx || quote.quoteTimestamp >= Date.parse(dailyFx.date))
+			? { kind: 'quote' as const, ...quote, stale: !quoteIsFresh }
+			: dailyFx && { kind: 'daily' as const, ...dailyFx };
 	return {
 		locale: locals.locale,
 		theme: locals.theme,
@@ -56,6 +65,7 @@ export const load: LayoutServerLoad = async ({ locals, platform, cookies, route 
 		researchMode,
 		researchTheme: isTheme(preferredTheme) ? preferredTheme : ('light' as const),
 		researchFx,
+		pollsFx,
 		logoDevPublishableKey
 	};
 };

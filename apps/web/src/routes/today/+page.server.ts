@@ -109,23 +109,40 @@ export const load: PageServerLoad = async (event) => {
 	const market = requestedMarket ?? event.cookies.get('insights-market');
 	const env = event.platform?.env;
 	const usLiveEnabled =
-		env?.INSIGHTS_EODHD_MODE === 'bulk' && env?.INSIGHTS_US_LIVE_MODE === 'enabled';
+		market !== 'JP' &&
+		env?.INSIGHTS_EODHD_MODE === 'bulk' &&
+		env?.INSIGHTS_US_LIVE_MODE === 'enabled';
 	const usTarget = scheduledScanDate('US', Date.now(), calendarYears);
 	let usUniverse = null;
 	let jpHistory = null;
 	let usLive = null;
 	if (service.mode === 'private' && service.store && env?.HISTORY) {
 		const archive = new UsUniverseStore(service.db, env.HISTORY);
-		const [pendingUs, targetUs, recentJp, live] = await Promise.all([
-			archive.getOldestActiveJob().catch(() => null),
-			usTarget ? archive.getJob(usTarget).catch(() => null) : null,
-			new JQuantsBackfillStore(service.db).current('live').catch(() => null),
+		const [us, recentJp, live] = await Promise.all([
+			market === 'JP'
+				? null
+				: archive
+						.getOldestActiveSession()
+						.catch(() => null)
+						.then((pending) => {
+							const session = pending ?? usTarget;
+							return session ? archive.getJob(session).catch(() => null) : null;
+						}),
+			market === 'US'
+				? null
+				: new JQuantsBackfillStore(service.db).currentProgress('live').catch(() => null),
 			usLiveEnabled ? readUsLive(service.db, env.HISTORY).catch(() => null) : null
 		]);
 		usLive = live;
-		usUniverse = pendingUs ?? targetUs;
+		usUniverse = us;
 		jpHistory = recentJp
-			? { status: recentJp.status, completed: recentJp.cursor, total: recentJp.sessionCount }
+			? {
+					status: recentJp.status,
+					completed: recentJp.cursor,
+					total: recentJp.sessionCount,
+					from: recentJp.from,
+					to: recentJp.to
+				}
 			: null;
 	}
 	const selected = market === 'JP' || market === 'US' || market === 'ALL' ? market : 'ALL';

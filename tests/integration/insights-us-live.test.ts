@@ -28,6 +28,7 @@ before(async () => {
 		'011_market_budgets.sql',
 		'017_market_budget_policy.sql',
 		'065_insights_us_universe.sql',
+		'088_us_universe_claim_queue.sql',
 		'066_insights_us_live.sql',
 		'077_insights_us_etfs.sql',
 		'078_us_etf_backfill.sql',

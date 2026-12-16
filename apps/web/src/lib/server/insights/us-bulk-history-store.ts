@@ -223,27 +223,19 @@ export class UsBulkHistoryStore {
 			);
 		}
 		await this.db.batch(statements);
-		// If another writer committed the same date first, its checkpoint remains
-		// authoritative and this call has not changed any staged rows.
-		const checkpoint = await this.db
-			.prepare(
-				`SELECT write_token AS writeToken FROM insights_us_bulk_history_days
-				WHERE anchor=? AND session_date=?`
-			)
-			.bind(anchor, date)
-			.first<{ writeToken: string }>();
-		if (checkpoint?.writeToken !== writeToken) return;
 	}
 
 	/** Reads one symbol's raw bars and split events for this bootstrap anchor. */
 	async readSymbol(anchor: string, symbol: string): Promise<UsBulkHistory> {
 		validateDate(anchor, 'anchor');
 		validateSymbol(symbol);
+		// D1 can choose the primary key for this ORDER BY and read the entire anchor.
+		// Both secondary indexes already exist in migration 081 and can seek both keys.
 		const [bars, splits] = await Promise.all([
 			this.db
 				.prepare(
 					`SELECT session_date AS session,close,volume,open,high,low
-					FROM insights_us_bulk_history_prices
+					FROM insights_us_bulk_history_prices INDEXED BY insights_us_bulk_history_prices_symbol
 					WHERE anchor=? AND symbol=? ORDER BY session_date`
 				)
 				.bind(anchor, symbol)
@@ -251,7 +243,7 @@ export class UsBulkHistoryStore {
 			this.db
 				.prepare(
 					`SELECT session_date AS session,price_factor AS priceFactor
-					FROM insights_us_bulk_history_splits
+					FROM insights_us_bulk_history_splits INDEXED BY insights_us_bulk_history_splits_symbol
 					WHERE anchor=? AND symbol=? ORDER BY session_date`
 				)
 				.bind(anchor, symbol)

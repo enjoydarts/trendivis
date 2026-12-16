@@ -6,9 +6,11 @@ import { Miniflare } from 'miniflare';
 import { InsightsSnapshotStore } from '../../apps/web/src/lib/server/insights/snapshot-store.ts';
 import { publishLatestUsInsights } from '../../apps/web/src/lib/server/insights/us-api-publish.ts';
 import { publishFreeUsInsights } from '../../apps/web/src/lib/server/insights/us-free-publish.ts';
+import { collectUsdJpy, readUsdJpy } from '../../apps/web/src/lib/server/insights/usd-jpy.ts';
 import { advanceUsUniverse } from '../../apps/web/src/lib/server/insights/us-universe-runner.ts';
 import { UsUniverseStore } from '../../apps/web/src/lib/server/insights/us-universe-store.ts';
 import { loadMarketVaultKey, MarketVault } from '../../apps/web/src/lib/server/market-vault.ts';
+import { MarketBudget } from '../../apps/web/src/lib/server/market-budget.ts';
 
 const runtime = new Miniflare({
 	modules: true,
@@ -38,9 +40,11 @@ before(async () => {
 		'071_insights_snapshot_security_catalog.sql',
 		'064_insights_us_api_attempts.sql',
 		'065_insights_us_universe.sql',
+		'088_us_universe_claim_queue.sql',
 		'077_insights_us_etfs.sql',
 		'078_us_etf_backfill.sql',
-		'079_insights_us_universe_recent_batches.sql'
+		'079_insights_us_universe_recent_batches.sql',
+		'087_latest_usd_jpy.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8');
 		await db.batch(
@@ -63,6 +67,7 @@ before(async () => {
 
 beforeEach(async () => {
 	await db.batch([
+		db.prepare('DELETE FROM insights_latest_usd_jpy'),
 		db.prepare('DELETE FROM insights_latest_snapshots'),
 		db.prepare('DELETE FROM insights_snapshots'),
 		db.prepare('DELETE FROM insights_us_api_attempts'),
@@ -92,6 +97,45 @@ async function configureVault() {
 		.run();
 	await vault.save('eodhd', 'synthetic-eodhd-key', { tokenHash, issuedAt });
 }
+
+test('collects USD/JPY outside US stock hours and preserves the newest quote across slots', async () => {
+	await configureVault();
+	const budget = new MarketBudget(db);
+	await budget.setPolicy('eodhd', { daily: 3, monthly: 3 });
+	const env = { DB: db, MARKET_DATA_VAULT_KEY: masterSecret };
+	const at = Date.parse('2026-12-13T23:00:00Z');
+	let timestamp = at - 60_000;
+	let rate = 161.805;
+	let calls = 0;
+	const requestFetch = async (input: RequestInfo | URL) => {
+		assert.equal(new URL(String(input)).pathname, '/api/real-time/USDJPY.FOREX');
+		calls++;
+		return Response.json({ code: 'USDJPY.FOREX', close: rate, timestamp: timestamp / 1000 });
+	};
+	const collect = (now: number) => collectUsdJpy(env, now, { now, requestFetch });
+	assert.equal(await collect(at - 2 * 60 * 60_000), false);
+	assert.equal(await readUsdJpy(db), null);
+	const results = await Promise.all([collect(at), collect(at)]);
+	assert.equal(results.filter(Boolean).length, 1);
+	assert.equal(calls, 1);
+	assert.deepEqual(await readUsdJpy(db), { rate, quoteTimestamp: timestamp, observedAt: at });
+
+	rate = 162;
+	timestamp -= 60_000;
+	assert.equal(await collect(at + 5 * 60_000), false);
+	assert.equal((await readUsdJpy(db))?.rate, 161.805);
+
+	timestamp = at + 9 * 60_000;
+	assert.equal(await collect(at + 10 * 60_000), true);
+	assert.deepEqual(await readUsdJpy(db), {
+		rate,
+		quoteTimestamp: timestamp,
+		observedAt: at + 10 * 60_000
+	});
+	assert.equal(await collect(at + 15 * 60_000), false);
+	assert.equal(calls, 3);
+	assert.equal((await budget.status('eodhd', new Date(at))).day.committed, 3);
+});
 
 function mockFetch(calls: string[]) {
 	return async (input: RequestInfo | URL) => {

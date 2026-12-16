@@ -5,6 +5,21 @@ import { createEodhdInsightsClient } from './eodhd-insights.ts';
 const session = '2026-12-11';
 const priceHeader = 'Code,Ex,Date,Open,High,Low,Close,Adjusted_close,Volume';
 
+test('reads the current USD/JPY quote with a millisecond timestamp and rejects other pairs', async () => {
+	let quote = { code: 'USDJPY.FOREX', close: 161.805, timestamp: 1797354300 };
+	const client = createEodhdInsightsClient('test-key', async (input) => {
+		const url = new URL(String(input));
+		assert.equal(url.pathname, '/api/real-time/USDJPY.FOREX');
+		assert.equal(url.searchParams.get('fmt'), 'json');
+		return Response.json(quote);
+	});
+	assert.deepEqual(await client.liveUsdJpy(), { rate: 161.805, quoteTimestamp: 1797354300000 });
+	quote = { ...quote, code: 'EURUSD.FOREX' };
+	await assert.rejects(() => client.liveUsdJpy(), { code: 'invalid_response' });
+	quote = { ...quote, code: 'USDJPY.FOREX', close: 0 };
+	await assert.rejects(() => client.liveUsdJpy(), { code: 'invalid_response' });
+});
+
 function priceCsv(rows: string[]): Response {
 	return new Response([priceHeader, ...rows].join('\n'), {
 		headers: { 'content-type': 'text/csv' }

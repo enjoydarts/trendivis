@@ -46,6 +46,7 @@ const web = JSON.parse(await readFile(join(webDirectory, 'wrangler.jsonc'), 'utf
 const market = JSON.parse(await readFile(join(webDirectory, 'wrangler.market-scan.jsonc'), 'utf8'));
 const shared = {
 	account_id: accountId,
+	analytics_engine_datasets: [{ binding: 'D1_USAGE', dataset: 'trendivis_d1_usage' }],
 	d1_databases: [
 		{
 			binding: 'DB',
@@ -91,6 +92,7 @@ const marketConfig = {
 	vars: {
 		...vars,
 		...marketQueueVars,
+		D1_ACCOUNT_ID: accountId,
 		RENEWAL_JOBS: renewalJobs,
 		INSIGHTS_US_LIVE_MODE: mode === 'live' ? 'enabled' : 'disabled'
 	},

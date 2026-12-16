@@ -11,6 +11,8 @@ import { UsUniverseStore } from '../../apps/web/src/lib/server/insights/us-unive
 import { publishCompletedUsUniverse } from '../../apps/web/src/lib/server/insights/us-universe-publish.ts';
 import { InsightsSnapshotStore } from '../../apps/web/src/lib/server/insights/snapshot-store.ts';
 import { loadMarketVaultKey, MarketVault } from '../../apps/web/src/lib/server/market-vault.ts';
+import { UsBulkHistoryStore } from '../../apps/web/src/lib/server/insights/us-bulk-history-store.ts';
+import { createD1Usage } from '../../apps/web/src/lib/server/d1-usage.ts';
 
 const runtime = new Miniflare({
 	modules: true,
@@ -39,6 +41,7 @@ before(async () => {
 		'011_market_budgets.sql',
 		'017_market_budget_policy.sql',
 		'065_insights_us_universe.sql',
+		'088_us_universe_claim_queue.sql',
 		'077_insights_us_etfs.sql',
 		'078_us_etf_backfill.sql',
 		'079_insights_us_universe_recent_batches.sql',
@@ -65,6 +68,65 @@ before(async () => {
 });
 
 after(async () => runtime.dispose());
+
+test('bulk history symbol reads seek the compound index with bounded rows_read', async () => {
+	const anchor = session;
+	await new UsUniverseStore(db, history).ensureJob(anchor, [], `${anchor}T22:00:00.000Z`);
+	const bulk = new UsBulkHistoryStore(db);
+	await bulk.ensurePlan(anchor);
+	const symbols = Array.from({ length: 1000 }, (_, index) => `S${String(index).padStart(4, '0')}`);
+	for (const [dayIndex, date] of ['2026-12-09', '2026-12-10'].entries()) {
+		const prices = new Map(
+			symbols.map((symbol, index) => {
+				const close = 100 + index + dayIndex;
+				return [symbol, { close, volume: index, open: close - 1, high: close + 1, low: close - 2 }];
+			})
+		);
+		await bulk.saveDay(
+			anchor,
+			date,
+			prices,
+			new Map(symbols.map((symbol) => [symbol, dayIndex ? 2 : 0.5]))
+		);
+	}
+	await bulk.saveDay(
+		anchor,
+		'2026-12-10',
+		new Map([['S0500', { close: 1, volume: 1 }]]),
+		new Map()
+	);
+	const points: AnalyticsEngineDataPoint[] = [];
+	const dataset: AnalyticsEngineDataset = {
+		writeDataPoint(point) {
+			if (point) points.push(point);
+		}
+	};
+	const usage = createD1Usage(db, dataset, 'test');
+	const measured = new UsBulkHistoryStore(usage.db);
+	const result = await measured.readSymbol(anchor, 'S0500');
+	usage.flush();
+	assert.deepEqual(
+		result.bars.map(({ session: date, close }) => [date, close]),
+		[
+			['2026-12-09', 600],
+			['2026-12-10', 601]
+		]
+	);
+	assert.deepEqual(result.splits, [
+		{ session: '2026-12-09', priceFactor: 0.5 },
+		{ session: '2026-12-10', priceFactor: 2 }
+	]);
+	assert.equal(points.length, 2);
+	assert.ok(
+		points.every((point) => point.blobs?.[0] === 'backfill.us' && point.doubles?.[4] === 0)
+	);
+	const rowsRead = points.reduce((sum, point) => sum + (point.doubles?.[0] ?? 0), 0);
+	const rowsWritten = points.reduce((sum, point) => sum + (point.doubles?.[1] ?? 0), 0);
+	assert.ok(rowsRead <= 10, `expected <=10 rows read, got ${rowsRead}`);
+	assert.equal(rowsWritten, 0);
+	const replay = await bulk.readSymbol(anchor, 'S0500');
+	assert.deepEqual(replay, result);
+});
 
 async function prepare(seedPrevious = true) {
 	await db.batch([

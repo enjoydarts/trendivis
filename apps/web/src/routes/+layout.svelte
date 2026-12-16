@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
-	import { afterNavigate } from '$app/navigation';
+	import { afterNavigate, invalidate } from '$app/navigation';
 	import Icon from '$lib/components/Icon.svelte';
 	import WorkspaceBrand from '$lib/components/WorkspaceBrand.svelte';
 	import ResearchShell from '$lib/insights/ResearchShell.svelte';
@@ -42,6 +42,18 @@
 	);
 
 	afterNavigate(() => menu?.close());
+	$effect(() => {
+		if (!data.pollsFx) return;
+		function refreshFx() {
+			if (document.visibilityState === 'visible') void invalidate('app:usd-jpy');
+		}
+		const timer = setInterval(refreshFx, 60_000);
+		document.addEventListener('visibilitychange', refreshFx);
+		return () => {
+			clearInterval(timer);
+			document.removeEventListener('visibilitychange', refreshFx);
+		};
+	});
 	$effect(() => {
 		document.documentElement.lang = data.locale;
 		document.documentElement.dataset.theme = data.theme;

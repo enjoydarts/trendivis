@@ -20,6 +20,7 @@ export interface EodhdInsightsOptions {
 export interface EodhdInsightClient {
 	listings(): Promise<EodhdUsListing[]>;
 	liveUs(): Promise<EodhdUsLiveQuote[]>;
+	liveUsdJpy(): Promise<{ rate: number; quoteTimestamp: number }>;
 	prices(
 		session: string
 	): Promise<
@@ -441,6 +442,24 @@ export function createEodhdInsightsClient(
 			url.searchParams.set('ex', 'US');
 			url.searchParams.set('fmt', 'json');
 			return parseLiveUs(await request(url, undefined, { timeoutMs: 45_000 }));
+		},
+		async liveUsdJpy() {
+			const pair = 'USDJPY.FOREX';
+			const quote = await load(`/api/real-time/${pair}`);
+			if (!rowObject(quote) || quote.code !== pair)
+				return invalidResponse('Invalid EODHD USD/JPY quote');
+			const { close, timestamp } = quote;
+			if (
+				typeof close !== 'number' ||
+				!Number.isFinite(close) ||
+				close <= 0 ||
+				typeof timestamp !== 'number' ||
+				!Number.isSafeInteger(timestamp) ||
+				timestamp <= 0 ||
+				!Number.isSafeInteger(timestamp * 1000)
+			)
+				return invalidResponse('Invalid EODHD USD/JPY price or timestamp');
+			return { rate: close, quoteTimestamp: timestamp * 1000 };
 		},
 		async listings() {
 			return (await getListings()).map((listing) => ({ ...listing }));

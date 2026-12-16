@@ -79,6 +79,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           AUTH_SETUP_KEY: ${{ secrets.AUTH_SETUP_KEY }}
           MARKET_DATA_VAULT_KEY: ${{ secrets.MARKET_DATA_VAULT_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          D1_ALERT_FROM: ${{ secrets.D1_ALERT_FROM || vars.D1_ALERT_FROM }}
+          D1_ALERT_TO: ${{ secrets.D1_ALERT_TO || vars.D1_ALERT_TO }}
+          D1_ANALYTICS_TOKEN: ${{ secrets.D1_ANALYTICS_TOKEN }}
         run: |
           if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
             echo "::error::Set CLOUDFLARE_API_TOKEN in the production environment."
@@ -89,12 +93,21 @@ jobs:
           trap 'rm -rf "$production_secrets_dir"' EXIT
           market_secrets=()
           web_secrets=()
-          if [[ -n "$MARKET_DATA_VAULT_KEY" ]]; then
-            jq -n '{MARKET_DATA_VAULT_KEY: env.MARKET_DATA_VAULT_KEY}' > "$production_secrets_dir/market.json"
+          if [[ -n "$RESEND_API_KEY$D1_ALERT_FROM$D1_ALERT_TO$D1_ANALYTICS_TOKEN" ]]; then
+            if [[ -z "$RESEND_API_KEY" || -z "$D1_ALERT_FROM" || -z "$D1_ALERT_TO" || -z "$D1_ANALYTICS_TOKEN" ]]; then
+              echo "::error::D1 email requires RESEND_API_KEY, D1_ALERT_FROM, D1_ALERT_TO and D1_ANALYTICS_TOKEN."
+              exit 1
+            fi
+          fi
+          if [[ -n "$MARKET_DATA_VAULT_KEY" || -n "$RESEND_API_KEY" ]]; then
+            jq -n '{MARKET_DATA_VAULT_KEY: env.MARKET_DATA_VAULT_KEY, RESEND_API_KEY: env.RESEND_API_KEY,
+              D1_ALERT_FROM: env.D1_ALERT_FROM, D1_ALERT_TO: env.D1_ALERT_TO, D1_ANALYTICS_TOKEN: env.D1_ANALYTICS_TOKEN}
+              | with_entries(select(.value != ""))' > "$production_secrets_dir/market.json"
             market_secrets=(--secrets-file "$production_secrets_dir/market.json")
           fi
-          if [[ -n "$MARKET_DATA_VAULT_KEY" || -n "$AUTH_SETUP_KEY" ]]; then
-            jq -n '{MARKET_DATA_VAULT_KEY: env.MARKET_DATA_VAULT_KEY, AUTH_SETUP_KEY: env.AUTH_SETUP_KEY}
+          if [[ -n "$MARKET_DATA_VAULT_KEY" || -n "$AUTH_SETUP_KEY" || -n "$RESEND_API_KEY" ]]; then
+            jq -n '{MARKET_DATA_VAULT_KEY: env.MARKET_DATA_VAULT_KEY, AUTH_SETUP_KEY: env.AUTH_SETUP_KEY,
+              RESEND_API_KEY: env.RESEND_API_KEY, D1_ALERT_FROM: env.D1_ALERT_FROM, D1_ALERT_TO: env.D1_ALERT_TO}
               | with_entries(select(.value != ""))' > "$production_secrets_dir/web.json"
             web_secrets=(--secrets-file "$production_secrets_dir/web.json")
           fi

@@ -78,11 +78,13 @@
 		day: 'numeric',
 		weekday: 'short'
 	});
-	const updateTime = new Intl.DateTimeFormat('ja-JP', {
+	const updateTimestamp = new Intl.DateTimeFormat('ja-JP', {
 		timeZone: 'Asia/Tokyo',
+		month: 'numeric',
+		day: 'numeric',
 		hour: '2-digit',
 		minute: '2-digit',
-		hour12: false
+		hourCycle: 'h23'
 	});
 	const numbers = new Intl.NumberFormat('ja-JP');
 
@@ -110,7 +112,9 @@
 			case 'closed':
 				return '休場・取引時間外';
 			case 'delayed':
-				return report.expectedSession ? `${report.expectedSession} の更新待ち` : '更新遅延';
+				return report.expectedSession
+					? `${exchangeDate.format(Date.parse(report.expectedSession))} の更新待ち`
+					: '更新遅延';
 			default:
 				return null;
 		}
@@ -142,6 +146,14 @@
 
 {#snippet flag(country: InsightsMarket)}
 	<span class={['flag', country === 'US' && 'flag-us']} aria-hidden="true"><i></i></span>
+{/snippet}
+
+{#snippet collectionDate(session: string)}
+	<time datetime={session}>{exchangeDate.format(Date.parse(session))}</time>
+{/snippet}
+
+{#snippet collectionTime(at: number)}
+	<time datetime={new Date(at).toISOString()}>{updateTimestamp.format(at)}</time>
 {/snippet}
 
 <div class="today-page">
@@ -214,9 +226,7 @@
 							{@render flag(country)}
 							<h2 id={`market-${country}`}>{marketName(country)}市場</h2>
 							{#if report.session}
-								<time datetime={report.session}
-									>{exchangeDate.format(Date.parse(report.session))}</time
-								>
+								<span class="market-session">取引日 {@render collectionDate(report.session)}</span>
 							{/if}
 						</div>
 						{#if !data.renewal}<p class="market-story">{story(report)}</p>{/if}
@@ -249,14 +259,14 @@
 								<div class="market-scope">
 									<span>集計範囲</span><strong>取り込み済み銘柄</strong>
 								</div>
-							{:else if benchmarkChange !== null}
+							{:else}
 								<div>
 									<span>{report.benchmark?.name ?? (country === 'JP' ? 'TOPIX' : 'S&P 500')}</span>
 									<strong
 										class:positive={(benchmarkChange ?? 0) > 0}
 										class:negative={(benchmarkChange ?? 0) < 0}
 									>
-										{formatChange(benchmarkChange)}
+										{benchmarkChange === null ? '—' : formatChange(benchmarkChange)}
 									</strong>
 								</div>
 							{/if}
@@ -312,10 +322,10 @@
 	<div class="market-caption">
 		{#if data.updatedAt}
 			<p>
-				<Icon name="clock" size={15} /> <span>更新（日本時間）</span>
+				<Icon name="clock" size={15} /> <span>集計基準（日本時間）</span>
 				{#each reports as report (report.market)}
 					{#if report.cutoff}<time datetime={report.cutoff}
-							>{marketName(report.market)} {updateTime.format(Date.parse(report.cutoff))}</time
+							>{marketName(report.market)} {updateTimestamp.format(Date.parse(report.cutoff))}</time
 						>{/if}
 				{/each}
 			</p>
@@ -333,22 +343,59 @@
 				<h2 id="collection-status-heading">運用情報・収集状況</h2>
 			</header>
 			<div class="panel-body">
+				<section class="collection-progress" aria-labelledby="collection-heading">
+					<h3 id="collection-heading">日足データの取得状況</h3>
+					{#each reports as { market: country } (country)}
+						{@const jp = country === 'JP' ? data.jpHistory : null}
+						{@const us = country === 'US' ? data.usUniverse : null}
+						{@const completed = jp?.completed ?? us?.completeCount}
+						{@const total = jp?.total ?? us?.expectedCount}
+						<div>
+							<strong id={`collection-${country}`}>{marketName(country)}株</strong>
+							{#if completed !== undefined && total !== undefined}
+								<strong
+									>{numbers.format(completed)} / {numbers.format(total)}
+									{jp ? '取引日' : '銘柄'}</strong
+								>
+								<small class="collection-target">
+									{#if jp}
+										日足履歴 {@render collectionDate(jp.from)} 〜 {@render collectionDate(jp.to)}
+									{:else if us}
+										確定日足 {@render collectionDate(us.session)}
+									{/if}
+								</small>
+								<progress
+									aria-labelledby={`collection-${country}`}
+									max={total || 1}
+									value={completed}
+								></progress>
+								{#if us?.failedCount}
+									<small>要確認 {numbers.format(us.failedCount)} 銘柄</small>
+								{:else if jp?.status === 'paused'}
+									<small
+										><a class="text-link" href={resolve('/market-data/backfill')}
+											>履歴の収集設定を確認</a
+										></small
+									>
+								{/if}
+							{:else}
+								<small class="collection-target muted">表示できる取得状況はありません。</small>
+							{/if}
+						</div>
+					{/each}
+				</section>
 				{#if data.usLiveEnabled && market !== 'JP'}
 					<section class="collection-progress" aria-labelledby="us-live-heading">
 						<h3 id="us-live-heading">米国株・取引中の遅延株価</h3>
 						{#if data.usLive}
 							<div>
-								<span>{data.usLive.session} 取引分</span>
+								<span>取引日 {@render collectionDate(data.usLive.session)}</span>
 								<strong>{numbers.format(data.usLive.quoteCount)} 銘柄</strong>
-								<small
-									>株価時刻 <time datetime={new Date(data.usLive.quoteTimestamp).toISOString()}
-										>{updateTime.format(data.usLive.quoteTimestamp)}</time
-									>（日本時間）</small
+								<small class="collection-target"
+									>株価時刻 {@render collectionTime(data.usLive.quoteTimestamp)}（日本時間）</small
 								>
-								<small
-									>取得時刻 <time datetime={new Date(data.usLive.observedAt).toISOString()}
-										>{updateTime.format(data.usLive.observedAt)}</time
-									></small
+								<small class="collection-target"
+									>取得時刻 {@render collectionTime(data.usLive.observedAt)}（日本時間）</small
 								>
 							</div>
 							<div>
@@ -362,51 +409,6 @@
 							<p>米国の通常取引時間中に15分おきに取得します。</p>
 						{/if}
 					</section>
-				{/if}
-				{#if data.usUniverse || data.jpHistory}
-					<section class="collection-progress" aria-labelledby="collection-heading">
-						<h3 id="collection-heading">データ収集</h3>
-						{#if data.usUniverse}
-							<div>
-								<label for="us-progress">米国株・{data.usUniverse.session}</label>
-								<strong
-									>{data.usUniverse.completeCount.toLocaleString('ja-JP')} / {data.usUniverse.expectedCount.toLocaleString(
-										'ja-JP'
-									)} 銘柄</strong
-								>
-								<progress
-									id="us-progress"
-									max={data.usUniverse.expectedCount || 1}
-									value={data.usUniverse.completeCount}
-								></progress>
-								{#if data.usUniverse.failedCount}<small
-										>要確認 {data.usUniverse.failedCount.toLocaleString('ja-JP')} 銘柄</small
-									>{/if}
-							</div>
-						{/if}
-						{#if data.jpHistory}
-							<div>
-								<label for="jp-progress">日本株・日足の履歴</label>
-								<strong
-									>{data.jpHistory.completed.toLocaleString('ja-JP')} / {data.jpHistory.total.toLocaleString(
-										'ja-JP'
-									)} 取引日</strong
-								>
-								<progress
-									id="jp-progress"
-									max={data.jpHistory.total || 1}
-									value={data.jpHistory.completed}
-								></progress>
-								{#if data.jpHistory.status === 'paused'}<small
-										><a class="text-link" href={resolve('/market-data/backfill')}
-											>履歴の収集設定を確認</a
-										></small
-									>{/if}
-							</div>
-						{/if}
-					</section>
-				{:else if !data.usLiveEnabled || market === 'JP'}
-					<p class="collection-progress muted">表示できる収集の進捗情報はありません。</p>
 				{/if}
 				<details class="owner-publish" open={Boolean(actionStatus)}>
 					<summary>所有者向け: 市場データの更新</summary>
@@ -703,7 +705,7 @@
 		font-weight: 790;
 		white-space: nowrap;
 	}
-	.market-identity time {
+	.market-session {
 		color: var(--muted);
 		font-size: 12px;
 		white-space: nowrap;
@@ -1012,8 +1014,11 @@
 		align-items: center;
 		margin-top: 12px;
 	}
+	.collection-target,
 	.collection-progress progress {
 		grid-column: 1 / -1;
+	}
+	.collection-progress progress {
 		width: 100%;
 		accent-color: var(--positive);
 	}
@@ -1046,7 +1051,7 @@
 		.market-hero {
 			padding: 12px;
 		}
-		.market-identity time {
+		.market-session {
 			width: 100%;
 		}
 	}

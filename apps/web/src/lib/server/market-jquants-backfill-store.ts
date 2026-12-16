@@ -402,6 +402,18 @@ export class JQuantsBackfillStore {
 			.first<JQuantsBackfillRun>();
 	}
 
+	// The market header only needs the cursor, not the three per-date status totals.
+	currentProgress(mode: MarketDailyScanMode) {
+		return this.db
+			.prepare(
+				`SELECT r.status,r.cursor,r.session_count AS sessionCount,p.from_session AS "from",p.to_session AS "to"
+			FROM market_jquants_backfill_runs r JOIN market_jquants_backfill_previews p USING (preview_id)
+			WHERE r.mode=? ORDER BY r.status IN ${open} DESC,r.created_at DESC,r.rowid DESC LIMIT 1`
+			)
+			.bind(mode)
+			.first<Pick<JQuantsBackfillRun, 'status' | 'cursor' | 'sessionCount' | 'from' | 'to'>>();
+	}
+
 	current(mode?: MarketDailyScanMode): Promise<JQuantsBackfillRun | null> {
 		return this.db
 			.prepare(

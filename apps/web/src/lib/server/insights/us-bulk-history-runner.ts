@@ -188,10 +188,12 @@ export async function advanceUsBulkHistory(
 	env: UsBulkHistoryEnv,
 	{
 		stableSecurityId,
+		initialJob,
 		requestFetch = globalThis.fetch,
 		now = Date.now()
 	}: {
 		stableSecurityId: StableSecurityId;
+		initialJob?: Awaited<ReturnType<UsUniverseStore['getJob']>>;
 		requestFetch?: typeof fetch;
 		now?: number;
 	}
@@ -347,7 +349,7 @@ export async function advanceUsBulkHistory(
 		};
 	}
 
-	let job = await universe.getJob(anchor);
+	let job = initialJob?.session === anchor ? initialJob : await universe.getJob(anchor);
 	if (job?.status === 'complete')
 		return { ...resultFromJob(job), done: true, shouldContinue: false };
 	if (job?.status === 'failed') return { ...resultFromJob(job), done: true, shouldContinue: false };

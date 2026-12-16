@@ -1,4 +1,5 @@
 import type { Workbench } from './lib/server/workbench.ts';
+import type { D1EmailBindings } from './lib/server/d1-email.ts';
 import type { Locale, Theme } from './lib/server/preferences.ts';
 import type { AuthBindings } from './lib/server/auth.ts';
 import type { MarketBudgetConfig } from './lib/server/market-budget.ts';
@@ -24,8 +25,10 @@ declare global {
 		interface Platform {
 			ctx?: ExecutionContext;
 			env: Cloudflare.Env &
+				D1EmailBindings &
 				AuthBindings &
 				MarketBudgetConfig & {
+					D1_USAGE?: AnalyticsEngineDataset;
 					INSIGHTS_MODE?: string;
 					RENEWAL_HOME?: string;
 					RENEWAL_JOBS?: string;

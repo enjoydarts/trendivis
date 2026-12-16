@@ -170,8 +170,7 @@ async function advanceBulkUsDay(input: {
 					securityId: await stableSecurityId(item.identity)
 				}))
 			);
-			await store.ensureJob(session, roster, new Date(now).toISOString(), now);
-			job = await store.getJob(session);
+			job = await store.ensureJob(session, roster, new Date(now).toISOString(), now);
 		} catch (error) {
 			if (reservation) await budget.settle(reservation, listingsCall);
 			throw error;
@@ -474,27 +473,29 @@ export async function advanceUsUniverse(
 	now = Date.now()
 ): Promise<UsUniverseAdvanceResult> {
 	const store = new UsUniverseStore(env.DB, env.HISTORY);
-	let job = await store.getOldestActiveJob();
-	const session = job?.session ?? targetSession;
+	const session = (await store.getOldestActiveSession()) ?? targetSession;
 	if (!isProviderSession(session))
 		return { session, done: true, shouldContinue: false, status: 'blocked' };
-	if (!job) {
-		job = await store.getJob(session);
-		if (job?.status === 'complete')
-			return {
-				session,
-				done: true,
-				shouldContinue: false,
-				status: 'complete',
-				completeCount: job.completeCount,
-				expectedCount: job.expectedCount
-			};
-	}
 	const bulkHistoryEnabled =
 		env.INSIGHTS_EODHD_MODE === 'bulk' && env.INSIGHTS_US_BULK_HISTORY_MODE === 'enabled';
+	let job = await store.getJob(session);
+	if (job?.status === 'complete')
+		return {
+			session,
+			done: true,
+			shouldContinue: false,
+			status: 'complete',
+			completeCount: job.completeCount,
+			expectedCount: job.expectedCount
+		};
 	if (bulkHistoryEnabled) {
 		if (job && (await hasUsBulkHistoryPlan(env.DB, job.session))) {
-			return advanceUsBulkHistory(job.session, env, { stableSecurityId, requestFetch, now });
+			return advanceUsBulkHistory(job.session, env, {
+				stableSecurityId,
+				requestFetch,
+				now,
+				initialJob: job
+			});
 		}
 		if (job?.status === 'running') {
 			const priorSessions = await store.listCompleteSessions(1, job.session);
@@ -632,8 +633,7 @@ export async function advanceUsUniverse(
 			const schedule = exchangeSessions('US', from, session, env.calendarYears);
 			if (!schedule?.length || schedule.at(-1)?.date !== session)
 				throw new Error('Session is not a verified US market close');
-			await store.ensureJob(session, roster, new Date(now).toISOString(), now);
-			job = await store.getJob(session);
+			job = await store.ensureJob(session, roster, new Date(now).toISOString(), now);
 		} catch {
 			await budget.settle(reservation, attempted);
 			return { session, done: true, shouldContinue: false, status: 'failed' };

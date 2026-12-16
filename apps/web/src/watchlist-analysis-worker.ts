@@ -1,4 +1,5 @@
 import { configuredAuthOrigin } from './lib/server/auth.ts';
+import { withD1Usage } from './lib/server/d1-usage.ts';
 import { scheduledScanDate } from './lib/server/market-scan-schedule.ts';
 import { loadMarketVaultKey } from './lib/server/market-vault.ts';
 import { PrivateWatchlistAvailability } from './lib/server/v03/private-watchlist-availability.ts';
@@ -16,6 +17,7 @@ interface WatchlistAnalysisMessage {
 }
 
 type WatchlistAnalysisEnv = Pick<Cloudflare.Env, 'DB' | 'HISTORY'> & {
+	D1_USAGE?: AnalyticsEngineDataset;
 	WATCHLIST_ANALYSIS_MODE?: string;
 	WATCHLIST_OUTCOMES_MODE?: string;
 	WATCHLIST_ALERTS_MODE?: string;
@@ -45,7 +47,7 @@ function readJobId(body: unknown): string | null {
 
 export function createWatchlistAnalysisWorker(options: { now?: () => number } = {}) {
 	const now = options.now ?? Date.now;
-	return {
+	const worker = {
 		async scheduled(controller, env) {
 			const outcome =
 				env.WATCHLIST_OUTCOMES_MODE === 'enabled'
@@ -133,6 +135,16 @@ export function createWatchlistAnalysisWorker(options: { now?: () => number } = 
 					message.retry();
 				}
 			}
+		}
+	} satisfies ExportedHandler<WatchlistAnalysisEnv, unknown>;
+	return {
+		scheduled(controller, env) {
+			return withD1Usage(env, 'watchlist.cron', (bindings) =>
+				worker.scheduled(controller, bindings)
+			);
+		},
+		queue(batch, env) {
+			return withD1Usage(env, 'watchlist.queue', (bindings) => worker.queue(batch, bindings));
 		}
 	} satisfies ExportedHandler<WatchlistAnalysisEnv, unknown>;
 }

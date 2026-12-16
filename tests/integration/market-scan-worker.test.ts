@@ -36,6 +36,7 @@ before(async () => {
 		'059_market_jquants_backfill.sql',
 		'061_market_daily_recovery.sql',
 		'065_insights_us_universe.sql',
+		'088_us_universe_claim_queue.sql',
 		'068_exchange_calendar_years.sql'
 	]) {
 		const sql = await readFile(new URL(`../../migrations/${migration}`, import.meta.url), 'utf8');

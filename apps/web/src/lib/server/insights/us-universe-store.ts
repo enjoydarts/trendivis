@@ -250,19 +250,30 @@ export class UsUniverseStore {
 
 	/** Atomic lease claim; expired active rows can be reclaimed after worker loss. */
 	async claimNext(session: string, ownerToken: string, now = Date.now(), leaseMs = 120_000) {
-		const candidate = await this.db
+		return this.db
 			.prepare(
-				`UPDATE insights_us_universe_symbols SET status='active',
-			attempts=attempts+1, claim_token=?, lease_until=?, updated_at=?, last_error_code=NULL
-			WHERE session_date=? AND symbol=(SELECT symbol FROM insights_us_universe_symbols
-			WHERE session_date=? AND ((status='queued' AND (retry_after IS NULL OR retry_after <= ?)) OR (status='active' AND lease_until < ?))
-				ORDER BY attempts,symbol LIMIT 1)
-			AND ((status='queued' AND (retry_after IS NULL OR retry_after <= ?)) OR (status='active' AND lease_until < ?))
+				`UPDATE insights_us_universe_symbols SET status='active', attempts=attempts+1,
+				claim_token=?, lease_until=?, updated_at=?, last_error_code=NULL
+			WHERE session_date=? AND symbol=(
+				SELECT symbol FROM (
+					SELECT * FROM (
+						SELECT symbol,attempts FROM insights_us_universe_symbols INDEXED BY insights_us_universe_queued_claim
+						WHERE session_date=? AND status='queued' AND (retry_after IS NULL OR retry_after <= ?)
+						ORDER BY attempts,symbol LIMIT 1
+					)
+					UNION ALL
+					SELECT * FROM (
+						SELECT symbol,attempts FROM insights_us_universe_symbols INDEXED BY insights_us_universe_claim
+						WHERE session_date=? AND status='active' AND lease_until < ?
+						ORDER BY attempts,symbol LIMIT 1
+					)
+				) ORDER BY attempts,symbol LIMIT 1
+			) AND ((status='queued' AND (retry_after IS NULL OR retry_after <= ?)) OR
+			 (status='active' AND lease_until < ?))
 			RETURNING symbol,name,venue,identity,security_id AS securityId,asset,etf_venue AS etfVenue,attempts`
 			)
-			.bind(ownerToken, now + leaseMs, now, session, session, now, now, now, now)
+			.bind(ownerToken, now + leaseMs, now, session, session, now, session, now, now, now)
 			.first<UsUniverseListing & { attempts: number }>();
-		return candidate;
 	}
 
 	async completeSymbol(
@@ -342,57 +353,45 @@ export class UsUniverseStore {
 		await this.history.put(batchKey, await compressUsCapture(encoder.encode(batchJson)), {
 			httpMetadata: { contentType: 'application/gzip' }
 		});
-		const leasePairs = JSON.stringify(
-			items.map(({ listing, token }) => ({ symbol: listing.symbol, token }))
+		const completionJson = JSON.stringify(
+			captures.map(({ item, objectKey }) => [
+				item.listing.symbol,
+				item.token,
+				item.hasData ? 1 : 0,
+				objectKey
+			])
 		);
-		const statements = [
+		// Materialize the token-matched rows once. The uncorrelated count guards the
+		// entire update, so a single stale token leaves every claim untouched.
+		const [completed] = await this.db.batch([
+			this.db
+				.prepare(
+					`WITH claimed AS MATERIALIZED (
+						SELECT s.rowid AS id, json_extract(e.value,'$[2]') AS has_data,
+							json_extract(e.value,'$[3]') AS object_key
+						FROM json_each(?) e CROSS JOIN insights_us_universe_symbols s
+						WHERE s.session_date=? AND s.symbol=json_extract(e.value,'$[0]')
+							AND s.status='active' AND s.claim_token=json_extract(e.value,'$[1]')
+					)
+					UPDATE insights_us_universe_symbols AS s
+					SET status='complete',has_data=claimed.has_data,raw_object_key=claimed.object_key,
+						recent_json=NULL,recent_batch_id=?,claim_token=NULL,lease_until=NULL,updated_at=?
+					FROM claimed
+					WHERE s.rowid=claimed.id AND (SELECT COUNT(*) FROM claimed)=?`
+				)
+				.bind(completionJson, session, batchId, now, items.length),
 			this.db
 				.prepare(
 					`INSERT OR IGNORE INTO insights_us_universe_recent_batches(session_date,batch_id,object_key,created_at)
-			 SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM insights_us_universe_symbols
-			 s JOIN json_each(?) e ON s.symbol=json_extract(e.value,'$.symbol')
-			 AND s.claim_token=json_extract(e.value,'$.token')
-			 WHERE s.session_date=? AND s.status='active')=?`
+					SELECT ?,?,?,? WHERE EXISTS (
+						SELECT 1 FROM insights_us_universe_symbols
+						WHERE session_date=? AND recent_batch_id=?
+					)`
 				)
-				.bind(session, batchId, batchKey, now, leasePairs, session, items.length)
-		];
-		for (const { item, objectKey } of captures) {
-			statements.push(
-				this.db
-					.prepare(
-						`UPDATE insights_us_universe_symbols SET status='complete',has_data=?,raw_object_key=?,recent_json=NULL,
-				recent_batch_id=?,claim_token=NULL,lease_until=NULL,updated_at=?
-				WHERE session_date=? AND symbol=? AND status='active' AND claim_token=?
-							AND EXISTS(SELECT 1 FROM insights_us_universe_recent_batches WHERE session_date=? AND batch_id=?)
-							AND (SELECT COUNT(*) FROM insights_us_universe_symbols s
-							JOIN json_each(?) e ON s.symbol=json_extract(e.value,'$.symbol')
-							AND ((s.status='active' AND s.claim_token=json_extract(e.value,'$.token')) OR (s.recent_batch_id=? AND s.status='complete'))
-							WHERE s.session_date=?)=?`
-					)
-					.bind(
-						item.hasData ? 1 : 0,
-						objectKey,
-						batchId,
-						now,
-						session,
-						item.listing.symbol,
-						item.token,
-						session,
-						batchId,
-						leasePairs,
-						batchId,
-						session,
-						items.length
-					)
-			);
-		}
-		statements.push(this.jobRefreshStatement(session, now));
-		const result = await this.db.batch(statements);
-		const registered = (result[0]?.meta.changes ?? 0) > 0;
-		const completed = result
-			.slice(1, -1)
-			.reduce((total, item) => total + (item.meta.changes ?? 0), 0);
-		return registered && completed === items.length;
+				.bind(session, batchId, batchKey, now, session, batchId),
+			this.jobRefreshStatement(session, now)
+		]);
+		return completed?.meta.changes === items.length;
 	}
 
 	async failSymbol(
@@ -403,7 +402,7 @@ export class UsUniverseStore {
 		retryable: boolean,
 		now = Date.now()
 	) {
-		await this.db
+		const fail = this.db
 			.prepare(
 				`UPDATE insights_us_universe_symbols SET status=?,last_error_code=?,claim_token=NULL,
 			lease_until=NULL,retry_after=CASE WHEN ? THEN ? + MIN(3600000, 5000 * (1 << MIN(attempts,8))) ELSE NULL END,
@@ -418,9 +417,8 @@ export class UsUniverseStore {
 				session,
 				symbol,
 				ownerToken
-			)
-			.run();
-		await this.refreshJob(session, now);
+			);
+		await this.db.batch([fail, this.jobRefreshStatement(session, now)]);
 	}
 
 	async getProgress(session: string) {
@@ -443,14 +441,19 @@ export class UsUniverseStore {
 	}
 
 	/** Oldest not-yet-complete capture, including terminally failed work for retry. */
-	async getOldestActiveJob(): Promise<UsUniverseJob | null> {
+	async getOldestActiveSession(): Promise<string | null> {
 		const row = await this.db
 			.prepare(
 				`SELECT session_date FROM insights_us_universe_jobs
-			WHERE status!='complete' ORDER BY session_date LIMIT 1`
+			WHERE status IN ('running','failed') ORDER BY session_date LIMIT 1`
 			)
 			.first<{ session_date: string }>();
-		return row ? this.getJob(row.session_date) : null;
+		return row?.session_date ?? null;
+	}
+
+	async getOldestActiveJob(): Promise<UsUniverseJob | null> {
+		const session = await this.getOldestActiveSession();
+		return session ? this.getJob(session) : null;
 	}
 
 	async getRoster(session: string): Promise<UsUniverseListing[]> {
@@ -678,31 +681,46 @@ export class UsUniverseStore {
 
 	/** Explicitly reopen terminal failures after an operator or caller decides to retry. */
 	async retryFailed(session: string, now = Date.now()) {
-		await this.db
+		const retry = this.db
 			.prepare(
 				`UPDATE insights_us_universe_symbols SET status='queued',attempts=0,last_error_code=NULL,retry_after=NULL,updated_at=?
 			WHERE session_date=? AND status='failed'`
 			)
-			.bind(now, session)
-			.run();
-		await this.refreshJob(session, now);
+			.bind(now, session);
+		await this.db.batch([retry, this.jobRefreshStatement(session, now)]);
 	}
 
 	async getJob(session: string): Promise<UsUniverseJob | null> {
+		// The roster is frozen atomically. Probe a small prefix of completed rows
+		// so polling a new job need not count the entire queue. Once the probe
+		// fills, count the shrinking queue instead. All counts share one snapshot.
 		const row = await this.db
 			.prepare(
-				`SELECT j.session_date AS session,j.status,j.cutoff,j.completed_at AS completedAt,
-			j.expected_count AS expectedCount,
-			SUM(CASE WHEN s.status='complete' THEN 1 ELSE 0 END) AS completeCount,
-			SUM(CASE WHEN s.status='failed' THEN 1 ELSE 0 END) AS failedCount,
-			SUM(CASE WHEN s.status='active' THEN 1 ELSE 0 END) AS activeCount,
-			SUM(CASE WHEN s.status='queued' THEN 1 ELSE 0 END) AS queuedCount
-			FROM insights_us_universe_jobs j LEFT JOIN insights_us_universe_symbols s ON s.session_date=j.session_date
-			WHERE j.session_date=? GROUP BY j.session_date`
+				`WITH progress AS MATERIALIZED (
+					SELECT session_date AS session,status,cutoff,completed_at AS completedAt,expected_count AS expectedCount,
+						CASE WHEN status='complete' THEN 0 ELSE (
+							SELECT COUNT(*) FROM insights_us_universe_symbols INDEXED BY insights_us_universe_claim
+							WHERE session_date=?1 AND status='failed') END AS failedCount,
+						CASE WHEN status='complete' THEN 0 ELSE (
+							SELECT COUNT(*) FROM insights_us_universe_symbols INDEXED BY insights_us_universe_claim
+							WHERE session_date=?1 AND status='active') END AS activeCount,
+						CASE WHEN status='complete' THEN 0 ELSE (
+							SELECT COUNT(*) FROM (SELECT 1 FROM insights_us_universe_symbols INDEXED BY insights_us_universe_claim
+								WHERE session_date=?1 AND status='complete' LIMIT 128)) END AS completedPrefix
+					FROM insights_us_universe_jobs WHERE session_date=?1
+				)
+				SELECT session,status,cutoff,completedAt,expectedCount,failedCount,activeCount,
+					CASE WHEN status='complete' THEN 0
+						WHEN completedPrefix<128 THEN expectedCount-failedCount-activeCount-completedPrefix
+						ELSE (SELECT COUNT(*) FROM insights_us_universe_symbols INDEXED BY insights_us_universe_claim
+							WHERE session_date=?1 AND status='queued') END AS queuedCount
+				FROM progress`
 			)
 			.bind(session)
-			.first<UsUniverseJob>();
-		return row;
+			.first<Omit<UsUniverseJob, 'completeCount'>>();
+		if (!row) return null;
+		const completeCount = row.expectedCount - row.failedCount - row.activeCount - row.queuedCount;
+		return { ...row, completeCount };
 	}
 
 	async listCompleteSessions(limit = 50, before?: string) {
@@ -942,15 +960,21 @@ export class UsUniverseStore {
 	private jobRefreshStatement(session: string, now: number) {
 		return this.db
 			.prepare(
-				`UPDATE insights_us_universe_jobs SET
-			status=CASE WHEN (SELECT COUNT(*) FROM insights_us_universe_symbols WHERE session_date=? AND status='complete')=expected_count
-				THEN 'complete'
-				WHEN EXISTS(SELECT 1 FROM insights_us_universe_symbols WHERE session_date=? AND status IN ('queued','active')) THEN 'running'
-				ELSE 'failed' END,
-			completed_at=CASE WHEN (SELECT COUNT(*) FROM insights_us_universe_symbols WHERE session_date=? AND status='complete')=expected_count THEN COALESCE(completed_at,?) ELSE NULL END,
-			updated_at=? WHERE session_date=?`
+				`WITH next AS MATERIALIZED (
+					SELECT CASE
+						WHEN EXISTS(SELECT 1 FROM insights_us_universe_symbols INDEXED BY insights_us_universe_claim
+							WHERE session_date=?1 AND status IN ('queued','active')) THEN 'running'
+						WHEN (SELECT COUNT(*) FROM insights_us_universe_symbols INDEXED BY insights_us_universe_claim
+							WHERE session_date=?1 AND status='complete')=expected_count THEN 'complete'
+						ELSE 'failed' END AS state
+					FROM insights_us_universe_jobs WHERE session_date=?1
+				)
+				UPDATE insights_us_universe_jobs
+				SET status=next.state, updated_at=?2,
+					completed_at=CASE WHEN next.state='complete' THEN COALESCE(completed_at,?2) ELSE NULL END
+				FROM next WHERE session_date=?1 AND status<>next.state`
 			)
-			.bind(session, session, session, now, now, session);
+			.bind(session, now);
 	}
 }
 

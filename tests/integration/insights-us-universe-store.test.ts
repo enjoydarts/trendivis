@@ -35,6 +35,7 @@ before(async () => {
 		'070_insights_snapshot_catalogs.sql',
 		'071_insights_snapshot_security_catalog.sql',
 		'065_insights_us_universe.sql',
+		'088_us_universe_claim_queue.sql',
 		'067_insights_us_history_index.sql',
 		'077_insights_us_etfs.sql',
 		'078_us_etf_backfill.sql',
@@ -307,15 +308,132 @@ test('commits a bounded US completion batch only when every claim is still valid
 		false
 	);
 	assert.equal((await store.getJob(session))?.completeCount, 0);
+	const [firstCompletion, concurrentCompletion] = await Promise.all([
+		store.completeBatch(session, [makeItem(0, 'batch-worker'), makeItem(1, 'batch-worker')]),
+		store.completeBatch(session, [makeItem(0, 'batch-worker'), makeItem(1, 'batch-worker')])
+	]);
+	assert.equal([firstCompletion, concurrentCompletion].filter(Boolean).length, 1);
 	assert.equal(
 		await store.completeBatch(session, [makeItem(0, 'batch-worker'), makeItem(1, 'batch-worker')]),
-		true
+		false
 	);
 	assert.equal((await store.getJob(session))?.completeCount, 2);
 	assert.deepEqual(
 		(await store.listRecentRows(session)).map(({ bars }) => bars[0]?.close),
 		[100, 101]
 	);
+});
+
+test('claim ordering considers eligible queued and expired leases, excluding retry delays and live leases', async () => {
+	const session = '2026-12-13';
+	const roster: UsUniverseListing[] = ['AAA', 'BBB', 'CCC', 'DDD'].map((symbol) => ({
+		symbol,
+		name: symbol,
+		venue: 'NYSE',
+		identity: symbol,
+		securityId: symbol
+	}));
+	await store.ensureJob(session, roster, `${session}T22:00:00.000Z`);
+	const now = Date.parse(`${session}T23:00:00.000Z`);
+	const a = await store.claimNext(session, 'old-a', now - 5_000, 1_000);
+	const b = await store.claimNext(session, 'old-b', now - 4_000, 1_000);
+	assert.deepEqual([a?.symbol, b?.symbol], ['AAA', 'BBB']);
+	await db
+		.prepare(
+			"UPDATE insights_us_universe_symbols SET attempts=0, status='queued', claim_token=NULL, lease_until=NULL WHERE session_date=? AND symbol='CCC'"
+		)
+		.bind(session)
+		.run();
+	await db
+		.prepare(
+			"UPDATE insights_us_universe_symbols SET retry_after=?, attempts=0 WHERE session_date=? AND symbol='CCC'"
+		)
+		.bind(now + 10_000, session)
+		.run();
+	await db
+		.prepare(
+			"UPDATE insights_us_universe_symbols SET status='active', lease_until=?, attempts=0 WHERE session_date=? AND symbol='DDD'"
+		)
+		.bind(now, session)
+		.run();
+	assert.equal((await store.claimNext(session, 'worker', now))?.symbol, 'AAA');
+	assert.equal((await store.claimNext(session, 'worker2', now))?.symbol, 'BBB');
+	assert.equal(await store.claimNext(session, 'worker3', now), null);
+	assert.equal((await store.claimNext(session, 'worker4', now + 10_001))?.symbol, 'CCC');
+});
+
+test('claim permits queued retries at the due time and requires strictly expired leases', async () => {
+	const session = '2026-12-14';
+	const roster: UsUniverseListing[] = ['LEASED', 'RETRY'].map((symbol) => ({
+		symbol,
+		name: symbol,
+		venue: 'NYSE',
+		identity: symbol,
+		securityId: symbol
+	}));
+	await store.ensureJob(session, roster, `${session}T22:00:00.000Z`);
+	const now = Date.parse(`${session}T23:00:00.000Z`);
+	await db
+		.prepare(
+			"UPDATE insights_us_universe_symbols SET status='active', claim_token='lease', lease_until=? WHERE session_date=? AND symbol='LEASED'"
+		)
+		.bind(now, session)
+		.run();
+	await db
+		.prepare(
+			"UPDATE insights_us_universe_symbols SET retry_after=? WHERE session_date=? AND symbol='RETRY'"
+		)
+		.bind(now, session)
+		.run();
+	assert.equal((await store.claimNext(session, 'worker', now))?.symbol, 'RETRY');
+	assert.equal((await store.claimNext(session, 'worker2', now))?.symbol, undefined);
+	assert.equal((await store.claimNext(session, 'worker3', now + 1))?.symbol, 'LEASED');
+});
+
+test('only the lease owner can fail a claim and explicit retry restores the job once', async () => {
+	const session = '2027-02-03';
+	const listing: UsUniverseListing = {
+		symbol: 'ONE',
+		name: 'One',
+		venue: 'NYSE',
+		identity: 'one',
+		securityId: 'one'
+	};
+	await store.ensureJob(session, [listing], session + 'T22:00:00Z', 1);
+	await store.claimNext(session, 'old', 2, 10);
+	assert.equal((await store.claimNext(session, 'new', 13))?.attempts, 2);
+	await store.failSymbol(session, 'old', 'ONE', 'stale', false, 14);
+	assert.equal((await store.getJob(session))?.activeCount, 1);
+	await store.failSymbol(session, 'new', 'ONE', 'provider', false, 15);
+	const failed = await store.getJob(session);
+	assert.equal(failed?.status, 'failed');
+	assert.equal(failed?.failedCount, 1);
+	assert.equal(failed?.completeCount, 0);
+	await store.retryFailed(session, 16);
+	await store.retryFailed(session, 17);
+	const retry = await store.getJob(session);
+	assert.equal(retry?.status, 'running');
+	assert.equal(retry?.queuedCount, 1);
+	assert.equal((await store.claimNext(session, 'final', 18))?.attempts, 1);
+	assert.equal(
+		await store.completeSymbol(
+			session,
+			'final',
+			'ONE',
+			{
+				recentRows: { bars: [], splits: [] },
+				rawBytes: new TextEncoder().encode('{}'),
+				hasData: false
+			},
+			19
+		),
+		true
+	);
+	await store.failSymbol(session, 'new', 'ONE', 'stale', false, 20);
+	const complete = await store.getJob(session);
+	assert.equal(complete?.status, 'complete');
+	assert.equal(complete?.completedAt, 19);
+	assert.equal(complete?.completeCount, 1);
 });
 
 test('reads a decade from immutable dated captures and includes a later initial capture', async () => {

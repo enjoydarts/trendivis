@@ -1,4 +1,5 @@
 import type { Handle } from '@sveltejs/kit';
+import { withD1Usage } from '$lib/server/d1-usage.ts';
 import { apiError, isSameOrigin } from '$lib/server/api.ts';
 import {
 	authCookies,
@@ -40,7 +41,22 @@ const fixtureApiPath =
 	/^\/api\/v1\/(?:analysis|backtests|dashboard|instruments|runs|signals)(?:\/|$)/;
 const fixturePagePath = /^\/(?:analysis|signals)(?:\/|$)/;
 
-export const handle: Handle = async ({ event, resolve }) => {
+export const handle: Handle = async (input) => {
+	const { event } = input;
+	const platform = event.platform;
+	if (!platform?.env.D1_USAGE || !platform.env.DB) return handleRequest(input);
+	return withD1Usage(
+		platform.env,
+		'web',
+		async (env) => {
+			event.platform = { ...platform, env };
+			return handleRequest(input);
+		},
+		platform.ctx
+	);
+};
+
+const handleRequest: Handle = async ({ event, resolve }) => {
 	const { request, url } = event;
 	const api = url.pathname.startsWith('/api/');
 	const deny = (status: number, code: string, message: string) =>

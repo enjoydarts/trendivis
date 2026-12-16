@@ -25,7 +25,10 @@
 		theme: 'light' | 'dark';
 		locale: 'ja' | 'en';
 		mode: 'demo' | 'private' | null;
-		fx: { rate: number; date: string } | null;
+		fx:
+			| { kind: 'daily'; rate: number; date: string }
+			| { kind: 'quote'; rate: number; quoteTimestamp: number; stale: boolean }
+			| null;
 		signedIn: boolean;
 		passkeyEnabled: boolean;
 		workbenchEnabled: boolean;
@@ -40,6 +43,14 @@
 	let desktopInput = $state<HTMLInputElement>();
 	const active = $derived(section === 'companies' ? 'discover' : section);
 	const toolsPage = $derived(isResearchTool(section));
+	const fxTime = new Intl.DateTimeFormat('ja-JP', {
+		timeZone: 'Asia/Tokyo',
+		month: 'numeric',
+		day: 'numeric',
+		hour: '2-digit',
+		minute: '2-digit',
+		hourCycle: 'h23'
+	});
 	const modeLabel = $derived.by(() => {
 		if (section === 'connections' || section === 'passkeys' || section === 'market-data')
 			return null;
@@ -200,14 +211,25 @@
 				</form>
 				<div class="research-header-tools">
 					{#if fx}
-						<span class="header-fx" title={`基準日 ${fx.date}`}>
-							<Icon name="exchange" size={17} /> USD/JPY
-							<strong
-								>{fx.rate.toLocaleString('ja-JP', {
-									minimumFractionDigits: 2,
-									maximumFractionDigits: 4
-								})}</strong
-							>
+						<span class="header-fx" class:fx-quote={fx.kind === 'quote'}>
+							<span>
+								USD/JPY <strong
+									>{fx.rate.toLocaleString('ja-JP', {
+										minimumFractionDigits: 2,
+										maximumFractionDigits: 4
+									})}</strong
+								>
+							</span>
+							{#if fx.kind === 'quote'}
+								<small>
+									{fx.stale ? '最終値' : '遅延'}
+									<time datetime={new Date(fx.quoteTimestamp).toISOString()}>
+										{fxTime.format(fx.quoteTimestamp)} JST
+									</time>
+								</small>
+							{:else}
+								<small>日次終値 <time datetime={fx.date}>{fx.date}</time></small>
+							{/if}
 						</span>
 					{/if}
 					{#if modeLabel}<span class="research-mode">{modeLabel}</span>{/if}
@@ -449,17 +471,20 @@
 		padding: 2px 6px;
 		border-radius: 5px;
 	}
-	.research-header-tools,
-	.header-fx {
+	.research-header-tools {
 		display: flex;
 		align-items: center;
 		gap: 12px;
 		white-space: nowrap;
 	}
 	.header-fx {
-		gap: 8px;
+		display: grid;
+		gap: 0;
 		color: var(--muted);
 		font-size: 13px;
+	}
+	.header-fx small {
+		font-size: 10px;
 	}
 	.header-fx:has(+ .research-mode) {
 		padding-right: 14px;
@@ -539,6 +564,18 @@
 		.research-sidebar,
 		.global-search,
 		.header-fx {
+			display: none;
+		}
+		.header-fx.fx-quote {
+			display: grid;
+			font-size: 11px;
+			padding-right: 0;
+			border-right: 0;
+		}
+		.header-fx strong {
+			font-size: 14px;
+		}
+		.research-header-tools:has(.fx-quote) .research-mode {
 			display: none;
 		}
 		.research-topbar {

@@ -1,4 +1,6 @@
 import { advanceRenewalObservations } from './lib/server/insights/renewal-observations.ts';
+import { withD1Usage } from './lib/server/d1-usage.ts';
+import { checkD1Usage, type D1EmailBindings } from './lib/server/d1-email.ts';
 import { advanceRenewalEditions } from './lib/server/insights/renewal-store.ts';
 import { MarketCaptureWitnesses } from './lib/server/market-capture-witnesses.ts';
 import { runScheduledAnalyses } from './lib/server/ai-market/scheduled.ts';
@@ -29,6 +31,7 @@ import { advanceUsEtfBackfill } from './lib/server/insights/us-etf-backfill-runn
 import { publishCompletedUsUniverse } from './lib/server/insights/us-universe-publish.ts';
 import { collectUsLive } from './lib/server/insights/us-live.ts';
 import { usLiveCron, usLiveSlot } from './lib/server/insights/us-live-schedule.ts';
+import { collectUsdJpy, usdJpyCron } from './lib/server/insights/usd-jpy.ts';
 import {
 	advanceJQuantsBackfill,
 	jquantsBackfillCron,
@@ -52,7 +55,8 @@ type ScanMessage =
 	| TopixBackfillMessage
 	| { session: string };
 
-interface DailyScanEnv extends MarketScanStepEnv, KeyBindings {
+interface DailyScanEnv extends MarketScanStepEnv, KeyBindings, D1EmailBindings {
+	D1_USAGE?: AnalyticsEngineDataset;
 	AI_MARKET_AUTOMATION?: string;
 	calendarYears?: ExchangeCalendarYears;
 	MARKET_SCAN_MODE: string;
@@ -107,8 +111,8 @@ async function publishUsInsights(
 	try {
 		if (env.US_INSIGHTS) {
 			const archive = new UsUniverseStore(env.DB, env.HISTORY);
-			const pending = await archive.getOldestActiveJob();
-			await env.US_INSIGHTS.send({ session: pending?.session ?? session });
+			const pending = await archive.getOldestActiveSession();
+			await env.US_INSIGHTS.send({ session: pending ?? session });
 		}
 	} catch (cause) {
 		console.warn('Automatic US Insights publication failed', {
@@ -345,6 +349,16 @@ const worker = {
 	async scheduled(controller, bindings, execution?: ExecutionContext) {
 		const config = dailyScanConfig(bindings.MARKET_SCAN_MODE);
 		const live = config?.mode === 'live';
+		if (live && bindings.INSIGHTS_MODE === 'private' && controller.cron === usdJpyCron) {
+			const fx = collectUsdJpy(bindings, controller.scheduledTime).catch((cause: unknown) => {
+				console.warn('USD/JPY quote collection failed', {
+					code: cause instanceof ProviderError ? cause.code : 'internal',
+					status: cause instanceof ProviderError ? cause.status : undefined
+				});
+			});
+			if (execution) execution.waitUntil(fx);
+			else await fx;
+		}
 		if (live && controller.cron === '0 16 * * *') {
 			const markets = [...new Set(config.marketList.map(({ exchange }) => exchange))];
 			await refreshExchangeCalendars(bindings, markets, controller.scheduledTime);
@@ -537,4 +551,39 @@ const worker = {
 	}
 } satisfies ExportedHandler<DailyScanEnv, ScanMessage>;
 
-export default worker;
+export default {
+	async scheduled(
+		controller: ScheduledController,
+		env: DailyScanEnv,
+		execution?: ExecutionContext
+	) {
+		if (controller.cron === usLiveCron && env.D1_USAGE) {
+			const check = checkD1Usage(env, controller.scheduledTime).catch(() =>
+				console.warn({ event: 'd1_email_check_failed' })
+			);
+			if (execution) execution.waitUntil(check);
+			else await check;
+		}
+		const workload =
+			controller.cron === '7 16 * * *'
+				? 'backfill.us.etf'
+				: controller.cron === topixBackfillCron || controller.cron === jquantsBackfillCron
+					? 'cron.jp.backfill'
+					: 'cron';
+		return withD1Usage(
+			env,
+			workload,
+			(bindings) => worker.scheduled(controller, bindings, execution),
+			execution
+		);
+	},
+	queue(batch: MessageBatch<ScanMessage>, env: DailyScanEnv, execution?: ExecutionContext) {
+		const workload =
+			batch.queue === (env.US_INSIGHTS_QUEUE_NAME ?? 'trendivis-us-insights-local')
+				? 'daily.us'
+				: batch.queue.includes('backfill')
+					? 'backfill.jp'
+					: 'daily.scan';
+		return withD1Usage(env, workload, (bindings) => worker.queue(batch, bindings), execution);
+	}
+} satisfies ExportedHandler<DailyScanEnv, ScanMessage>;
