@@ -14,6 +14,7 @@ const renewal = (key, fallback) => {
 const renewalHome = renewal('TRENDIVIS_RENEWAL_HOME_ENABLED', 'true');
 const renewalJobs = renewal('TRENDIVIS_RENEWAL_JOBS_ENABLED', 'true');
 const renewalNews = renewal('TRENDIVIS_RENEWAL_NEWS_ENABLED', 'false');
+const jquantsIndices = renewal('TRENDIVIS_JQUANTS_INDEX_ENABLED', 'false');
 if (!/^[\da-f]{32}$/i.test(accountId ?? '')) throw new Error('Invalid CLOUDFLARE_ACCOUNT_ID');
 if (
 	!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(databaseId ?? '') ||
@@ -94,6 +95,7 @@ const marketConfig = {
 		...marketQueueVars,
 		D1_ACCOUNT_ID: accountId,
 		MARKET_INDEX_MODE: mode,
+		MARKET_JQUANTS_INDEX_ENABLED: jquantsIndices,
 		RENEWAL_JOBS: renewalJobs,
 		INSIGHTS_US_LIVE_MODE: mode === 'live' ? 'enabled' : 'disabled'
 	},

@@ -69,6 +69,7 @@ interface DailyScanEnv extends MarketScanStepEnv, KeyBindings, D1EmailBindings {
 	calendarYears?: ExchangeCalendarYears;
 	MARKET_SCAN_MODE: string;
 	MARKET_INDEX_MODE?: string;
+	MARKET_JQUANTS_INDEX_ENABLED?: string;
 	INSIGHTS_MODE?: string;
 	RENEWAL_HOME?: string;
 	RENEWAL_JOBS?: string;
@@ -435,7 +436,10 @@ const worker = {
 				const indices = Promise.all([
 					collectDailyMarketIndices(env, controller.scheduledTime),
 					(async () => {
-						const ready = await new MarketIndexBackfillStore(env.DB).ready(Date.now());
+						const ready = (await new MarketIndexBackfillStore(env.DB).ready(Date.now())).filter(
+							(provider) =>
+								provider !== 'jquants' || env.MARKET_JQUANTS_INDEX_ENABLED !== 'disabled'
+						);
 						if (ready.length)
 							await env.INDEX_BACKFILL?.sendBatch(
 								ready.map((indexBackfill) => ({ body: { indexBackfill } }))
@@ -534,6 +538,7 @@ const worker = {
 						config.mode === 'live' &&
 						env.INSIGHTS_MODE === 'private' &&
 						env.MARKET_INDEX_MODE === 'live' &&
+						(indexBackfill !== 'jquants' || env.MARKET_JQUANTS_INDEX_ENABLED !== 'disabled') &&
 						config.marketList.some((market) => market.provider === indexBackfill)
 					) {
 						const delaySeconds = await advanceMarketIndexBackfill(env, indexBackfill);

@@ -69,6 +69,7 @@ jobs:
           TRENDIVIS_RENEWAL_HOME_ENABLED: ${{ vars.TRENDIVIS_RENEWAL_HOME_ENABLED }}
           TRENDIVIS_RENEWAL_JOBS_ENABLED: ${{ vars.TRENDIVIS_RENEWAL_JOBS_ENABLED }}
           TRENDIVIS_RENEWAL_NEWS_ENABLED: ${{ vars.TRENDIVIS_RENEWAL_NEWS_ENABLED }}
+          TRENDIVIS_JQUANTS_INDEX_ENABLED: ${{ vars.TRENDIVIS_JQUANTS_INDEX_ENABLED }}
         run: node scripts/cloudflare-production-config.mjs apps/web/.production
       - name: Validate configuration and migration plan
         run: |

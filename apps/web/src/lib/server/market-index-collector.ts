@@ -20,6 +20,7 @@ export type MarketIndexEnv = MarketBudgetConfig & {
 	MARKET_DATA_VAULT_KEY?: string;
 	MARKET_BACKFILL_MODE?: string;
 	MARKET_TOPIX_MODE?: string;
+	MARKET_JQUANTS_INDEX_ENABLED?: string;
 	calendarYears?: ExchangeCalendarYears;
 };
 
@@ -144,8 +145,12 @@ export async function collectDailyMarketIndices(
 	now: () => Date = () => new Date()
 ) {
 	await Promise.all(
-		dailyIndexTargets(scheduledAt, env.calendarYears).map(({ provider, date }) =>
-			captureMarketIndexDate(env, provider, date, { requestFetch, now })
-		)
+		dailyIndexTargets(scheduledAt, env.calendarYears)
+			.filter(
+				({ provider }) => provider !== 'jquants' || env.MARKET_JQUANTS_INDEX_ENABLED !== 'disabled'
+			)
+			.map(({ provider, date }) =>
+				captureMarketIndexDate(env, provider, date, { requestFetch, now })
+			)
 	);
 }
