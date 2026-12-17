@@ -9,7 +9,7 @@ export type MarketIndexRow = {
 	close: number;
 };
 export type MarketIndexLatest = { date: string; rows: MarketIndexRow[] };
-export type MarketIndexBar = MarketIndexRow & { session: string };
+export type MarketIndexBar = MarketIndexRow & { session: string; availableAt: string };
 export type MarketIndexSeries = { bars: MarketIndexBar[]; lastObservedAt: string };
 
 interface MarketIndexCapturePointer {
@@ -322,7 +322,12 @@ export class MarketIndexStore {
 		);
 		if (!selected.length) return null;
 		return {
-			bars: selected.map(({ session, row }) => ({ session, ...row, code })),
+			bars: selected.map(({ session, completedAt, row }) => ({
+				session,
+				...row,
+				code,
+				availableAt: completedAt
+			})),
 			lastObservedAt: selected.at(-1)!.completedAt
 		};
 	}
@@ -401,9 +406,47 @@ export class MarketIndexStore {
 		);
 		if (!selected.length) return null;
 		return {
-			bars: selected.map(({ session, row }) => ({ session, ...row, code })),
+			bars: selected.map(({ session, completedAt, row }) => ({
+				session,
+				...row,
+				code,
+				availableAt: completedAt
+			})),
 			lastObservedAt: selected.at(-1)!.completedAt
 		};
+	}
+
+	/** Reads one code from an exact completed capture with its availability timestamp. */
+	async readBar(
+		provider: MarketIndexProvider,
+		codeInput: string,
+		date: string
+	): Promise<MarketIndexBar | null> {
+		if (!validProvider(provider)) throw new Error('Invalid market index provider');
+		const code = canonicalCode(provider, codeInput);
+		if (!validDate(date)) throw new Error('Invalid market index date');
+		const capture = await this.db
+			.prepare(
+				`SELECT date,object_key,row_count,completed_at FROM market_index_captures
+				WHERE provider=? AND date=? AND status='complete'`
+			)
+			.bind(provider, date)
+			.first<MarketIndexCapturePointer>();
+		if (!capture) return null;
+		if (!Number.isSafeInteger(capture.completed_at) || capture.completed_at < 0)
+			throw new Error('Invalid market index capture pointer');
+		const archive = await this.readCapture(capture);
+		const row =
+			archive.rows.find((entry) => entry.code === code) ??
+			archive.rows.find((entry) => canonicalCode(provider, entry.code) === code);
+		return row
+			? {
+					session: date,
+					...row,
+					code,
+					availableAt: new Date(capture.completed_at).toISOString()
+				}
+			: null;
 	}
 
 	private async readSeriesMonth(

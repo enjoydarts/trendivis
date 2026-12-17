@@ -16,6 +16,12 @@
 	let instrument = $derived(data.instrument);
 	let preparation = $derived(data.preparation);
 	let isIndex = $derived(instrument.asset === 'index');
+	let nativeSox = $derived(instrument.id === 'eodhd:INDX:SOX');
+	let indexBackQuery = $derived.by(() => {
+		const params = new URLSearchParams({ q: instrument.symbol });
+		if (data.indexDate) params.set('date', data.indexDate);
+		return params.toString();
+	});
 	let showVolume = $derived(!isIndex || data.daily.some(({ volume }) => volume !== null));
 	let provider = $derived(
 		providerNames[instrument.provider as MarketImportProvider] ?? instrument.provider
@@ -24,9 +30,12 @@
 
 <svelte:head><title>{instrument.symbol} · {t.title} · Trendivis</title></svelte:head>
 
-<a class="text-link breadcrumb" href={resolve('/market-data')}>
+<a
+	class="text-link breadcrumb"
+	href={resolve(nativeSox ? `/market-data/indices?${indexBackQuery}` : '/market-data')}
+>
 	<Icon name="back" size={15} />
-	{t.title}
+	{nativeSox ? (locale === 'ja' ? '指数一覧に戻る' : 'Back to indices') : t.title}
 </a>
 
 <div class="page-heading research-page-header">
@@ -82,6 +91,8 @@
 
 <PriceChart
 	daily={data.daily}
+	weekly={data.weekly}
+	monthly={data.monthly}
 	session=""
 	currency={isIndex ? t.indexPoints : instrument.currency}
 	{locale}

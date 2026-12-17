@@ -1,6 +1,7 @@
 import { error, type RequestEvent } from '@sveltejs/kit';
 import { isProviderSession } from '@trendivis/providers';
 import type { PriceChartPoint } from '$lib/components/price-chart.ts';
+import type { MarketImportStore } from './market-import-store.ts';
 import {
 	MarketIndexStore,
 	type MarketIndexProvider,
@@ -36,7 +37,13 @@ function periods(daily: PriceChartPoint[], keyFor: (session: string) => string |
 	return result;
 }
 
-export function marketIndexChartSeries(history: MarketIndexSeries) {
+export function marketIndexChartSeries(history: {
+	bars: readonly Pick<
+		MarketIndexSeries['bars'][number],
+		'session' | 'open' | 'high' | 'low' | 'close'
+	>[];
+	lastObservedAt: string;
+}) {
 	const daily: PriceChartPoint[] = history.bars.map(({ session, open, high, low, close }) => ({
 		session,
 		open,
@@ -65,15 +72,16 @@ export function marketIndexChartRequest(event: RequestEvent): {
 	code: string;
 	date: string;
 	store: MarketIndexStore;
+	nativeStore: MarketImportStore;
 } {
-	const { env } = requireMarketData(event);
+	const { env, store: nativeStore } = requireMarketData(event);
 	const { provider, code } = event.params;
 	if (provider !== 'eodhd' && provider !== 'jquants') error(404, 'Index not found');
 	if (!code || !/^[A-Z0-9][A-Z0-9._-]{0,31}$/.test(code)) error(404, 'Index not found');
 	const date = event.url.searchParams.get('date') ?? '';
 	if (date && !isProviderSession(date)) error(400, 'Invalid index date');
 
-	return { provider, code, date, store: new MarketIndexStore(env.DB, env.HISTORY) };
+	return { provider, code, date, store: new MarketIndexStore(env.DB, env.HISTORY), nativeStore };
 }
 
 export function chartHistoryUnavailable(cause: unknown, phase: 'preview' | 'history'): never {

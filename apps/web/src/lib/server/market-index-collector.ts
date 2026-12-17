@@ -11,6 +11,7 @@ import {
 } from './market-budget.ts';
 import { runBudgetedMarketRequest } from './market-budget-request.ts';
 import { MarketIndexStore } from './market-index-store.ts';
+import { syncNativeSoxIndex } from './market-index-sox.ts';
 import { scheduledScanDate } from './market-scan-schedule.ts';
 import { loadMarketVaultKey, MarketVault, type MarketVaultProvider } from './market-vault.ts';
 
@@ -149,8 +150,31 @@ export async function collectDailyMarketIndices(
 			.filter(
 				({ provider }) => provider !== 'jquants' || env.MARKET_JQUANTS_INDEX_ENABLED !== 'disabled'
 			)
-			.map(({ provider, date }) =>
-				captureMarketIndexDate(env, provider, date, { requestFetch, now })
-			)
+			.map(async ({ provider, date }) => {
+				const outcome = await captureMarketIndexDate(env, provider, date, {
+					requestFetch,
+					now
+				});
+				if (provider !== 'eodhd' || (outcome !== 'saved' && outcome !== 'existing')) return;
+				try {
+					const projection = await syncNativeSoxIndex(
+						{ DB: env.DB, HISTORY: env.HISTORY },
+						date,
+						'day'
+					);
+					if (projection)
+						console.info({
+							event: 'market_index_native_sox_projected',
+							date,
+							stored: projection.stored
+						});
+				} catch (error) {
+					console.warn({
+						event: 'market_index_native_sox_projection_failed',
+						date,
+						error: error instanceof Error ? error.message : 'internal'
+					});
+				}
+			})
 	);
 }

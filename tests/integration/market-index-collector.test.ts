@@ -35,8 +35,15 @@ test('collects both index batches once and charges 100 EODHD credits for one req
 	for (const migration of [
 		'008_passkeys',
 		'009_market_credentials',
+		'010_market_import',
 		'011_market_budgets',
+		'014_market_daily_scans',
+		'015_market_history_archives',
+		'016_market_jquants_pages',
 		'017_market_budget_policy',
+		'018_market_jquants_symbol_index',
+		'019_market_combined_history',
+		'080_market_jquants_compact_master',
 		'089_market_index_captures',
 		'090_market_index_backfill'
 	]) {
@@ -79,7 +86,7 @@ test('collects both index batches once and charges 100 EODHD credits for one req
 		if (url.pathname === '/api/eod-bulk-last-day/INDX') {
 			assert.equal(url.searchParams.get('date'), '2026-12-16');
 			return Response.json([
-				{ code: 'SOX', date: '2026-12-16', close: 6960 },
+				{ code: 'SOX', date: '2026-12-16', open: 6900, high: 6980, low: 6890, close: 6960 },
 				{ code: 'GDAXI', date: '2026-12-16', close: 23300 }
 			]);
 		}
@@ -98,6 +105,19 @@ test('collects both index batches once and charges 100 EODHD credits for one req
 		'GDAXI',
 		'SOX'
 	]);
+	assert.deepEqual(
+		await DB.prepare(
+			`SELECT instrument_id,from_session,to_session,received,stored
+			FROM market_import_jobs WHERE instrument_id='eodhd:INDX:SOX'`
+		).first(),
+		{
+			instrument_id: 'eodhd:INDX:SOX',
+			from_session: '2026-12-16',
+			to_session: '2026-12-16',
+			received: 1,
+			stored: 1
+		}
+	);
 	assert.equal((await store.readLatest('jquants'))?.rows[0]?.close, 3390);
 	assert.equal((await budget.status('eodhd', new Date(at))).day.committed, 100);
 	assert.equal((await budget.status('jquants', new Date(at))).day.committed, 1);

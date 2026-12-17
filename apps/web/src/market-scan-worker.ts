@@ -5,7 +5,12 @@ import { advanceRenewalEditions } from './lib/server/insights/renewal-store.ts';
 import { MarketCaptureWitnesses } from './lib/server/market-capture-witnesses.ts';
 import { runScheduledAnalyses } from './lib/server/ai-market/scheduled.ts';
 import type { KeyBindings } from './lib/server/ai-market/runs.ts';
-import { exchangeSessions, ProviderError, type ExchangeCalendarYears } from '@trendivis/providers';
+import {
+	exchangeSessions,
+	isProviderSession,
+	ProviderError,
+	type ExchangeCalendarYears
+} from '@trendivis/providers';
 import {
 	readExchangeCalendarYears,
 	refreshExchangeCalendars
@@ -24,6 +29,7 @@ import {
 } from './lib/server/market-daily-recovery.ts';
 import { MarketDailyScanStore } from './lib/server/market-daily-scans.ts';
 import { collectDailyMarketIndices } from './lib/server/market-index-collector.ts';
+import { syncNativeSoxIndex } from './lib/server/market-index-sox.ts';
 import { MarketIndexBackfillStore } from './lib/server/market-index-backfill-store.ts';
 import {
 	advanceMarketIndexBackfill,
@@ -61,6 +67,7 @@ type ScanMessage =
 	| MarketIndexBackfillMessage
 	| JQuantsBackfillMessage
 	| TopixBackfillMessage
+	| { soxNativeHistoryThrough: string }
 	| { session: string };
 
 interface DailyScanEnv extends MarketScanStepEnv, KeyBindings, D1EmailBindings {
@@ -91,6 +98,19 @@ interface DailyScanEnv extends MarketScanStepEnv, KeyBindings, D1EmailBindings {
 }
 
 const runIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+function soxNativeHistoryThrough(value: unknown): string | null {
+	if (
+		!value ||
+		typeof value !== 'object' ||
+		Array.isArray(value) ||
+		!('soxNativeHistoryThrough' in value) ||
+		typeof value.soxNativeHistoryThrough !== 'string' ||
+		!isProviderSession(value.soxNativeHistoryThrough)
+	)
+		return null;
+	return value.soxNativeHistoryThrough;
+}
 
 type DailyConfig = NonNullable<ReturnType<typeof dailyScanConfig>>;
 
@@ -532,6 +552,28 @@ const worker = {
 					const target = parseDailyRecoveryTarget(body);
 					if (target) await new MarketDailyRecoveryStore(env.DB).record(target, 'delivery');
 				} else if (isDailyQueue && config) {
+					const soxHistoryDate = soxNativeHistoryThrough(body);
+					if (
+						soxHistoryDate &&
+						config.mode === 'live' &&
+						env.INSIGHTS_MODE === 'private' &&
+						env.MARKET_INDEX_MODE === 'live'
+					) {
+						if (!env.HISTORY) throw new Error('SOX history projection requires HISTORY');
+						const summary = await syncNativeSoxIndex(
+							{ DB: env.DB, HISTORY: env.HISTORY },
+							soxHistoryDate,
+							'history'
+						);
+						console.info({
+							event: 'market_index_sox_history_projection_complete',
+							through: soxHistoryDate,
+							stored: summary?.stored ?? 0,
+							empty: summary === null
+						});
+						message.ack();
+						continue;
+					}
 					const indexBackfill = indexBackfillProvider(body);
 					if (
 						indexBackfill &&
@@ -621,7 +663,9 @@ export default {
 		);
 	},
 	queue(batch: MessageBatch<ScanMessage>, env: DailyScanEnv, execution?: ExecutionContext) {
-		const workload = batch.messages.some(({ body }) => indexBackfillProvider(body))
+		const workload = batch.messages.some(({ body }) =>
+			Boolean(indexBackfillProvider(body) || soxNativeHistoryThrough(body))
+		)
 			? 'backfill.indices'
 			: batch.queue === (env.US_INSIGHTS_QUEUE_NAME ?? 'trendivis-us-insights-local')
 				? 'daily.us'

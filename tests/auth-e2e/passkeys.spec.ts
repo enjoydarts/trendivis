@@ -65,6 +65,7 @@ const topixId = 'jquants:TOPIX';
 const chartPath = '/market-data/' + importedSymbol;
 const indexPath = '/market-data/eodhd:INDX:SOX';
 const archiveIndexPath = '/market-data/indices/eodhd/SOX';
+const archiveVixPath = '/market-data/indices/eodhd/VIX';
 const analysisPath = '/market-data/jquants:99990/analysis-input?session=2026-08-20';
 const watchlistRunsPath = '/market-data/watchlist/analysis/runs';
 const comparisonPath = '/market-data/watchlist/analysis/cohorts';
@@ -958,7 +959,10 @@ async function seedImportedHistory(configPath: string, directory: string) {
 				'eodhd',
 				session,
 				indexToken,
-				[{ code: 'SOX', ...ohlc, close }],
+				[
+					{ code: 'SOX', ...ohlc, close },
+					{ code: 'VIX', ...ohlc, close }
+				],
 				Date.parse(observedAt)
 			);
 			if (!savedIndex)
@@ -1356,7 +1360,9 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		expect(response.status()).toBe(303);
 		const signIn = new URL(response.headers()['location'], origin);
 		expect(signIn.pathname).toBe('/login');
-		expect(signIn.searchParams.get('returnTo')).toBe(path === '/market-data/budget' ? path : null);
+		expect(signIn.searchParams.get('returnTo')).toBe(
+			path === '/market-data/budget' || path === indexPath ? path : null
+		);
 		expect(response.headers()['cache-control']).toContain('no-store');
 	}
 	const anonymousJournal = await page.request.get(origin + watchlistRunsPath, { maxRedirects: 0 });
@@ -3175,6 +3181,44 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			name: 'SOX.INDX PHLX Semiconductor のチャートを表示'
 		});
 		await expect(chartLink).toHaveAttribute('href', archiveIndexPath);
+		await chartLink.click();
+		await expect(page).toHaveURL(origin + indexPath);
+		await expect(page.getByRole('heading', { name: 'SOX.INDX' })).toBeVisible();
+		await expect(
+			page.getByRole('img', { name: '日足価格チャート' }).locator('canvas').first()
+		).toBeVisible();
+		let chartSession = page.getByRole('slider');
+		await expect(chartSession).toHaveAttribute(
+			'aria-valuetext',
+			`${usAnalysisSession}, 終値 5,300 指数ポイント`
+		);
+		await page.getByRole('button', { name: '週足' }).click();
+		await expect(page.getByRole('img', { name: '週足価格チャート' })).toBeVisible();
+		await expect(chartSession).toHaveAttribute(
+			'aria-valuetext',
+			`${usAnalysisSession}, 終値 5,300 指数ポイント`
+		);
+		await page.getByRole('button', { name: '月足' }).click();
+		await expect(page.getByRole('img', { name: '月足価格チャート' })).toBeVisible();
+		await expect(chartSession).toHaveAttribute(
+			'aria-valuetext',
+			`${usAnalysisSession}, 終値 5,300 指数ポイント`
+		);
+		await page.goto(origin + `${indexPath}?date=${usAnalysisSession}`);
+		await expect(page).toHaveURL(origin + `${indexPath}?date=${usAnalysisSession}`);
+		await expect(page.getByRole('slider')).toHaveAttribute(
+			'aria-valuetext',
+			`${usAnalysisSession}, 終値 5,300 指数ポイント`
+		);
+
+		await page.goto(origin + '/market-data/indices?q=VIX');
+		const vixRow = page.getByRole('row').filter({ hasText: 'VIX.INDX' });
+		await expect(vixRow).toContainText(lastSession);
+		await expect(vixRow).toContainText('5,200');
+		const vixChartLink = vixRow.getByRole('link', {
+			name: 'VIX.INDX Cboe Volatility Index のチャートを表示'
+		});
+		await expect(vixChartLink).toHaveAttribute('href', archiveVixPath);
 		let releaseHistoryRequest = () => {};
 		let signalHistoryRequest = () => {};
 		const historyRequestStarted = new Promise<void>((resolve) => {
@@ -3183,18 +3227,18 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		const historyRequestRelease = new Promise<void>((resolve) => {
 			releaseHistoryRequest = resolve;
 		});
-		await page.route(origin + archiveIndexPath + '/history', async (route) => {
+		await page.route(origin + archiveVixPath + '/history', async (route) => {
 			signalHistoryRequest();
 			await historyRequestRelease;
 			await route.continue();
 		});
-		await chartLink.click();
-		await expect(page).toHaveURL(origin + archiveIndexPath);
-		await expect(page.getByRole('heading', { name: /SOX\.INDX/ })).toBeVisible();
+		await vixChartLink.click();
+		await expect(page).toHaveURL(origin + archiveVixPath);
+		await expect(page.getByRole('heading', { name: /VIX\.INDX/ })).toBeVisible();
 		await expect(
 			page.getByRole('img', { name: '日足価格チャート' }).locator('canvas').first()
 		).toBeVisible();
-		const chartSession = page.getByRole('slider');
+		chartSession = page.getByRole('slider');
 		await expect(chartSession).toHaveAttribute(
 			'aria-valuetext',
 			`${lastSession}, 終値 5,200 ポイント`
@@ -3203,34 +3247,19 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(page.getByText('過去1年分の履歴を読み込み中…', { exact: true })).toBeVisible();
 		releaseHistoryRequest();
 		await expect(chartSession).toHaveAttribute('max', '5');
+		await page.getByRole('heading', { level: 1, name: 'VIX.INDX' }).hover();
+		await chartSession.focus();
 		await chartSession.press('Home');
 		await expect(chartSession).toHaveAttribute('aria-valuetext', '2025-08-20, 終値 4,000 ポイント');
 		const anonymous = await request.newContext();
 		try {
-			const denied = await anonymous.get(origin + archiveIndexPath + '/history', {
+			const denied = await anonymous.get(origin + archiveVixPath + '/history', {
 				maxRedirects: 0
 			});
 			expect(denied.status()).toBe(303);
 		} finally {
 			await anonymous.dispose();
 		}
-		await page.getByRole('button', { name: '週足' }).click();
-		await expect(page.getByRole('img', { name: '週足価格チャート' })).toBeVisible();
-		await expect(chartSession).toHaveAttribute(
-			'aria-valuetext',
-			`${lastSession}, 終値 5,200 ポイント`
-		);
-		await page.getByRole('button', { name: '月足' }).click();
-		await expect(page.getByRole('img', { name: '月足価格チャート' })).toBeVisible();
-		await expect(chartSession).toHaveAttribute(
-			'aria-valuetext',
-			`${lastSession}, 終値 5,200 ポイント`
-		);
-		await page.goto(origin + datedIndexChart);
-		await expect(page.getByRole('slider')).toHaveAttribute(
-			'aria-valuetext',
-			`${firstSession}, 終値 5,190 ポイント`
-		);
 
 		await page.goto(origin + '/discover?market=US&q=SOX');
 		const indexSearch = page.getByRole('link', { name: '「SOX」を保存済み指数から検索' });

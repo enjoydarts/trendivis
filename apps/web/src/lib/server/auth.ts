@@ -142,12 +142,15 @@ const marketOperationsOwnerPages = [
 type MarketOperationsOwnerPage =
 	| (typeof marketOperationsOwnerPages)[number]
 	| '/market-data'
+	| '/market-data/eodhd:INDX:SOX'
 	| `/market-data/indices/${'eodhd' | 'jquants'}/${string}`;
 const marketIndexChartPath = /^\/market-data\/indices\/(eodhd|jquants)\/[A-Z0-9][A-Z0-9._-]{0,31}$/;
+const nativeSoxChartPath = /^\/market-data\/eodhd(?::|%3[aA])INDX(?::|%3[aA])SOX$/;
 
 function isMarketOperationsPage(pathname: string, renewal: boolean) {
 	return (
 		(renewal && pathname === '/market-data') ||
+		nativeSoxChartPath.test(pathname) ||
 		marketIndexChartPath.test(pathname) ||
 		marketOperationsOwnerPages.some((path) => path === pathname)
 	);

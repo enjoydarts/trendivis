@@ -1,8 +1,8 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import { resolve } from '$app/paths';
-import type { ChartPoint } from '@trendivis/contracts';
 import { isProviderSession } from '@trendivis/providers';
 import { prepareMarketAnalysisInput } from '$lib/server/market-analysis-input.ts';
+import { marketIndexChartSeries } from '$lib/server/market-index-chart.ts';
 import type { ImportedMarketHistory } from '$lib/server/market-import-store.ts';
 import { MarketSplitStore, marketSplitRange } from '$lib/server/market-split-store.ts';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
@@ -16,11 +16,17 @@ export const load: PageServerLoad = async (event) => {
 	const { env, store } = requireMarketData(event);
 	const { id } = event.params;
 	if (id.length > 80 || !/^(jquants|eodhd):/.test(id)) error(404, 'Instrument not found');
+	const nativeSox = id === 'eodhd:INDX:SOX';
 
 	const from = event.url.searchParams.get('from');
 	const to = event.url.searchParams.get('to');
+	const indexDate = nativeSox ? (event.url.searchParams.get('date') ?? '') : '';
 	let range: { from: string; to: string } | undefined;
-	if (from !== null || to !== null) {
+	if (indexDate) {
+		if (!isProviderSession(indexDate) || from !== null || to !== null)
+			error(400, 'Use a valid index date');
+		range = { from: '0000-01-01', to: indexDate };
+	} else if (from !== null || to !== null) {
 		if (
 			!isProviderSession(from) ||
 			!isProviderSession(to) ||
@@ -32,7 +38,11 @@ export const load: PageServerLoad = async (event) => {
 		range = { from, to };
 	}
 
-	if (env.INSIGHTS_MODE === 'private' && event.url.searchParams.get('maintenance') !== '1') {
+	if (
+		!nativeSox &&
+		env.INSIGHTS_MODE === 'private' &&
+		event.url.searchParams.get('maintenance') !== '1'
+	) {
 		const importedCompany = await importedCompanyFor(env.DB, env.HISTORY, id).catch(() => null);
 		if (importedCompany) {
 			const params = new URLSearchParams({ market: importedCompany.market });
@@ -102,24 +112,30 @@ export const load: PageServerLoad = async (event) => {
 		error(503, 'Market data storage is unavailable');
 	}
 
-	const daily: ChartPoint[] = history.bars.map(({ session, open, high, low, close, volume }) => ({
-		session,
-		open,
-		high,
-		low,
-		close,
-		volume,
-		sma20: null,
-		sma50: null,
-		sma200: null,
-		rsi14: null,
-		macd: null,
-		macdSignal: null,
-		macdHistogram: null
-	}));
+	const frames = nativeSox ? marketIndexChartSeries(history) : null;
+	const daily =
+		frames?.daily ??
+		history.bars.map(({ session, open, high, low, close, volume }) => ({
+			session,
+			open,
+			high,
+			low,
+			close,
+			volume,
+			sma20: null,
+			sma50: null,
+			sma200: null,
+			rsi14: null,
+			macd: null,
+			macdSignal: null,
+			macdHistogram: null
+		}));
 	return {
 		instrument: history.instrument,
 		daily,
+		weekly: frames?.weekly,
+		monthly: frames?.monthly,
+		indexDate,
 		sessions: history.totalSessions,
 		firstSession: first.session,
 		lastSession: last.session,
