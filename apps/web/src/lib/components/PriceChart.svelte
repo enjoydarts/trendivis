@@ -1,7 +1,11 @@
 <script lang="ts">
-	import type { ChartPoint } from '@trendivis/contracts';
 	import { messages, number, type Locale } from '$lib/ui';
-	import { createPriceChart, priceChartPaneWeights, timeAxisHeight } from './price-chart';
+	import {
+		createPriceChart,
+		priceChartPaneWeights,
+		timeAxisHeight,
+		type PriceChartPoint
+	} from './price-chart';
 
 	let {
 		daily,
@@ -13,9 +17,9 @@
 		showIndicators = true,
 		showVolume = true
 	}: {
-		daily: ChartPoint[];
-		weekly?: ChartPoint[];
-		monthly?: ChartPoint[];
+		daily: PriceChartPoint[];
+		weekly?: PriceChartPoint[];
+		monthly?: PriceChartPoint[];
 		session: string;
 		currency: string;
 		locale: Locale;
@@ -47,7 +51,7 @@
 
 	type Timeframe = 'daily' | 'weekly' | 'monthly';
 	let timeframe = $state<Timeframe>('daily');
-	let selection = $state.raw<{ points: ChartPoint[]; index: number }>();
+	let selection = $state.raw<{ points: PriceChartPoint[]; index: number }>();
 	let controller: ReturnType<typeof createPriceChart> | undefined;
 	let t = $derived(messages[locale]);
 	let chartLabels = $derived(labels[locale]);

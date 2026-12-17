@@ -1,24 +1,12 @@
 import { error } from '@sveltejs/kit';
 import { isProviderSession } from '@trendivis/providers';
 import { MarketIndexStore } from '$lib/server/market-index-store.ts';
+import { marketIndexLabel } from '$lib/server/market-index-labels.ts';
 import { requireMarketData } from '$lib/server/private-market-data.ts';
 import type { PageServerLoad } from './$types';
 
 const searchLimit = 80;
 const pageSize = 60;
-const indexName: Record<string, string> = {
-	GSPC: 'S&P 500',
-	SOX: 'PHLX Semiconductor',
-	VIX: 'Cboe Volatility Index',
-	DJI: 'Dow Jones Industrial Average',
-	IXIC: 'NASDAQ Composite',
-	NDX: 'NASDAQ 100',
-	N225: '日経平均株価 (Nikkei 225)',
-	GDAXI: 'DAX',
-	HSI: 'Hang Seng',
-	'0000': 'TOPIX',
-	'0028': 'TOPIX Core30'
-};
 
 export const load: PageServerLoad = async (event) => {
 	const { env } = requireMarketData(event);
@@ -38,16 +26,12 @@ export const load: PageServerLoad = async (event) => {
 			if (!source) return [];
 			const provider = index === 0 ? 'jquants' : 'eodhd';
 			return source.rows
-				.map((row) => {
-					const code = row.code.replace(/\.INDX$/i, '');
-					return {
-						...row,
-						provider,
-						date: source.date,
-						name: indexName[code] ?? code,
-						symbol: provider === 'eodhd' ? `${code}.INDX` : code
-					};
-				})
+				.map((row) => ({
+					...row,
+					...marketIndexLabel(provider, row.code),
+					provider,
+					date: source.date
+				}))
 				.filter(
 					({ symbol, name }) =>
 						symbol.toLowerCase().includes(normalizedQuery) ||

@@ -64,6 +64,7 @@ const scheduledSymbol = '706A0';
 const topixId = 'jquants:TOPIX';
 const chartPath = '/market-data/' + importedSymbol;
 const indexPath = '/market-data/eodhd:INDX:SOX';
+const archiveIndexPath = '/market-data/indices/eodhd/SOX';
 const analysisPath = '/market-data/jquants:99990/analysis-input?session=2026-08-20';
 const watchlistRunsPath = '/market-data/watchlist/analysis/runs';
 const comparisonPath = '/market-data/watchlist/analysis/cohorts';
@@ -938,16 +939,27 @@ async function seedImportedHistory(configPath: string, directory: string) {
 			observedAt
 		});
 		const indexStore = new MarketIndexStore(proxy.env.DB, proxy.env.HISTORY);
-		const indexToken = await indexStore.claim('eodhd', lastSession, Date.parse(observedAt));
-		if (!indexToken) throw new Error('Could not claim the synthetic SOX index capture');
-		const savedIndex = await indexStore.save(
-			'eodhd',
-			lastSession,
-			indexToken,
-			[{ code: 'SOX', open: 5_100, high: 5_220, low: 5_080, close: 5_200 }],
-			Date.parse(observedAt)
-		);
-		if (!savedIndex) throw new Error('Could not save the synthetic SOX index archive');
+		for (const [session, close] of [
+			[firstSession, 5_190],
+			[lastSession, 5_200]
+		] as const) {
+			const indexToken = await indexStore.claim('eodhd', session, Date.parse(observedAt));
+			if (!indexToken)
+				throw new Error(`Could not claim the synthetic SOX index capture for ${session}`);
+			const ohlc =
+				session === firstSession
+					? { open: null, high: null, low: null }
+					: { open: close - 100, high: close + 20, low: close - 120 };
+			const savedIndex = await indexStore.save(
+				'eodhd',
+				session,
+				indexToken,
+				[{ code: 'SOX', ...ohlc, close }],
+				Date.parse(observedAt)
+			);
+			if (!savedIndex)
+				throw new Error(`Could not save the synthetic SOX index archive for ${session}`);
+		}
 		const usHistorySchedule = exchangeSessions('US', '2025-08-19', '2026-08-19');
 		if (!usHistorySchedule?.length) throw new Error('Missing synthetic US OHLC schedule');
 		const usHistoryBars = usHistorySchedule
@@ -1316,6 +1328,13 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	expect(anonymousRecovery.status()).toBe(303);
 	expect(anonymousRecovery.headers()['cache-control']).toContain('no-store');
 	expect(anonymousRecovery.headers().location).toBe('/login?returnTo=%2Fmarket-data%2Frecovery');
+	const datedIndexChart = `${archiveIndexPath}?date=${firstSession}`;
+	const anonymousIndexChart = await page.request.get(origin + datedIndexChart, { maxRedirects: 0 });
+	expect(anonymousIndexChart.status()).toBe(303);
+	expect(anonymousIndexChart.headers()['cache-control']).toContain('no-store');
+	expect(new URL(anonymousIndexChart.headers().location, origin).searchParams.get('returnTo')).toBe(
+		datedIndexChart
+	);
 	const anonymousSplit = await page.request.post(origin + splitApi, {
 		headers: { origin },
 		data: {}
@@ -1418,7 +1437,8 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			comparisonPath,
 			historicalRosterPath,
 			historicalInputPath,
-			chartPath
+			chartPath,
+			archiveIndexPath
 		]) {
 			await test.step(path, async () => {
 				expect((await page.goto(origin + path))?.status()).toBe(200);
@@ -3147,6 +3167,43 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await expect(catalogRow).toContainText('EODHD');
 		await expect(catalogRow).toContainText(lastSession);
 		await expect(catalogRow).toContainText('5,200');
+		const chartLink = catalogRow.getByRole('link', {
+			name: 'SOX.INDX PHLX Semiconductor のチャートを表示'
+		});
+		await expect(chartLink).toHaveAttribute('href', archiveIndexPath);
+		await chartLink.click();
+		await expect(page).toHaveURL(origin + archiveIndexPath);
+		await expect(page.getByRole('heading', { name: /SOX\.INDX/ })).toBeVisible();
+		await expect(
+			page.getByRole('img', { name: '日足価格チャート' }).locator('canvas').first()
+		).toBeVisible();
+		const chartSession = page.getByRole('slider');
+		await expect(chartSession).toHaveAttribute(
+			'aria-valuetext',
+			`${lastSession}, 終値 5,200 ポイント`
+		);
+		await chartSession.press('Home');
+		await expect(chartSession).toHaveAttribute(
+			'aria-valuetext',
+			`${firstSession}, 終値 5,190 ポイント`
+		);
+		await page.getByRole('button', { name: '週足' }).click();
+		await expect(page.getByRole('img', { name: '週足価格チャート' })).toBeVisible();
+		await expect(chartSession).toHaveAttribute(
+			'aria-valuetext',
+			`${lastSession}, 終値 5,200 ポイント`
+		);
+		await page.getByRole('button', { name: '月足' }).click();
+		await expect(page.getByRole('img', { name: '月足価格チャート' })).toBeVisible();
+		await expect(chartSession).toHaveAttribute(
+			'aria-valuetext',
+			`${lastSession}, 終値 5,200 ポイント`
+		);
+		await page.goto(origin + datedIndexChart);
+		await expect(page.getByRole('slider')).toHaveAttribute(
+			'aria-valuetext',
+			`${firstSession}, 終値 5,190 ポイント`
+		);
 
 		await page.goto(origin + '/discover?market=US&q=SOX');
 		const indexSearch = page.getByRole('link', { name: '「SOX」を保存済み指数から検索' });

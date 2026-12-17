@@ -12,6 +12,12 @@ import {
 } from 'lightweight-charts';
 import type { Locale } from '$lib/ui';
 
+export type PriceChartPoint = Omit<ChartPoint, 'open' | 'high' | 'low'> & {
+	open: number | null;
+	high: number | null;
+	low: number | null;
+};
+
 export function priceChartPaneWeights(showIndicators: boolean, showVolume: boolean) {
 	const weights = [5];
 	if (showVolume) weights.push(1.35);
@@ -72,6 +78,10 @@ export function createPriceChart(
 	}
 
 	const candles = chart.addSeries(CandlestickSeries, { borderVisible: false });
+	let closeLine: ReturnType<typeof addCloseLine> | undefined;
+	function addCloseLine() {
+		return chart.addSeries(LineSeries, { color: colors.brand, lineWidth: 2 });
+	}
 	const volume = showVolume
 		? chart.addSeries(
 				HistogramSeries,
@@ -133,7 +143,7 @@ export function createPriceChart(
 	rsi?.priceScale().applyOptions({ scaleMargins: { top: 0.28, bottom: 0.03 } });
 	histogram?.priceScale().applyOptions({ scaleMargins: { top: 0.43, bottom: 0.05 } });
 	const markers = createSeriesMarkers(candles, [], { autoScale: true });
-	let points: ChartPoint[] = [];
+	let points: PriceChartPoint[] = [];
 	let markedSession: string | undefined;
 	let crosshairFrame = 0;
 
@@ -142,7 +152,11 @@ export function createPriceChart(
 			points.map(({ session: time, close, open, volume: value }) =>
 				value === null
 					? { time }
-					: { time, value, color: (close >= open ? colors.up : colors.down) + '88' }
+					: {
+							time,
+							value,
+							color: (open === null || close >= open ? colors.up : colors.down) + '88'
+						}
 			)
 		);
 		histogram?.setData(
@@ -181,6 +195,7 @@ export function createPriceChart(
 			wickUpColor: colors.up,
 			wickDownColor: colors.down
 		});
+		closeLine?.applyOptions({ color: colors.brand });
 		for (const { variable, series } of priceLines)
 			series.applyOptions({ color: colors.color(variable) });
 		for (const line of referenceLines) {
@@ -205,30 +220,30 @@ export function createPriceChart(
 	const timescale = chart.timeScale();
 
 	return {
-		setData(data: ChartPoint[], signalDate: string | undefined, locale: Locale) {
+		setData(data: PriceChartPoint[], signalDate: string | undefined, locale: Locale) {
 			points = data;
 			markedSession = signalDate;
 			cancelAnimationFrame(crosshairFrame);
 			chart.clearCrosshairPosition();
 			chart.applyOptions({ localization: { locale, dateFormat: 'yyyy-MM-dd' } });
-			candles.applyOptions({
-				priceFormat: {
-					type: 'custom',
-					minMove: 0.01,
-					formatter: new Intl.NumberFormat(locale, {
-						minimumFractionDigits: 2,
-						maximumFractionDigits: 2
-					}).format
-				}
-			});
-			candles.setData(
-				points.map(({ session: time, open, high, low, close }) => ({
-					time,
-					open,
-					high,
-					low,
-					close
-				}))
+			const priceFormat = {
+				type: 'custom' as const,
+				minMove: 0.01,
+				formatter: new Intl.NumberFormat(locale, {
+					minimumFractionDigits: 2,
+					maximumFractionDigits: 2
+				}).format
+			};
+			const candlesData = points.flatMap(({ session: time, open, high, low, close }) =>
+				open === null || high === null || low === null ? [] : [{ time, open, high, low, close }]
+			);
+			const hasOhlc = points.length === candlesData.length;
+			candles.applyOptions({ priceFormat, visible: hasOhlc });
+			candles.setData(hasOhlc ? candlesData : []);
+			if (!hasOhlc) closeLine ??= addCloseLine();
+			closeLine?.applyOptions({ priceFormat, visible: !hasOhlc });
+			closeLine?.setData(
+				hasOhlc ? [] : points.map(({ session: time, close: value }) => ({ time, value }))
 			);
 			for (const { key, series } of priceLines) {
 				series.setData(
@@ -264,7 +279,11 @@ export function createPriceChart(
 				timescale.setVisibleLogicalRange({ from, to: from + span });
 			}
 			crosshairFrame = requestAnimationFrame(() => {
-				chart.setCrosshairPosition(point.close, point.session, candles);
+				chart.setCrosshairPosition(
+					point.close,
+					point.session,
+					closeLine?.options().visible ? closeLine : candles
+				);
 			});
 		},
 		destroy() {

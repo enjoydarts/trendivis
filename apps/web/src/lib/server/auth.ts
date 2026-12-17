@@ -139,11 +139,16 @@ const marketOperationsOwnerPages = [
 	'/market-data/recovery',
 	'/market-data/news'
 ] as const;
-type MarketOperationsOwnerPage = (typeof marketOperationsOwnerPages)[number] | '/market-data';
+type MarketOperationsOwnerPage =
+	| (typeof marketOperationsOwnerPages)[number]
+	| '/market-data'
+	| `/market-data/indices/${'eodhd' | 'jquants'}/${string}`;
+const marketIndexChartPath = /^\/market-data\/indices\/(eodhd|jquants)\/[A-Z0-9][A-Z0-9._-]{0,31}$/;
 
 function isMarketOperationsPage(pathname: string, renewal: boolean) {
 	return (
 		(renewal && pathname === '/market-data') ||
+		marketIndexChartPath.test(pathname) ||
 		marketOperationsOwnerPages.some((path) => path === pathname)
 	);
 }

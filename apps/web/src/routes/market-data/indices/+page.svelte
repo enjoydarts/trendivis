@@ -15,6 +15,13 @@
 		params.set('page', String(page));
 		return `?${params}`;
 	}
+	function indexHref(provider: string, code: string) {
+		const href = resolve('/market-data/indices/[provider]/[code]', {
+			provider,
+			code
+		});
+		return data.date ? `${href}?${new URLSearchParams({ date: data.date })}` : href;
+	}
 </script>
 
 <svelte:head><title>{ja ? '指数データ' : 'Index data'} · Trendivis</title></svelte:head>
@@ -67,11 +74,17 @@
 					<tbody
 						>{#each data.items as item (`${item.provider}-${item.code}`)}
 							<tr
-								><td>{item.name}</td><td class="numeric">{item.symbol}</td><td
-									>{item.provider === 'jquants' ? 'J-Quants' : 'EODHD'}</td
-								><td><time datetime={item.date}>{item.date}</time></td><td class="numeric"
-									>{format.format(item.close)}</td
-								></tr
+								><td>{item.name}</td><td class="numeric"
+									><a
+										class="text-link"
+										href={indexHref(item.provider, item.code)}
+										aria-label={ja
+											? `${item.symbol} ${item.name} のチャートを表示`
+											: `View chart for ${item.symbol} ${item.name}`}>{item.symbol}</a
+									></td
+								><td>{item.provider === 'jquants' ? 'J-Quants' : 'EODHD'}</td><td
+									><time datetime={item.date}>{item.date}</time></td
+								><td class="numeric">{format.format(item.close)}</td></tr
 							>
 						{/each}</tbody
 					>

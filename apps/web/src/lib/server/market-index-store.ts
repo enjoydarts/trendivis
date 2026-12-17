@@ -9,9 +9,32 @@ export type MarketIndexRow = {
 	close: number;
 };
 export type MarketIndexLatest = { date: string; rows: MarketIndexRow[] };
+export type MarketIndexBar = MarketIndexRow & { session: string };
+export type MarketIndexSeries = { bars: MarketIndexBar[]; lastObservedAt: string };
+
+interface MarketIndexCapturePointer {
+	date: string;
+	object_key: string | null;
+	row_count: number;
+	completed_at: number;
+}
+
+interface SeriesCacheEntry {
+	session: string;
+	completedAt: string;
+	row: MarketIndexRow;
+}
+
+interface SeriesCache {
+	version: 1;
+	revision: string;
+	entries: SeriesCacheEntry[];
+}
 
 const leaseMs = 2 * 60_000;
 const maxRows = 20_000;
+const maxSeriesCaptures = 400;
+const seriesCachePrefix = 'market-index-series/v1';
 const codePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 
 function validProvider(value: unknown): value is MarketIndexProvider {
@@ -43,6 +66,77 @@ function validateRows(rows: readonly MarketIndexRow[]) {
 
 function validDate(date: string) {
 	return isProviderSession(date);
+}
+
+function canonicalCode(provider: MarketIndexProvider, value: string): string {
+	const code = provider === 'eodhd' ? value.replace(/\.INDX$/, '') : value;
+	if (!codePattern.test(code)) throw new Error('Invalid market index code');
+	return code;
+}
+
+function indexShard(provider: MarketIndexProvider, code: string): string {
+	const value = canonicalCode(provider, code);
+	let hash = 0x811c9dc5;
+	for (let index = 0; index < value.length; index++) {
+		hash ^= value.charCodeAt(index);
+		hash = Math.imul(hash, 0x01000193);
+	}
+	return (((hash >>> 0) % 32) >>> 0).toString(16).padStart(2, '0');
+}
+
+function isoMonthStart(date: string): string {
+	return `${date.slice(0, 7)}-01`;
+}
+
+function oneYearBefore(date: string): string {
+	const value = new Date(`${date}T00:00:00.000Z`);
+	const month = value.getUTCMonth();
+	value.setUTCFullYear(value.getUTCFullYear() - 1);
+	if (value.getUTCMonth() !== month) value.setUTCDate(0);
+	return value.toISOString().slice(0, 10);
+}
+
+function sourceRevision(captures: readonly MarketIndexCapturePointer[]): string {
+	return `${captures.length}:${captures.at(-1)?.date ?? 'none'}`;
+}
+
+function validCacheEntry(
+	value: unknown,
+	month: string,
+	provider: MarketIndexProvider
+): value is SeriesCacheEntry {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+	const entry = value as Record<string, unknown>;
+	if (
+		typeof entry.session !== 'string' ||
+		!validDate(entry.session) ||
+		entry.session.slice(0, 7) !== month ||
+		typeof entry.completedAt !== 'string' ||
+		!Number.isFinite(Date.parse(entry.completedAt)) ||
+		!entry.row ||
+		typeof entry.row !== 'object' ||
+		Array.isArray(entry.row)
+	)
+		return false;
+	try {
+		validateRows([entry.row as MarketIndexRow]);
+		canonicalCode(provider, (entry.row as MarketIndexRow).code);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function inBatches<T, U>(
+	items: readonly T[],
+	concurrency: number,
+	map: (item: T) => Promise<U>
+): Promise<U[]> {
+	const results: U[] = [];
+	for (let offset = 0; offset < items.length; offset += concurrency) {
+		results.push(...(await Promise.all(items.slice(offset, offset + concurrency).map(map))));
+	}
+	return results;
 }
 
 export class MarketIndexStore {
@@ -169,6 +263,146 @@ export class MarketIndexStore {
 			.first<{ date: string; object_key: string | null; row_count: number }>();
 		if (!capture) return null;
 		return this.readCapture(capture);
+	}
+
+	/** Reads up to one year of a single code, reusing monthly per-shard R2 artifacts. */
+	async readSeries(
+		provider: MarketIndexProvider,
+		codeInput: string,
+		through?: string
+	): Promise<MarketIndexSeries | null> {
+		if (!validProvider(provider)) throw new Error('Invalid market index provider');
+		const code = canonicalCode(provider, codeInput);
+		if (through !== undefined && !validDate(through)) throw new Error('Invalid market index date');
+
+		let endDate = through;
+		if (endDate === undefined) {
+			const latest = await this.db
+				.prepare(
+					`SELECT date FROM market_index_captures
+					WHERE provider=? AND status='complete' ORDER BY date DESC LIMIT 1`
+				)
+				.bind(provider)
+				.first<{ date: string }>();
+			if (!latest) return null;
+			if (!validDate(latest.date)) throw new Error('Invalid latest market index capture date');
+			endDate = latest.date;
+		}
+		const startDate = oneYearBefore(endDate);
+		const rangeStart = isoMonthStart(startDate);
+		// A lexical day 31 upper bound includes the entire last month without rolling year 9999.
+		const rangeEnd = `${endDate.slice(0, 7)}-31`;
+		const { results: capturesDesc } = await this.db
+			.prepare(
+				`SELECT date,object_key,row_count,completed_at
+				FROM market_index_captures
+				WHERE provider=? AND status='complete' AND date BETWEEN ? AND ?
+				ORDER BY date DESC LIMIT ?`
+			)
+			.bind(provider, rangeStart, rangeEnd, maxSeriesCaptures)
+			.all<MarketIndexCapturePointer>();
+		if (!capturesDesc.length) return null;
+		const captures = capturesDesc.reverse();
+		const months = new Map<string, MarketIndexCapturePointer[]>();
+		for (const capture of captures) {
+			if (
+				!validDate(capture.date) ||
+				capture.date < rangeStart ||
+				capture.date > rangeEnd ||
+				!Number.isSafeInteger(capture.completed_at) ||
+				capture.completed_at < 0
+			) {
+				throw new Error('Invalid market index capture pointer');
+			}
+			const month = capture.date.slice(0, 7);
+			const monthCaptures = months.get(month) ?? [];
+			monthCaptures.push(capture);
+			months.set(month, monthCaptures);
+		}
+
+		const shard = indexShard(provider, code);
+		const entries: SeriesCacheEntry[] = [];
+		for (const [month, monthCaptures] of months) {
+			entries.push(...(await this.readSeriesMonth(provider, month, shard, monthCaptures)));
+		}
+
+		const matching = new Map<string, SeriesCacheEntry>();
+		for (const entry of entries) {
+			if (entry.session < startDate || entry.session > endDate) continue;
+			const canonical = canonicalCode(provider, entry.row.code);
+			if (canonical !== code) continue;
+			const existing = matching.get(entry.session);
+			if (!existing || entry.row.code === code) matching.set(entry.session, entry);
+		}
+		const selected = [...matching.values()].sort((left, right) =>
+			left.session.localeCompare(right.session)
+		);
+		if (!selected.length) return null;
+		return {
+			bars: selected.map(({ session, row }) => ({ session, ...row, code })),
+			lastObservedAt: selected.at(-1)!.completedAt
+		};
+	}
+
+	private async readSeriesMonth(
+		provider: MarketIndexProvider,
+		month: string,
+		shard: string,
+		captures: readonly MarketIndexCapturePointer[]
+	): Promise<SeriesCacheEntry[]> {
+		const revision = sourceRevision(captures);
+		const key = `${seriesCachePrefix}/${provider}/${month}/${shard}.json`;
+		let cachedObject: R2ObjectBody | null = null;
+		try {
+			cachedObject = await this.bucket.get(key);
+			if (cachedObject) {
+				const payload: unknown = await cachedObject.json();
+				if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+					const value = payload as Partial<SeriesCache>;
+					if (
+						value.version === 1 &&
+						value.revision === revision &&
+						Array.isArray(value.entries) &&
+						value.entries.every(
+							(entry) =>
+								validCacheEntry(entry, month, provider) &&
+								indexShard(provider, entry.row.code) === shard
+						)
+					) {
+						return value.entries;
+					}
+				}
+			}
+		} catch {
+			// A cache miss or bad cache must not prevent reading the canonical capture archive.
+		}
+
+		const entries = await inBatches(captures, 5, async (capture) => {
+			const archive = await this.readCapture(capture);
+			const completedAt = new Date(capture.completed_at).toISOString();
+			return archive.rows
+				.filter((row) => indexShard(provider, row.code) === shard)
+				.map((row) => ({ session: capture.date, completedAt, row }));
+		});
+		const normalizedEntries = entries
+			.flat()
+			.sort(
+				(left, right) =>
+					left.session.localeCompare(right.session) || left.row.code.localeCompare(right.row.code)
+			);
+		try {
+			await this.bucket.put(
+				key,
+				JSON.stringify({ version: 1, revision, entries: normalizedEntries } satisfies SeriesCache),
+				{
+					onlyIf: cachedObject ? { etagMatches: cachedObject.etag } : { etagDoesNotMatch: '*' },
+					httpMetadata: { contentType: 'application/json' }
+				}
+			);
+		} catch {
+			// Cache writes are optional; return the canonical result even if R2 is read-only.
+		}
+		return normalizedEntries;
 	}
 
 	async read(provider: MarketIndexProvider, date: string): Promise<MarketIndexLatest | null> {

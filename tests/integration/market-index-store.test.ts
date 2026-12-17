@@ -14,6 +14,7 @@ const runtime = new Miniflare({
 	r2Buckets: ['BUCKET']
 });
 let store: MarketIndexStore;
+let bucket: R2Bucket;
 const now = Date.parse('2026-11-03T22:00:00Z');
 const rows: MarketIndexRow[] = [
 	{ code: 'SPX', open: 6800, high: 6820, low: 6790, close: 6810 },
@@ -32,7 +33,8 @@ before(async () => {
 			.filter((statement) => statement.trim())
 			.map((statement) => db.prepare(statement))
 	);
-	store = new MarketIndexStore(db, (await runtime.getR2Bucket('BUCKET')) as unknown as R2Bucket, {
+	bucket = (await runtime.getR2Bucket('BUCKET')) as unknown as R2Bucket;
+	store = new MarketIndexStore(db, bucket, {
 		leaseMs: 100
 	});
 });
@@ -85,4 +87,84 @@ test('provider captures stay independent and invalid row payloads are rejected',
 	);
 	assert.equal(await store.readLatest('jquants'), null);
 	assert.equal(await store.read('eodhd', '2026-11-05'), null);
+});
+
+test('readSeries caches monthly shards and invalidates when an older capture is completed', async () => {
+	const captures: [string, MarketIndexRow[]][] = [
+		['2025-12-15', [{ code: 'TESTSERIES', open: null, high: null, low: null, close: -1 }]],
+		['2026-01-15', [{ code: 'TESTSERIES.INDX', open: 10, high: 12, low: 9, close: 11 }]],
+		[
+			'2026-02-10',
+			[
+				{ code: 'TESTSERIES', open: 11, high: 13, low: 10, close: 12 },
+				{ code: 'OTHER', open: 20, high: 22, low: 19, close: 21 }
+			]
+		]
+	];
+	for (const [date, captureRows] of captures) {
+		const at = Date.parse(`${date}T22:00:00.000Z`);
+		const token = await store.claim('eodhd', date, at);
+		assert.ok(token);
+		assert.equal(await store.save('eodhd', date, token, captureRows, at), true);
+	}
+
+	const db = await runtime.getD1Database('DB');
+	const reads: string[] = [];
+	const countingBucket = {
+		get(key: string) {
+			reads.push(key);
+			return bucket.get(key);
+		},
+		put(key: string, value: string | ArrayBuffer | ArrayBufferView, options?: R2PutOptions) {
+			return bucket.put(key, value, options);
+		}
+	} as unknown as R2Bucket;
+	const seriesStore = new MarketIndexStore(db, countingBucket);
+	const first = await seriesStore.readSeries('eodhd', 'TESTSERIES.INDX', '2026-02-10');
+	assert.ok(first);
+	assert.deepEqual(
+		first.bars.map(({ session, code, close }) => ({ session, code, close })),
+		[
+			{ session: '2025-12-15', code: 'TESTSERIES', close: -1 },
+			{ session: '2026-01-15', code: 'TESTSERIES', close: 11 },
+			{ session: '2026-02-10', code: 'TESTSERIES', close: 12 }
+		]
+	);
+	assert.equal(first.bars[0]?.open, null);
+	assert.equal(first.lastObservedAt, '2026-02-10T22:00:00.000Z');
+	assert.equal(reads.filter((key) => key.startsWith('market-index-captures/')).length, 3);
+	assert.equal(reads.filter((key) => key.startsWith('market-index-series/')).length, 3);
+
+	reads.length = 0;
+	assert.deepEqual(await seriesStore.readSeries('eodhd', 'TESTSERIES', '2026-02-10'), first);
+	assert.equal(reads.filter((key) => key.startsWith('market-index-captures/')).length, 0);
+	assert.equal(reads.filter((key) => key.startsWith('market-index-series/')).length, 3);
+
+	const insertedDate = '2026-01-05';
+	const insertedAt = Date.parse(`${insertedDate}T22:00:00.000Z`);
+	const insertedToken = await store.claim('eodhd', insertedDate, insertedAt);
+	assert.ok(insertedToken);
+	assert.equal(
+		await store.save(
+			'eodhd',
+			insertedDate,
+			insertedToken,
+			[{ code: 'TESTSERIES.INDX', open: 9, high: 11, low: 8, close: 10 }],
+			insertedAt
+		),
+		true
+	);
+	reads.length = 0;
+	const refreshed = await seriesStore.readSeries('eodhd', 'TESTSERIES', '2026-02-10');
+	assert.ok(refreshed);
+	assert.deepEqual(
+		refreshed.bars.map(({ session }) => session),
+		['2025-12-15', '2026-01-05', '2026-01-15', '2026-02-10']
+	);
+	assert.equal(reads.filter((key) => key.startsWith('market-index-captures/')).length, 2);
+	assert.equal(reads.filter((key) => key.startsWith('market-index-series/')).length, 3);
+
+	const latest = await store.readSeries('eodhd', 'TESTSERIES');
+	assert.ok(latest);
+	assert.equal(latest.bars.at(-1)?.session, '2026-02-10');
 });
