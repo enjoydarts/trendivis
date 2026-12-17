@@ -265,6 +265,68 @@ export class MarketIndexStore {
 		return this.readCapture(capture);
 	}
 
+	/** Reads a small, latest-first window for a fast first chart paint. */
+	async readSeriesPreview(
+		provider: MarketIndexProvider,
+		codeInput: string,
+		through?: string
+	): Promise<MarketIndexSeries | null> {
+		if (!validProvider(provider)) throw new Error('Invalid market index provider');
+		const code = canonicalCode(provider, codeInput);
+		if (through !== undefined && !validDate(through)) throw new Error('Invalid market index date');
+
+		const query =
+			through === undefined
+				? this.db
+						.prepare(
+							`SELECT date,object_key,row_count,completed_at
+						FROM market_index_captures
+						WHERE provider=? AND status='complete'
+						ORDER BY date DESC LIMIT 5`
+						)
+						.bind(provider)
+				: this.db
+						.prepare(
+							`SELECT date,object_key,row_count,completed_at
+						FROM market_index_captures
+						WHERE provider=? AND status='complete' AND date<=?
+						ORDER BY date DESC LIMIT 5`
+						)
+						.bind(provider, through);
+		const { results } = await query.all<MarketIndexCapturePointer>();
+		if (!results.length) return null;
+
+		const captures = results.reverse();
+		const daily = await Promise.all(
+			captures.map(async (capture) => {
+				if (
+					!validDate(capture.date) ||
+					!Number.isSafeInteger(capture.completed_at) ||
+					capture.completed_at < 0
+				)
+					throw new Error('Invalid market index capture pointer');
+				const archive = await this.readCapture(capture);
+				const completedAt = new Date(capture.completed_at).toISOString();
+				return archive.rows
+					.filter((row) => canonicalCode(provider, row.code) === code)
+					.map((row) => ({ session: capture.date, completedAt, row }));
+			})
+		);
+		const matching = new Map<string, SeriesCacheEntry>();
+		for (const entry of daily.flat()) {
+			const existing = matching.get(entry.session);
+			if (!existing || entry.row.code === code) matching.set(entry.session, entry);
+		}
+		const selected = [...matching.values()].sort((left, right) =>
+			left.session.localeCompare(right.session)
+		);
+		if (!selected.length) return null;
+		return {
+			bars: selected.map(({ session, row }) => ({ session, ...row, code })),
+			lastObservedAt: selected.at(-1)!.completedAt
+		};
+	}
+
 	/** Reads up to one year of a single code, reusing monthly per-shard R2 artifacts. */
 	async readSeries(
 		provider: MarketIndexProvider,

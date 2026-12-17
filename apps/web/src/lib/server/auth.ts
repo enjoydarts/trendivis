@@ -156,6 +156,9 @@ function isMarketOperationsPage(pathname: string, renewal: boolean) {
 export function isPrivateMarketOperationsOwnerPath(method: string, url: URL, renewal = false) {
 	return (
 		(isMarketOperationsPage(url.pathname, renewal) && ['GET', 'HEAD', 'POST'].includes(method)) ||
+		(['GET', 'HEAD'].includes(method) &&
+			url.pathname.endsWith('/history') &&
+			marketIndexChartPath.test(url.pathname.slice(0, -'/history'.length))) ||
 		((url.pathname === '/api/v1/logo-dev-connection' ||
 			url.pathname === '/api/v1/market-connection') &&
 			method === 'POST')

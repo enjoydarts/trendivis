@@ -168,3 +168,58 @@ test('readSeries caches monthly shards and invalidates when an older capture is 
 	assert.ok(latest);
 	assert.equal(latest.bars.at(-1)?.session, '2026-02-10');
 });
+
+test('readSeriesPreview reads at most five latest captures and honors a historical through date', async () => {
+	for (let day = 1; day <= 6; day++) {
+		const date = `2026-12-${String(day).padStart(2, '0')}`;
+		const at = Date.parse(`${date}T22:00:00.000Z`);
+		const token = await store.claim('eodhd', date, at);
+		assert.ok(token);
+		const captureRows: MarketIndexRow[] = [
+			{ code: 'PREVIEW.INDX', open: null, high: null, low: null, close: day }
+		];
+		if (day === 6) {
+			captureRows.push({ code: 'PREVIEW', open: 10, high: null, low: 8, close: 99 });
+		}
+		assert.equal(await store.save('eodhd', date, token, captureRows, at), true);
+	}
+
+	const db = await runtime.getD1Database('DB');
+	const reads: string[] = [];
+	const countingBucket = {
+		get(key: string) {
+			reads.push(key);
+			return bucket.get(key);
+		}
+	} as unknown as R2Bucket;
+	const previewStore = new MarketIndexStore(db, countingBucket);
+	const latest = await previewStore.readSeriesPreview('eodhd', 'PREVIEW.INDX');
+	assert.ok(latest);
+	assert.deepEqual(
+		latest.bars.map(({ session, close }) => ({ session, close })),
+		[
+			{ session: '2026-12-02', close: 2 },
+			{ session: '2026-12-03', close: 3 },
+			{ session: '2026-12-04', close: 4 },
+			{ session: '2026-12-05', close: 5 },
+			{ session: '2026-12-06', close: 99 }
+		]
+	);
+	assert.equal(latest.bars.at(-1)?.open, 10);
+	assert.equal(latest.bars.at(-1)?.high, null);
+	assert.equal(latest.bars.at(-1)?.low, 8);
+	assert.equal(latest.lastObservedAt, '2026-12-06T22:00:00.000Z');
+	assert.equal(reads.length, 5);
+	assert.ok(reads.every((key) => key.startsWith('market-index-captures/')));
+
+	reads.length = 0;
+	const historical = await previewStore.readSeriesPreview('eodhd', 'PREVIEW', '2026-12-04');
+	assert.ok(historical);
+	assert.deepEqual(
+		historical.bars.map(({ session }) => session),
+		['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04']
+	);
+	assert.equal(historical.bars.at(-1)?.close, 4);
+	assert.equal(historical.lastObservedAt, '2026-12-04T22:00:00.000Z');
+	assert.equal(reads.length, 5);
+});

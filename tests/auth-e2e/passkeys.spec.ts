@@ -940,6 +940,10 @@ async function seedImportedHistory(configPath: string, directory: string) {
 		});
 		const indexStore = new MarketIndexStore(proxy.env.DB, proxy.env.HISTORY);
 		for (const [session, close] of [
+			['2025-08-20', 4_000],
+			['2026-08-14', 5_170],
+			['2026-08-17', 5_180],
+			['2026-08-18', 5_185],
 			[firstSession, 5_190],
 			[lastSession, 5_200]
 		] as const) {
@@ -3171,6 +3175,19 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			name: 'SOX.INDX PHLX Semiconductor のチャートを表示'
 		});
 		await expect(chartLink).toHaveAttribute('href', archiveIndexPath);
+		let releaseHistoryRequest = () => {};
+		let signalHistoryRequest = () => {};
+		const historyRequestStarted = new Promise<void>((resolve) => {
+			signalHistoryRequest = resolve;
+		});
+		const historyRequestRelease = new Promise<void>((resolve) => {
+			releaseHistoryRequest = resolve;
+		});
+		await page.route(origin + archiveIndexPath + '/history', async (route) => {
+			signalHistoryRequest();
+			await historyRequestRelease;
+			await route.continue();
+		});
 		await chartLink.click();
 		await expect(page).toHaveURL(origin + archiveIndexPath);
 		await expect(page.getByRole('heading', { name: /SOX\.INDX/ })).toBeVisible();
@@ -3182,11 +3199,21 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			'aria-valuetext',
 			`${lastSession}, 終値 5,200 ポイント`
 		);
+		await historyRequestStarted;
+		await expect(page.getByText('過去1年分の履歴を読み込み中…', { exact: true })).toBeVisible();
+		releaseHistoryRequest();
+		await expect(chartSession).toHaveAttribute('max', '5');
 		await chartSession.press('Home');
-		await expect(chartSession).toHaveAttribute(
-			'aria-valuetext',
-			`${firstSession}, 終値 5,190 ポイント`
-		);
+		await expect(chartSession).toHaveAttribute('aria-valuetext', '2025-08-20, 終値 4,000 ポイント');
+		const anonymous = await request.newContext();
+		try {
+			const denied = await anonymous.get(origin + archiveIndexPath + '/history', {
+				maxRedirects: 0
+			});
+			expect(denied.status()).toBe(303);
+		} finally {
+			await anonymous.dispose();
+		}
 		await page.getByRole('button', { name: '週足' }).click();
 		await expect(page.getByRole('img', { name: '週足価格チャート' })).toBeVisible();
 		await expect(chartSession).toHaveAttribute(
