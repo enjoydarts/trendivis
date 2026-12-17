@@ -8,6 +8,7 @@ Use Node.js 24 or later, pnpm 10.34.9, and a browser with a WebAuthn authenticat
 
 ```dotenv
 AUTH_ORIGIN=http://localhost:5173
+INSIGHTS_MODE=private
 AUTH_SETUP_KEY=<your generated setup key>
 MARKET_DATA_VAULT_KEY=<your generated vault key>
 ```
@@ -20,21 +21,11 @@ pnpm dev --port 5173 --strictPort
 
 Open [http://localhost:5173](http://localhost:5173). The host and port must match `AUTH_ORIGIN` exactly. Enter the setup key on the first visit and register a passkey. In **Passkeys**, add a second credential on a separate authenticator before relying on the installation. After setup, you can remove `AUTH_SETUP_KEY` from `.dev.vars` and restart the server.
 
-## Deploy Trendivis on a push to main
-
-The [GitHub Actions workflow](../.github/workflows/deploy-production.yml) verifies changes on `main`, then applies migrations and deploys the web and market collection Workers to Cloudflare. It waits for `https://app.trendivis.com/login` to respond over HTTPS. Keep the GitHub `production` environment restricted to the `main` branch. The workflow renders its configuration with [the production configuration script](../scripts/cloudflare-production-config.mjs).
-
-Set `CLOUDFLARE_ACCOUNT_ID` and `TRENDIVIS_D1_DATABASE_ID` as `production` environment variables. Add `CLOUDFLARE_API_TOKEN` as an environment secret. The deployment token needs Workers Scripts Write, D1 Write, Queues Write and Workers R2 Storage Read for the target account, plus Zone Read and Workers Routes Write for `trendivis.com`. The target D1 database is `trendivis-production` and the private R2 bucket is `trendivis-production-history`. The renderer uses the collection queue names from the local Wrangler config with the `-production` suffix. Create those resources before starting the workflow. [GitHub Actions on Cloudflare](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/) · [Worker permissions](https://developers.cloudflare.com/workers/authorization/workers/)
-
-For the first release, generate and save a fresh owner setup key and vault key locally using the commands above. Add them as `AUTH_SETUP_KEY` and `MARKET_DATA_VAULT_KEY` environment secrets in GitHub. The workflow sends the owner setup key only to the web Worker and the vault key to both Workers. Visit the site, register the owner and backup passkeys, then remove `AUTH_SETUP_KEY` from GitHub and the web Worker. Keep a secure backup of the vault key. Subsequent deployments retain Cloudflare secrets when the workflow omits them. A rotated vault key requires re-entering the provider credentials.
-
-The first release can boot with no provider data. Use the authenticated settings to enter the J-Quants and EODHD keys and request budgets. When ready to start automatic collection, set `TRENDIVIS_COLLECTION_ENABLED=true` in the GitHub `production` environment and rerun the workflow on `main`. This activates the paid Worker’s scheduled JP and US collection and the configured backfill lanes. The app does not copy local fixture data, passkeys, or provider keys into production.
-
-## Private hosted Worker
+## Deploy to your Cloudflare account
 
 Choose an HTTPS hostname you control in Cloudflare. In your Cloudflare account, create a D1 database and a private R2 bucket for this installation. Keep the bucket's public access disabled. Use separate resources, secrets, and passkeys for other installations.
 
-Copy [the local Wrangler configuration](../apps/web/wrangler.jsonc) to `apps/web/wrangler.self-hosting.jsonc` and adjust the copy for your Cloudflare resources. Leave the checked-in configuration available for local fixtures.
+Copy [the local Wrangler configuration](../apps/web/wrangler.jsonc) to `apps/web/wrangler.self-hosting.jsonc` and adjust the copy for your Cloudflare resources. Keep the checked-in configuration for local fixtures. The repository’s release workflow targets the maintainers’ installation; use your own configuration and credentials for a separate deployment.
 
 - Set `name` to the Worker name for this installation. Keep `workers_dev` and `preview_urls` disabled when using a custom domain. Add a custom domain route such as `"routes": [{ "pattern": "trendivis.example.com", "custom_domain": true }]`.
 - Keep the `ASSETS` binding, Worker entry path, compatibility date, and SvelteKit asset directory from the local configuration.
@@ -52,11 +43,18 @@ After signing in to Wrangler with the account that owns these resources, run the
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
+pnpm --filter @trendivis/web exec wrangler deploy --dry-run --config wrangler.self-hosting.jsonc
 pnpm --filter @trendivis/web exec wrangler d1 migrations apply DB --remote --config wrangler.self-hosting.jsonc
 pnpm --filter @trendivis/web exec wrangler deploy --config wrangler.self-hosting.jsonc --secrets-file .env.self-hosting
 ```
 
 Visit the exact configured origin, enter the setup key, and register the owner and a backup passkey. Remove `AUTH_SETUP_KEY` from the Worker secrets once setup is complete. A later code deployment preserves existing Worker secrets, so use the Cloudflare dashboard or Wrangler secret deletion to remove the bootstrap key. After storing the vault key securely, remove the temporary secrets file. [Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/) · [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/)
+
+## Save market data credentials
+
+Set the generated `MARKET_DATA_VAULT_KEY` for your local or hosted installation before adding provider keys. Keep a secure backup of the vault key separately from the database. Trendivis encrypts provider credentials before writing them to D1. If you lose the vault key, configure a new one and re-enter the provider credentials.
+
+After signing in, open **Data connections** to add, test, replace, or remove a J-Quants or EODHD key. Adding, replacing, and removing a key require a recent passkey sign-in. To download daily prices, open **Market data** and choose a provider. Use a trading date within your provider's coverage. [Market data and coverage](market-data.md) · [Provider guide](../packages/providers/README.md)
 
 ## Import prices from CSV
 
@@ -86,21 +84,15 @@ Wrangler's local development Worker requires an explicit request to its schedule
 
 In `INSIGHTS_EODHD_MODE=bulk`, the US stock and ETF job becomes eligible 30 minutes after the exchange close, using the trading calendar for early closes and daylight saving time. The same bulk feeds provide daily prices and splits for supported US stock and ETF listings. If the quote count in either asset class is below 99% of the prior quoted listings that still appear in the current roster, the early feed is retried during the first three hours after the close. The job then saves the nonempty exact-date feed and tracks any remaining missing prices. ETFs are available under **Market data → US ETFs**. Market snapshots and screeners use the common stock subset.
 
-When production collection is enabled, a fresh US archive starts with up to one year of bulk prices and splits for the same stock and ETF roster. Self-hosted installations can opt in with `INSIGHTS_US_BULK_HISTORY_MODE=enabled` on the market scan Worker. Each trading date uses two whole-exchange requests. EODHD accounts for each as 100 calls, so about 250 trading dates use about 50,000 call units before roster checks, retries, and other scheduled work. The job checkpoints days in D1 before building the per-symbol histories used by charts in R2. Its budget checks use the provider's ordinary daily allowance and the limits saved in Trendivis. Ongoing post-close bulk collection then adds new sessions. [EODHD Bulk API](https://eodhd.com/financial-apis/bulk-api-eod-splits-dividends)
+Set `INSIGHTS_US_BULK_HISTORY_MODE=enabled` on the market scan Worker to initialize up to one year of bulk prices and splits for the same stock and ETF roster. Each trading date uses two whole-exchange requests. Check your provider’s current accounting rules before choosing a range. The job checkpoints days in D1 before building the per-symbol histories used by charts in R2. Its budget checks use the provider's ordinary daily allowance and the limits saved in Trendivis. Ongoing post-close bulk collection then adds new sessions. [EODHD Bulk API](https://eodhd.com/financial-apis/bulk-api-eod-splits-dividends)
 
-The separate EODHD daily scan requests the S&P 500 benchmark in the same post-close cycle and retries an unpublished observation the following US morning. If the stock snapshot is already public inside the private workspace, a matching benchmark observation creates a new snapshot revision for the same trading date and preserves the original revision. Stock and ETF data continue to be collected while the benchmark is pending.
+The separate EODHD daily scan requests the S&P 500 benchmark in the same post-close cycle and retries an unpublished observation the following US morning. If the stock snapshot is already published in the workspace, a matching benchmark observation creates a new snapshot revision for the same trading date and preserves the original revision. Stock and ETF data continue to be collected while the benchmark is pending.
 
-### D1 and R2 layout for daily collection
+### Storage and upgrades
 
-For an existing installation, pause JP collection while applying migrations `079` and `080` and updating the Workers. The new schema requires the updated JP writer. Keep the web and collection Workers on the same D1 database and private R2 bucket. Back up both storage bindings because D1 stores references to objects in R2.
+The web and collection Workers share D1 for metadata, coverage, and resumable job progress, and a private R2 bucket for archived provider data and chart histories. D1 stores references to R2 objects, so back up both bindings together. Back up the vault key separately.
 
-For new US captures, D1 holds the frozen roster, job progress, and R2 references. Recent chart rows for a completion batch are stored together in R2 and read in groups during stock snapshot publication. Per-symbol R2 checkpoints keep the overlapping histories and split events used for long-range stock and ETF charts. New checkpoints are compressed. Readers also support older uncompressed objects and historic rows with recent chart data still in D1.
-
-For new JP captures, D1 stores each distinct dated instrument payload once and links each snapshot to the exact instrument version observed on that date. Raw source pages remain in R2. The reader includes earlier snapshots, and applying the migrations preserves their data. No provider fetch is required to apply either migration.
-
-In the local December 14, 2026 US capture, 11,034 listing rows contained 52,945,769 bytes of recent chart JSON in D1. A SQLite replay of this date used 69.0 MB with the old representation and 7.6 MB with the new representation, including the roster, manifests and indexes. The chart payload moves to R2. A sample of 221 saved per-symbol checkpoints shrank from 5,016,076 to 892,639 bytes with gzip. The sample decoded to the same JSON, with a local p95 of 0.39 ms for decompression and parsing after the bytes were available. This measurement excludes Cloudflare network latency. The stock snapshot job now reads recent batches from R2. Individual chart history still uses per-symbol checkpoints, and browsing the published snapshot uses its existing read path.
-
-Replaying 44,582 master rows from ten local JP sessions into the old and new SQLite schemas used 21.2 MB and 10.8 MB respectively, including their indexes. This compares storage for new rows. Historical rows remain in their original format, and the D1 roster and observation indexes still grow as new dates are retained.
+Before an upgrade, inspect the pending migrations and pause collection if your upgrade changes a schema used by a running Worker. Apply the migrations before resuming collection with the updated Workers.
 
 ### Backfill US ETF history on existing local installations
 
@@ -127,21 +119,7 @@ This uses the EODHD connection and request budget already configured for the pri
 
 The helper polls the local `7 16 * * *` trigger, prints the latest job counts, and exits when the job completes or reaches a terminal failure. It makes live EODHD requests using the local app's saved key and budget, so use it only when you intend to perform the capture. It does not clear local D1/R2 state. Re-running it resumes the same incomplete anchor and skips each already completed ETF. This helper is for the initial local history capture. Hosted installations continue to use their existing daily bulk collection for ongoing ETF accumulation.
 
-If the job pauses, first inspect its status and the per-symbol error codes. For local state, from the repository root run:
-
-```sh
-pnpm --filter @trendivis/web exec wrangler d1 execute DB --local \
-  --config wrangler.market-scan.jsonc --command "SELECT j.session_date,j.status,j.expected_count,SUM(s.status='complete') AS complete,SUM(s.status='failed') AS failed FROM insights_us_etf_backfill_jobs j LEFT JOIN insights_us_etf_backfill_symbols s ON s.session_date=j.session_date GROUP BY j.session_date ORDER BY j.session_date DESC LIMIT 1; SELECT symbol,security_id,status,attempts,last_error_code,retry_after FROM insights_us_etf_backfill_symbols WHERE session_date=(SELECT MAX(session_date) FROM insights_us_etf_backfill_jobs) AND status!='complete' ORDER BY status,symbol;"
-```
-
-A `blocked` pause usually means the key, connection, account access, or saved budget needs attention. Provider-wide throttling and service errors pause queued work for 15 minutes before retry. Individual failures are retried with backoff and become terminal after four attempts. If the job is terminally failed, correct the underlying issue, then explicitly requeue its failed symbols and reopen the same local job (replace the date below with the session reported by the query):
-
-```sh
-pnpm --filter @trendivis/web exec wrangler d1 execute DB --local \
-  --config wrangler.market-scan.jsonc --command "UPDATE insights_us_etf_backfill_symbols SET status='queued',attempts=0,retry_after=NULL,last_error_code=NULL,claim_token=NULL,lease_until=NULL WHERE session_date='YYYY-MM-DD' AND status='failed'; UPDATE insights_us_etf_backfill_jobs SET status='running',completed_at=NULL,updated_at=unixepoch()*1000 WHERE session_date='YYYY-MM-DD';"
-```
-
-Rerun the local helper to continue. This preserves all previously completed ETFs. Preserve the D1 database and R2 bucket: they hold the frozen roster and raw history needed to resume without repeating successful captures. [EODHD Bulk API](https://eodhd.com/financial-apis/bulk-api-eod-splits-dividends)
+If the job pauses, inspect the provider connection, plan access, and request budget. Preserve the local storage directory so successfully completed work can be reused.
 
 After upgrading an installation with previously completed scans, open **Market data** and run the index repair if prompted. Each click verifies a bounded set of original R2 pages and rebuilds their index without any provider requests. Repeat until the repair prompt clears. Older completed scans remain available by their existing symbol URLs even when a symbol has no price in the latest scan.
 

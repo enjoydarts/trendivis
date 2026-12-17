@@ -18,9 +18,10 @@ pnpm lint
 pnpm test
 pnpm exec playwright install chromium
 pnpm test:e2e
+pnpm test:e2e:insights
 pnpm test:e2e:auth
 ```
 
-On Linux, add `--with-deps` to the Playwright install command if the browser's system dependencies are missing. Both browser suites require loopback networking. The passkey suite builds and starts a local Worker, applies migrations to fresh storage, and uses virtual authenticators. Keep local credentials and downloaded market data out of the repository. See the [analysis worker guide](workers/analysis/README.md) for Python engine checks.
+On Linux, add `--with-deps` to the Playwright install command if the browser's system dependencies are missing. The browser suites require loopback networking. The passkey suite builds and starts a local Worker, applies migrations to fresh storage, and uses virtual authenticators. Keep local credentials and downloaded market data out of the repository. See the [analysis worker guide](workers/analysis/README.md) for Python engine checks.
 
-In a pull request, describe the user-facing change, how to verify it, and any storage or configuration changes. Use [the security policy](SECURITY.md) to report a suspected vulnerability privately.
+In a pull request, describe the user-facing change, how to verify it, and any storage or configuration changes. Update the relevant public guide when changing a setup or workflow. Use [the security policy](SECURITY.md) to report a suspected vulnerability privately.

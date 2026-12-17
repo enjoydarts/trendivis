@@ -1,24 +1,26 @@
-# テクニカル指標の計算
+# Technical indicator calculations
 
-指標の計算版は `trendivis-indicators-v1`。保存済みの日足を市場の取引日順に処理し、取引カレンダーで確認した欠損は計算系列を区切る。期間不足や必要項目の欠損は `null`。異なる株価調整基準を同じ系列に混ぜない。AI分析にはルールで計算した数値と対応する根拠キーを渡す。
+The calculation version is `trendivis-indicators-v1`. Calculations process saved daily bars in exchange-session order. A gap confirmed by the exchange calendar starts a new series. Insufficient history or a missing required input produces `null`. Price series with different adjustment bases are never mixed. AI analysis receives rule-calculated values together with their evidence keys.
 
-| 指標                       | 定義                                                                                                                                                   |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| SMA5/20/25/50/75/200       | 当日を含む直近N取引日の終値の算術平均。                                                                                                                |
-| EMA12/26/50                | 対象期間の単純平均で初期化し、以後の重みは `2/(N+1)`。                                                                                                 |
-| RSI14                      | 14日間の平均上昇幅と平均下落幅を初期値にWilder法で平滑化。両方がゼロの横ばいは50。                                                                     |
-| MACD                       | EMA12−EMA26。シグナルはMACDのEMA9、ヒストグラムは両者の差。                                                                                            |
-| ボリンジャーバンド         | SMA20 ± 直近20終値の母標準偏差の2倍。帯域幅は上下幅をSMA20で割る。                                                                                     |
-| ATR14、ADX14、DI14         | 高値・安値と前日終値を使うWilder方式。ATR%は `ATR14 / 終値 × 100`。ADXはトレンドの強さを示す。方向の判定にはDIなど別の根拠を使う。                     |
-| ストキャスティクス         | `%K=100×(終値−14日安値)/(14日高値−14日安値)`。`%D`は連続する3点の%Kの平均。分母がゼロなら欠損。                                                        |
-| RVOL20、OBV                | RVOL20は当日の出来高を直前20日平均で割る。OBVは各連続系列の初日を0とし、終値上昇日に出来高を足し、下落日に引く。必要な出来高が欠ける場合は算出しない。 |
-| 移動平均乖離率             | `(終値 / SMA − 1) × 100`。                                                                                                                             |
-| 52週高値・安値             | 連続する252取引日の高値の最大値と安値の最小値。乖離は `(終値 / 極値 − 1) × 100`。高値・安値が不足する場合は欠損。                                      |
-| ROC、期間騰落率            | 5・20・21・63・126・252取引日等について `(終値 / N日前の終値 − 1) × 100`。                                                                             |
-| ヒストリカルボラティリティ | 20・60・252取引日の対数収益率の標本標準偏差を `√252 × 100` 倍する。                                                                                    |
-| スイング高値・安値         | 中心日の前後3取引日を見て局所的な高値・安値を確認する。前側の値と厳密比較し、後側の同値を許す。後ろ3取引日を観測した日に確定する。                     |
-| ベンチマーク相対           | 同じ開始・終了の取引日で銘柄とTOPIXまたはS&P 500の騰落率を算出し、その差を使う。入力に指数を含める場合は指数の外部送信許可も必要。                     |
+These definitions describe the implemented calculations. They do not imply that every input is available for every instrument or market. A value is available only when its required saved data is present and meets the checks for that calculation.
 
-米国株の旧アーカイブには終値と出来高だけの期間がある。株式分割の検証が取れ、同じ基準の高値・安値がそろう区間でレンジ系指標を計算する。過去時点のAI分析は対象日時以前に確定していたスナップショットの終値系列を利用する。
+| Indicator                 | Definition                                                                                                                                                                                                                                                     |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SMA 5/20/25/50/75/200     | Arithmetic mean of the most recent N trading-session closes, including the current session.                                                                                                                                                                    |
+| EMA 12/26/50              | Initialized with the simple average for the period. Subsequent weights use `2/(N+1)`.                                                                                                                                                                          |
+| RSI 14                    | Wilder smoothing initialized from the 14-session average gain and average loss. A flat series with both equal to zero returns 50.                                                                                                                              |
+| MACD                      | `EMA12 − EMA26`. The signal line is the 9-period EMA of MACD; the histogram is MACD minus the signal line.                                                                                                                                                     |
+| Bollinger Bands           | `SMA20 ± 2 × population standard deviation` of the most recent 20 closes. Bandwidth is `(upper band − lower band) / SMA20`.                                                                                                                                    |
+| ATR 14, ADX 14, DI 14     | Wilder calculations using high, low, and the previous close. `ATR% = ATR14 / close × 100`. ADX measures trend strength; direction is assessed separately, for example with DI.                                                                                 |
+| Stochastic                | `%K = 100 × (close − 14-session low) / (14-session high − 14-session low)`. `%D` is the mean of three consecutive `%K` values. A zero denominator produces `null`.                                                                                             |
+| RVOL 20, OBV              | RVOL 20 divides current volume by the average volume of the preceding 20 sessions. OBV starts at zero for each continuous series, adds volume on a higher close, and subtracts it on a lower close. Missing required volume produces `null`.                   |
+| Moving-average deviation  | `(close / SMA − 1) × 100`.                                                                                                                                                                                                                                     |
+| 52-week high and low      | Maximum high and minimum low across 252 consecutive trading sessions. Deviation is `(close / extreme − 1) × 100`. Missing required highs or lows produce `null`.                                                                                               |
+| ROC and period return     | For periods such as 5, 20, 21, 63, 126, and 252 trading sessions: `(close / close N sessions earlier − 1) × 100`.                                                                                                                                              |
+| Historical volatility     | Sample standard deviation of log returns over 20, 60, or 252 sessions, annualized as `standard deviation × √252 × 100`.                                                                                                                                        |
+| Swing highs and lows      | A local extreme is checked against the three sessions before and after its center session. The comparison is strict on the earlier side and allows equality on the later side. It becomes confirmed when the third following session is observed.              |
+| Benchmark relative return | The difference between the instrument's and benchmark's returns over the same start and end sessions, using TOPIX or the S&P 500 when available. If an index is included in an external analysis request, permission to send that index data is also required. |
 
-探索ではSMA25、5日騰落率、RVOL20、市場ごとのHV20四分位、SMA5とSMA25の直近5日クロスを利用する。最高終値はOHLCの最高値とは別の補助指標として維持する。必要な項目が確定していないプリセットは探索画面に表示しない。
+Older US archives contain periods with close and volume only. Range-based indicators are calculated only where split coverage is verified and high and low are available on the same price basis. Point-in-time AI analysis uses the close series from snapshots published by the requested cutoff.
+
+The current screener uses SMA 25, five-session return, RVOL 20, each market's HV 20 quartile, and SMA 5/SMA 25 crosses observed in the latest five sessions. The highest close is kept separate from the OHLC high. A preset is omitted from the screener when its required inputs are not confirmed.

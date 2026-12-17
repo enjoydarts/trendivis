@@ -4,7 +4,7 @@ Trendivis ships fixture adapters and optional, read-only HTTP adapters for J-Qua
 
 ## Check from the app
 
-Open **Data connections** after [enabling owner sign-in with passkeys](../../README.md#owner-sign-in-with-passkeys) and [setting up credential encryption](../../README.md#save-market-data-credentials). Register the provider API key in that page. Trendivis stores it encrypted and clears the input after saving. The key can be replaced or removed in the same page.
+Open **Data connections** after enabling owner sign-in with passkeys and setting up credential encryption. Register the provider API key on that page. Trendivis stores it encrypted and clears the input after saving. The key can be replaced or removed on the same page. [Passkey setup](../../docs/self-hosting.md#local-installation-with-passkeys) · [Credential setup](../../docs/self-hosting.md#save-market-data-credentials)
 
 To verify a saved key, choose the provider, a symbol, and a trading date. The result shows the call count and dates returned. The diagnostic does not persist the returned historical bars.
 
