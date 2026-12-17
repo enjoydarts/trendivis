@@ -458,6 +458,11 @@
 					>{backfillMessages[locale].title}</a
 				>{/if}
 			<a class="button" href={resolve('/market-data/topix')}>{topixMessages[locale].title}</a>
+			{#if native}
+				<a class="button" href={resolve('/market-data/indices')}
+					>{locale === 'ja' ? '株価指数一覧' : 'Market indices'}</a
+				>
+			{/if}
 			<a class="button" href={resolve('/market-data/recovery')}
 				>{dailyRecoveryMessages[locale].title}</a
 			>

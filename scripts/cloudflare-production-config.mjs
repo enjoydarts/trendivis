@@ -93,6 +93,7 @@ const marketConfig = {
 		...vars,
 		...marketQueueVars,
 		D1_ACCOUNT_ID: accountId,
+		MARKET_INDEX_MODE: mode,
 		RENEWAL_JOBS: renewalJobs,
 		INSIGHTS_US_LIVE_MODE: mode === 'live' ? 'enabled' : 'disabled'
 	},

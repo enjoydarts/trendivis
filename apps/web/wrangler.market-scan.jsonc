@@ -40,6 +40,7 @@
 	"queues": {
 		"producers": [
 			{ "binding": "DAILY_SCANS", "queue": "trendivis-daily-scans-local" },
+			{ "binding": "INDEX_BACKFILL", "queue": "trendivis-daily-scans-local" },
 			{ "binding": "US_INSIGHTS", "queue": "trendivis-us-insights-local" },
 			{ "binding": "JQUANTS_BACKFILL", "queue": "trendivis-jquants-backfill-local" },
 			{ "binding": "TOPIX_BACKFILL", "queue": "trendivis-topix-backfill-local" }

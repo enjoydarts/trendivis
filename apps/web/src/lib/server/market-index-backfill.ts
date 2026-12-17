@@ -1,0 +1,51 @@
+import { exchangeSessions } from '@trendivis/providers';
+import { MarketIndexBackfillStore } from './market-index-backfill-store.ts';
+import { captureMarketIndexDate, type MarketIndexEnv } from './market-index-collector.ts';
+import type { MarketIndexProvider } from './market-index-store.ts';
+
+const day = 86_400_000;
+const retryDelaySeconds = 60;
+
+export type MarketIndexBackfillMessage = { indexBackfill: MarketIndexProvider };
+
+export function indexBackfillProvider(message: unknown): MarketIndexProvider | null {
+	if (!message || typeof message !== 'object' || !('indexBackfill' in message)) return null;
+	return message.indexBackfill === 'eodhd' || message.indexBackfill === 'jquants'
+		? message.indexBackfill
+		: null;
+}
+
+export async function advanceMarketIndexBackfill(
+	env: MarketIndexEnv,
+	provider: MarketIndexProvider,
+	requestFetch: typeof fetch = globalThis.fetch,
+	now: () => Date = () => new Date()
+): Promise<number | null> {
+	const cursors = new MarketIndexBackfillStore(env.DB);
+	const claim = await cursors.claim(provider, now().getTime());
+	if (!claim) return null;
+	const { date, fromDate, token } = claim;
+	const sessions =
+		provider === 'jquants' ? exchangeSessions('JP', date, date, env.calendarYears) : undefined;
+	const result =
+		sessions?.length === 0
+			? 'empty'
+			: await captureMarketIndexDate(env, provider, date, { requestFetch, now, backfill: true });
+	const time = now().getTime();
+	if (result === 'retry') {
+		await cursors.defer(provider, token, time + retryDelaySeconds * 1_000, time);
+		return retryDelaySeconds;
+	}
+	const nextDate =
+		date > fromDate
+			? new Date(Date.parse(date + 'T00:00:00Z') - day).toISOString().slice(0, 10)
+			: null;
+	return (await cursors.finish(provider, token, nextDate, time, {
+		saved: result !== 'empty',
+		missing: result === 'empty'
+	})) && nextDate
+		? provider === 'jquants' && result !== 'empty'
+			? 12
+			: 0
+		: null;
+}

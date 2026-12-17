@@ -16,6 +16,8 @@ import { type CsvMetadata, parseFixtureCsv, validateBar } from './csv.ts';
 export { FIXTURE_CUTOFF, FIXTURE_EVALUATION, fixtureCalendar } from './calendar.ts';
 export { parseFixtureCsv } from './csv.ts';
 export { normalizeV03Bars, validateNormalizedBars } from './normalize-v03.ts';
+export { fetchDailyMarketIndices } from './market-index-bulk.ts';
+export type { DailyMarketIndexResult, DailyMarketIndexRow } from './market-index-bulk.ts';
 
 export const FIXTURE_REVISION = 'synthetic-v1';
 const metadata = { revision: FIXTURE_REVISION, basis: 'raw' } as const;

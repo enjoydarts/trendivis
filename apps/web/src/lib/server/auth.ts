@@ -135,6 +135,7 @@ const marketOperationsOwnerPages = [
 	'/market-data/budget',
 	'/market-data/backfill',
 	'/market-data/topix',
+	'/market-data/indices',
 	'/market-data/recovery',
 	'/market-data/news'
 ] as const;

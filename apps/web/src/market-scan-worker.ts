@@ -23,6 +23,13 @@ import {
 	type DailyRecoveryTarget
 } from './lib/server/market-daily-recovery.ts';
 import { MarketDailyScanStore } from './lib/server/market-daily-scans.ts';
+import { collectDailyMarketIndices } from './lib/server/market-index-collector.ts';
+import { MarketIndexBackfillStore } from './lib/server/market-index-backfill-store.ts';
+import {
+	advanceMarketIndexBackfill,
+	indexBackfillProvider,
+	type MarketIndexBackfillMessage
+} from './lib/server/market-index-backfill.ts';
 import { publishLatestJpInsights } from './lib/server/insights/jp-auto-publish.ts';
 import { ensureJpInsightsHistoryBootstrap } from './lib/server/insights/jp-history-bootstrap.ts';
 import { UsUniverseStore } from './lib/server/insights/us-universe-store.ts';
@@ -51,6 +58,7 @@ import {
 
 type ScanMessage =
 	| { jobId: string; generation?: number }
+	| MarketIndexBackfillMessage
 	| JQuantsBackfillMessage
 	| TopixBackfillMessage
 	| { session: string };
@@ -60,6 +68,7 @@ interface DailyScanEnv extends MarketScanStepEnv, KeyBindings, D1EmailBindings {
 	AI_MARKET_AUTOMATION?: string;
 	calendarYears?: ExchangeCalendarYears;
 	MARKET_SCAN_MODE: string;
+	MARKET_INDEX_MODE?: string;
 	INSIGHTS_MODE?: string;
 	RENEWAL_HOME?: string;
 	RENEWAL_JOBS?: string;
@@ -71,6 +80,7 @@ interface DailyScanEnv extends MarketScanStepEnv, KeyBindings, D1EmailBindings {
 	US_INSIGHTS?: Queue<{ session: string }>;
 	US_INSIGHTS_QUEUE_NAME?: string;
 	DAILY_SCANS: Queue<DailyRecoveryTarget>;
+	INDEX_BACKFILL?: Queue<MarketIndexBackfillMessage>;
 	MARKET_SCAN_QUEUE_NAME?: string;
 	MARKET_SCAN_DLQ_NAME?: string;
 	JQUANTS_BACKFILL?: Queue<JQuantsBackfillMessage>;
@@ -421,6 +431,20 @@ const worker = {
 		}
 		await retryJpAfterBudgetSetup(env, config, controller.scheduledTime);
 		if (controller.cron === dailyScanRecoveryCron) {
+			if (live && env.INSIGHTS_MODE === 'private' && env.MARKET_INDEX_MODE === 'live') {
+				const indices = Promise.all([
+					collectDailyMarketIndices(env, controller.scheduledTime),
+					(async () => {
+						const ready = await new MarketIndexBackfillStore(env.DB).ready(Date.now());
+						if (ready.length)
+							await env.INDEX_BACKFILL?.sendBatch(
+								ready.map((indexBackfill) => ({ body: { indexBackfill } }))
+							);
+					})()
+				]);
+				if (execution) execution.waitUntil(indices);
+				else await indices;
+			}
 			await ensureJpDailyScan(env, config, controller.scheduledTime);
 			await ensureJpComparisonDay(env, config, controller.scheduledTime);
 			await ensureUsBenchmarkScan(env, config, controller.scheduledTime);
@@ -504,6 +528,20 @@ const worker = {
 					const target = parseDailyRecoveryTarget(body);
 					if (target) await new MarketDailyRecoveryStore(env.DB).record(target, 'delivery');
 				} else if (isDailyQueue && config) {
+					const indexBackfill = indexBackfillProvider(body);
+					if (
+						indexBackfill &&
+						config.mode === 'live' &&
+						env.INSIGHTS_MODE === 'private' &&
+						env.MARKET_INDEX_MODE === 'live' &&
+						config.marketList.some((market) => market.provider === indexBackfill)
+					) {
+						const delaySeconds = await advanceMarketIndexBackfill(env, indexBackfill);
+						if (delaySeconds !== null)
+							await env.INDEX_BACKFILL?.send({ indexBackfill }, { delaySeconds });
+						message.ack();
+						continue;
+					}
 					const target = parseDailyRecoveryTarget(body);
 					const retryAfter =
 						target && (await advanceDailyScan(target, config, env, message.attempts > 1));
@@ -578,8 +616,9 @@ export default {
 		);
 	},
 	queue(batch: MessageBatch<ScanMessage>, env: DailyScanEnv, execution?: ExecutionContext) {
-		const workload =
-			batch.queue === (env.US_INSIGHTS_QUEUE_NAME ?? 'trendivis-us-insights-local')
+		const workload = batch.messages.some(({ body }) => indexBackfillProvider(body))
+			? 'backfill.indices'
+			: batch.queue === (env.US_INSIGHTS_QUEUE_NAME ?? 'trendivis-us-insights-local')
 				? 'daily.us'
 				: batch.queue.includes('backfill')
 					? 'backfill.jp'
