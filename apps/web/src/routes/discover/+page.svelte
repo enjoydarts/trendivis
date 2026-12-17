@@ -538,63 +538,69 @@
 				</aside>
 			{/each}
 			{#if groups.length}
-				<div class="results-heading">
-					<div>
-						<h2>検索結果</h2>
+				<section class="results-card panel" aria-labelledby="search-results-heading">
+					<div class="panel-head results-heading">
+						<div>
+							<h2 id="search-results-heading">検索結果</h2>
+						</div>
+						<p>
+							{pagination.totalMatches.toLocaleString()}件が一致
+						</p>
 					</div>
-					<p>
-						{pagination.totalMatches.toLocaleString()}件が一致
-					</p>
-				</div>
-				{#if combinedItems.length}
-					<CompanyRows
-						items={combinedItems}
-						{savedIds}
-						saveResult={actionStatus}
-						filters={companyFilters}
-						returnTo={page.url.searchParams.has('page')
-							? `/discover?${pageQuery(pagination.page)}`
-							: `/discover?${searchUrl}`}
-						budgetYen={filters.budgetYen}
-						budgetUsd={filters.budgetUsd}
-						discoveryReasons={combinedDiscoveryReasons}
-						showMarket={market === 'ALL'}
-					/>
-					{#if pagination.totalPages > 1}
-						<nav class="pagination" aria-label="検索結果のページ送り">
-							<div class="pagination-range">
-								<strong
-									>{pagination.first.toLocaleString()}〜{pagination.last.toLocaleString()}件</strong
-								>
-								<span> / {pagination.totalMatches.toLocaleString()}件</span>
-							</div>
-							<div class="pagination-controls">
-								{#if pagination.page > 1}
-									<a href={resolve(`/discover?${pageQuery(pagination.page - 1)}`)} aria-label="前へ"
-										>← 前へ</a
+					{#if combinedItems.length}
+						<div class="results-rows">
+							<CompanyRows
+								items={combinedItems}
+								{savedIds}
+								saveResult={actionStatus}
+								filters={companyFilters}
+								returnTo={page.url.searchParams.has('page')
+									? `/discover?${pageQuery(pagination.page)}`
+									: `/discover?${searchUrl}`}
+								budgetYen={filters.budgetYen}
+								budgetUsd={filters.budgetUsd}
+								discoveryReasons={combinedDiscoveryReasons}
+								showMarket={market === 'ALL'}
+							/>
+						</div>
+						{#if pagination.totalPages > 1}
+							<nav class="pagination" aria-label="検索結果のページ送り">
+								<div class="pagination-range">
+									<strong
+										>{pagination.first.toLocaleString()}〜{pagination.last.toLocaleString()}件</strong
 									>
-								{:else}
-									<span class="pagination-disabled" aria-disabled="true">← 前へ</span>
-								{/if}
-								<span class="pagination-current">
-									<strong>{pagination.page}</strong> / {pagination.totalPages}ページ
-								</span>
-								{#if pagination.page < pagination.totalPages}
-									<a href={resolve(`/discover?${pageQuery(pagination.page + 1)}`)} aria-label="次へ"
-										>次へ →</a
-									>
-								{:else}
-									<span class="pagination-disabled" aria-disabled="true">次へ →</span>
-								{/if}
-							</div>
-						</nav>
+									<span> / {pagination.totalMatches.toLocaleString()}件</span>
+								</div>
+								<div class="pagination-controls">
+									{#if pagination.page > 1}
+										<a
+											href={resolve(`/discover?${pageQuery(pagination.page - 1)}`)}
+											aria-label="前へ">← 前へ</a
+										>
+									{:else}
+										<span class="pagination-disabled" aria-disabled="true">← 前へ</span>
+									{/if}
+									<span class="pagination-current">
+										<strong>{pagination.page}</strong> / {pagination.totalPages}ページ
+									</span>
+									{#if pagination.page < pagination.totalPages}
+										<a
+											href={resolve(`/discover?${pageQuery(pagination.page + 1)}`)}
+											aria-label="次へ">次へ →</a
+										>
+									{:else}
+										<span class="pagination-disabled" aria-disabled="true">次へ →</span>
+									{/if}
+								</div>
+							</nav>
+						{/if}
+					{:else}
+						<div class="no-results panel-body">
+							<strong>条件に合う銘柄がありません</strong>
+							<p>別の目的を選ぶか、検索条件を変更してください。</p>
+						</div>
 					{/if}
-				{:else}
-					<div class="no-results panel panel-body">
-						<strong>条件に合う銘柄がありません</strong>
-						<p>別の目的を選ぶか、検索条件を変更してください。</p>
-					</div>
-				{/if}
+				</section>
 				{#each groups as group (group.market)}
 					<section
 						class="market-results panel panel-body"
@@ -801,11 +807,20 @@
 		align-items: end;
 		justify-content: space-between;
 		gap: 12px;
-		margin-bottom: 14px;
 	}
 	.results-heading h2 {
 		margin-top: 4px;
 		font-size: 22px;
+	}
+	.results-card {
+		margin-bottom: 18px;
+	}
+	.results-rows {
+		min-width: 0;
+		padding-inline: clamp(8px, 1.15vw, var(--panel-padding));
+	}
+	.results-rows :global(.company-list) {
+		border-top: 0;
 	}
 	.market-results {
 		margin: 0 0 18px;
@@ -983,11 +998,8 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 16px;
-		margin: 0 0 25px;
 		padding: 14px 16px;
-		border: 1px solid var(--border);
-		border-radius: 12px;
-		background: var(--surface);
+		border-top: 1px solid var(--border);
 		color: var(--muted);
 		font-size: 13px;
 	}
@@ -1035,9 +1047,6 @@
 		margin: 0 0 12px;
 		color: var(--muted);
 		font-size: 13px;
-	}
-	.no-results {
-		margin-block: 12px;
 	}
 	.no-results p {
 		margin-top: 5px;

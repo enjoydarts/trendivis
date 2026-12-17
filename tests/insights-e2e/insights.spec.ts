@@ -468,14 +468,23 @@ test('pages through a shared Japan and US result set and searches US tickers fro
 	page
 }) => {
 	await page.goto('/discover?market=ALL');
-	const list = page.locator('.company-list');
+	const results = page.getByRole('region', { name: '検索結果', exact: true });
+	await expect(results).toHaveClass(/\bpanel\b/);
+	const list = results.locator('.company-list');
 	const rows = list.locator('.company-row');
-	const pager = page.getByRole('navigation', { name: '検索結果のページ送り' });
+	const pager = results.getByRole('navigation', { name: '検索結果のページ送り' });
 	await expect(pager).toHaveCount(1);
 	await expect(rows).toHaveCount(25);
 	await expect(rows.first().locator('.market-label')).toHaveText('日本株');
 	await expect(rows.nth(1).locator('.market-label')).toHaveText('米国株');
 	await expect(pager).toContainText(/1\s*〜\s*25件\s*\/\s*48件/);
+	const viewport = page.viewportSize()!;
+	await page.setViewportSize({ width: 920, height: viewport.height });
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(920);
+	const cardBounds = (await results.boundingBox())!;
+	const actions = (await rows.first().getByRole('link', { name: '会社を見る' }).boundingBox())!;
+	expect(actions.x + actions.width).toBeLessThanOrEqual(cardBounds.x + cardBounds.width);
+	await page.setViewportSize(viewport);
 	const first = await rows.evaluateAll((elements) => elements.map((element) => element.id));
 
 	await pager.getByRole('link', { name: /次へ/ }).click();
@@ -514,6 +523,10 @@ test('pages through a shared Japan and US result set and searches US tickers fro
 	await expect(rows).toHaveCount(1);
 	await expect(rows.first()).toContainText('Maple Harbor');
 	await expect(rows.first().locator('.market-label')).toHaveText('米国株');
+	await search.fill('NO-MATCH-TEST');
+	await search.press('Enter');
+	await expect(results.getByText('条件に合う銘柄がありません')).toBeVisible();
+	await expect(results).toContainText('0件が一致');
 });
 
 test('company detail expands the price chart when there is no evidence panel', async ({ page }) => {
