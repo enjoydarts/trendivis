@@ -1495,9 +1495,25 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		await page.goto(origin + '/market-data');
 		await expect(page.locator('html')).toHaveAttribute('lang', 'en');
 		await expect(page.getByRole('heading', { name: 'Market data', exact: true })).toBeVisible();
+		const englishIndexLink = page
+			.locator('.research-page-header')
+			.getByRole('link', { name: 'Market indices' });
+		await expect(englishIndexLink).toHaveAttribute('href', '/market-data/indices');
+		await page.goto(origin + '/market-data?source=csv');
+		await expect(
+			page.locator('.research-page-header').getByRole('link', { name: 'Market indices' })
+		).toHaveAttribute('href', '/market-data/indices');
+		await page.goto(origin + '/market-data');
 		await chooseResearchPreference(page, '日本語');
 		await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
 		await expect(page.getByRole('heading', { name: '市場データ', exact: true })).toBeVisible();
+		await expect(
+			page.locator('.research-page-header').getByRole('link', { name: '株価指数一覧' })
+		).toHaveAttribute('href', '/market-data/indices');
+		await page.goto(origin + '/market-data?source=csv');
+		await expect(
+			page.locator('.research-page-header').getByRole('link', { name: '株価指数一覧' })
+		).toHaveAttribute('href', '/market-data/indices');
 
 		await page.goto(origin + '/connections');
 		await expect(page.locator('html')).toHaveAttribute('lang', 'ja');
@@ -3173,8 +3189,60 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 	});
 	await test.step('find the archived SOX index through ordinary research search', async () => {
 		await page.goto(origin + '/market-data?source=native&q=SOX');
+		const persistentIndexLink = page
+			.locator('.research-page-header')
+			.getByRole('link', { name: '株価指数一覧' });
+		await expect(persistentIndexLink).toHaveAttribute('href', '/market-data/indices');
 		const catalogSearch = page.getByRole('link', { name: '指数アーカイブで検索' });
 		await expect(catalogSearch).toHaveAttribute('href', '/market-data/indices?q=SOX');
+		expect(await catalogSearch.evaluate((link) => link.closest('form'))).toBeNull();
+		const originalViewport = page.viewportSize() ?? { width: 1280, height: 800 };
+		try {
+			for (const width of [360, 980, 1280]) {
+				await page.setViewportSize({ width, height: originalViewport.height });
+				await expect(persistentIndexLink).toBeVisible();
+				expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+					width
+				);
+				const importPanel = page.locator('section.panel[aria-labelledby="import-prices"]');
+				const catalogPanel = page.locator('section.panel[aria-labelledby="imported-symbols"]');
+				const importBounds = await importPanel.boundingBox();
+				const catalogBounds = await catalogPanel.boundingBox();
+				const mainBounds = await page.locator('main.workspace-content').boundingBox();
+				expect(importBounds).not.toBeNull();
+				expect(catalogBounds).not.toBeNull();
+				expect(mainBounds).not.toBeNull();
+				if (!importBounds || !catalogBounds || !mainBounds)
+					throw new Error('Market data panels are missing from the responsive layout');
+				for (const box of [importBounds, catalogBounds]) {
+					expect(box.x).toBeGreaterThanOrEqual(mainBounds.x - 1);
+					expect(box.x + box.width).toBeLessThanOrEqual(mainBounds.x + mainBounds.width + 1);
+				}
+				const controls = await catalogPanel
+					.locator(
+						'form.catalog-search select, form.catalog-search input, form.catalog-search button'
+					)
+					.evaluateAll((elements) =>
+						elements.map((element) => {
+							const box = element.getBoundingClientRect();
+							return { left: box.left, right: box.right };
+						})
+					);
+				expect(controls.length).toBeGreaterThan(0);
+				for (const control of controls) {
+					expect(control.left).toBeGreaterThanOrEqual(catalogBounds.x - 1);
+					expect(control.right).toBeLessThanOrEqual(catalogBounds.x + catalogBounds.width + 1);
+				}
+				if (width < 1080) {
+					expect(importBounds.y + importBounds.height).toBeLessThanOrEqual(catalogBounds.y + 1);
+				} else {
+					expect(importBounds.x + importBounds.width).toBeLessThanOrEqual(catalogBounds.x + 1);
+					expect(catalogBounds.width).toBeGreaterThan(importBounds.width);
+				}
+			}
+		} finally {
+			await page.setViewportSize(originalViewport);
+		}
 		await catalogSearch.click();
 		await expect(page).toHaveURL(origin + '/market-data/indices?q=SOX');
 		const catalogRow = page.getByRole('row').filter({ hasText: 'SOX.INDX' });

@@ -127,11 +127,18 @@
 					: t.description}
 		</p>
 	</div>
-	<a class="text-link" href="#market-tools-heading">{locale === 'ja' ? '管理メニュー' : 'Tools'}</a>
+	<div class="research-page-actions">
+		<a class="button" href={resolve('/market-data/indices')}
+			>{locale === 'ja' ? '株価指数一覧' : 'Market indices'}</a
+		>
+		<a class="text-link" href="#market-tools-heading"
+			>{locale === 'ja' ? '管理メニュー' : 'Tools'}</a
+		>
+	</div>
 </div>
 
 {#if data.source === 'native' && data.renewal}
-	<section class="panel">
+	<section class="panel renewal-status">
 		<div class="panel-head"><h2 class="research-section-title">朝刊の生成状況</h2></div>
 		<div class="panel-body">
 			{#each data.renewal as edition (edition.market)}
@@ -147,7 +154,7 @@
 		</div>
 	</section>
 {/if}
-<div class="import-layout" class:csv-layout={data.source !== 'native'}>
+<div class="import-layout" class:with-import={Boolean(budget)}>
 	{#if budget}
 		<section class="panel" aria-labelledby="import-prices">
 			<div class="panel-head">
@@ -302,14 +309,16 @@
 						)}>{t.catalogClearSearch}</a
 					>
 				{/if}
-				{#if data.source === 'native' && data.catalog.query}
+			</form>
+			{#if data.source === 'native' && data.catalog.query}
+				<p class="catalog-index-link">
 					<a
 						class="text-link"
 						href={resolve(`/market-data/indices?${new URLSearchParams({ q: data.catalog.query })}`)}
 						>{locale === 'ja' ? '指数アーカイブで検索' : 'Search index archive'}</a
 					>
-				{/if}
-			</form>
+				</p>
+			{/if}
 			{#if native && data.catalog.needsRepair}
 				<form
 					method="post"
@@ -465,11 +474,6 @@
 					>{backfillMessages[locale].title}</a
 				>{/if}
 			<a class="button" href={resolve('/market-data/topix')}>{topixMessages[locale].title}</a>
-			{#if native}
-				<a class="button" href={resolve('/market-data/indices')}
-					>{locale === 'ja' ? '株価指数一覧' : 'Market indices'}</a
-				>
-			{/if}
 			<a class="button" href={resolve('/market-data/recovery')}
 				>{dailyRecoveryMessages[locale].title}</a
 			>
@@ -492,6 +496,9 @@
 </section>
 
 <style>
+	.renewal-status {
+		margin-block-end: var(--page-section-gap);
+	}
 	.market-tools-panel {
 		margin-block-start: var(--page-section-gap);
 	}
@@ -523,12 +530,12 @@
 	}
 	.import-layout {
 		display: grid;
-		grid-template-columns: minmax(0, 400px) minmax(0, 1fr);
+		grid-template-columns: minmax(0, 1fr);
 		align-items: start;
 		gap: 16px;
 	}
-	.csv-layout {
-		grid-template-columns: minmax(0, 1fr);
+	.catalog-index-link {
+		margin: 0;
 	}
 	form,
 	fieldset {
@@ -644,9 +651,9 @@
 	.symbol-arrow {
 		display: flex;
 	}
-	@media (max-width: 920px) {
-		.import-layout {
-			grid-template-columns: minmax(0, 1fr);
+	@media (min-width: 1080px) {
+		.import-layout.with-import {
+			grid-template-columns: minmax(280px, min(400px, 38%)) minmax(0, 1fr);
 		}
 	}
 	@media (max-width: 420px) {
