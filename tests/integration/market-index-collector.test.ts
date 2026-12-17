@@ -130,6 +130,7 @@ test('collects both index batches once and charges 100 EODHD credits for one req
 	assert.equal(await advanceMarketIndexBackfill(env, 'eodhd', request, () => new Date(at)), 60);
 	assert.equal(calls.length, 2, 'completed data and exhausted budgets do not call EODHD');
 	await budget.setPolicy('eodhd', { daily: 200, monthly: 200 });
+	const enqueuedMonths: string[] = [];
 	assert.equal(
 		await advanceMarketIndexBackfill(
 			env,
@@ -138,10 +139,14 @@ test('collects both index batches once and charges 100 EODHD credits for one req
 				assert.equal(new URL(String(input)).searchParams.get('date'), '2026-12-15');
 				return Response.json([]);
 			},
-			() => new Date(at + 61_000)
+			() => new Date(at + 61_000),
+			async (provider, month) => {
+				enqueuedMonths.push(`${provider}:${month}`);
+			}
 		),
 		null
 	);
+	assert.deepEqual(enqueuedMonths, ['eodhd:2026-12']);
 	assert.deepEqual(
 		await DB.prepare(
 			`SELECT status,processed_count,saved_count,missing_count

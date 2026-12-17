@@ -73,6 +73,8 @@ export function marketIndexChartRequest(event: RequestEvent): {
 	date: string;
 	store: MarketIndexStore;
 	nativeStore: MarketImportStore;
+	db: D1Database;
+	bucket: R2Bucket;
 } {
 	const { env, store: nativeStore } = requireMarketData(event);
 	const { provider, code } = event.params;
@@ -81,7 +83,15 @@ export function marketIndexChartRequest(event: RequestEvent): {
 	const date = event.url.searchParams.get('date') ?? '';
 	if (date && !isProviderSession(date)) error(400, 'Invalid index date');
 
-	return { provider, code, date, store: new MarketIndexStore(env.DB, env.HISTORY), nativeStore };
+	return {
+		provider,
+		code,
+		date,
+		store: new MarketIndexStore(env.DB, env.HISTORY),
+		nativeStore,
+		db: env.DB,
+		bucket: env.HISTORY
+	};
 }
 
 export function chartHistoryUnavailable(cause: unknown, phase: 'preview' | 'history'): never {

@@ -20,6 +20,7 @@ import {
 } from '../../apps/web/src/lib/server/market-import-store.ts';
 import { MarketJQuantsPageStore } from '../../apps/web/src/lib/server/market-jquants-page-store.ts';
 import { MarketIndexStore } from '../../apps/web/src/lib/server/market-index-store.ts';
+import { MarketIndexPreparedStore } from '../../apps/web/src/lib/server/market-index-prepared.ts';
 import { writeArtifact } from '../../apps/web/src/lib/server/v03/artifacts.ts';
 import { UsUniverseStore } from '../../apps/web/src/lib/server/insights/us-universe-store.ts';
 import { PrivateWatchlistAvailability } from '../../apps/web/src/lib/server/v03/private-watchlist-availability.ts';
@@ -968,6 +969,9 @@ async function seedImportedHistory(configPath: string, directory: string) {
 			if (!savedIndex)
 				throw new Error(`Could not save the synthetic SOX index archive for ${session}`);
 		}
+		const preparedIndices = new MarketIndexPreparedStore(proxy.env.DB, proxy.env.HISTORY);
+		await preparedIndices.prepareMonth('eodhd', '2025-08');
+		await preparedIndices.prepareMonth('eodhd', '2026-08');
 		const usHistorySchedule = exchangeSessions('US', '2025-08-19', '2026-08-19');
 		if (!usHistorySchedule?.length) throw new Error('Missing synthetic US OHLC schedule');
 		const usHistoryBars = usHistorySchedule
@@ -3182,7 +3186,7 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		});
 		await expect(chartLink).toHaveAttribute('href', archiveIndexPath);
 		await chartLink.click();
-		await expect(page).toHaveURL(origin + indexPath);
+		await expect(page).toHaveURL(origin + archiveIndexPath);
 		await expect(page.getByRole('heading', { name: 'SOX.INDX' })).toBeVisible();
 		await expect(
 			page.getByRole('img', { name: '日足価格チャート' }).locator('canvas').first()
@@ -3190,25 +3194,25 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		let chartSession = page.getByRole('slider');
 		await expect(chartSession).toHaveAttribute(
 			'aria-valuetext',
-			`${usAnalysisSession}, 終値 5,300 指数ポイント`
+			`${lastSession}, 終値 5,200 指数ポイント`
 		);
 		await page.getByRole('button', { name: '週足' }).click();
 		await expect(page.getByRole('img', { name: '週足価格チャート' })).toBeVisible();
 		await expect(chartSession).toHaveAttribute(
 			'aria-valuetext',
-			`${usAnalysisSession}, 終値 5,300 指数ポイント`
+			`${lastSession}, 終値 5,200 指数ポイント`
 		);
 		await page.getByRole('button', { name: '月足' }).click();
 		await expect(page.getByRole('img', { name: '月足価格チャート' })).toBeVisible();
 		await expect(chartSession).toHaveAttribute(
 			'aria-valuetext',
-			`${usAnalysisSession}, 終値 5,300 指数ポイント`
+			`${lastSession}, 終値 5,200 指数ポイント`
 		);
-		await page.goto(origin + `${indexPath}?date=${usAnalysisSession}`);
-		await expect(page).toHaveURL(origin + `${indexPath}?date=${usAnalysisSession}`);
+		await page.goto(origin + datedIndexChart);
+		await expect(page).toHaveURL(origin + datedIndexChart);
 		await expect(page.getByRole('slider')).toHaveAttribute(
 			'aria-valuetext',
-			`${usAnalysisSession}, 終値 5,300 指数ポイント`
+			`${firstSession}, 終値 5,190 指数ポイント`
 		);
 
 		await page.goto(origin + '/market-data/indices?q=VIX');
@@ -3219,19 +3223,6 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			name: 'VIX.INDX Cboe Volatility Index のチャートを表示'
 		});
 		await expect(vixChartLink).toHaveAttribute('href', archiveVixPath);
-		let releaseHistoryRequest = () => {};
-		let signalHistoryRequest = () => {};
-		const historyRequestStarted = new Promise<void>((resolve) => {
-			signalHistoryRequest = resolve;
-		});
-		const historyRequestRelease = new Promise<void>((resolve) => {
-			releaseHistoryRequest = resolve;
-		});
-		await page.route(origin + archiveVixPath + '/history', async (route) => {
-			signalHistoryRequest();
-			await historyRequestRelease;
-			await route.continue();
-		});
 		await vixChartLink.click();
 		await expect(page).toHaveURL(origin + archiveVixPath);
 		await expect(page.getByRole('heading', { name: /VIX\.INDX/ })).toBeVisible();
@@ -3241,16 +3232,16 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 		chartSession = page.getByRole('slider');
 		await expect(chartSession).toHaveAttribute(
 			'aria-valuetext',
-			`${lastSession}, 終値 5,200 ポイント`
+			`${lastSession}, 終値 5,200 指数ポイント`
 		);
-		await historyRequestStarted;
-		await expect(page.getByText('過去1年分の履歴を読み込み中…', { exact: true })).toBeVisible();
-		releaseHistoryRequest();
 		await expect(chartSession).toHaveAttribute('max', '5');
 		await page.getByRole('heading', { level: 1, name: 'VIX.INDX' }).hover();
 		await chartSession.focus();
 		await chartSession.press('Home');
-		await expect(chartSession).toHaveAttribute('aria-valuetext', '2025-08-20, 終値 4,000 ポイント');
+		await expect(chartSession).toHaveAttribute(
+			'aria-valuetext',
+			'2025-08-20, 終値 4,000 指数ポイント'
+		);
 		const anonymous = await request.newContext();
 		try {
 			const denied = await anonymous.get(origin + archiveVixPath + '/history', {

@@ -29,6 +29,7 @@ import {
 } from './lib/server/market-daily-recovery.ts';
 import { MarketDailyScanStore } from './lib/server/market-daily-scans.ts';
 import { collectDailyMarketIndices } from './lib/server/market-index-collector.ts';
+import { MarketIndexPreparedStore } from './lib/server/market-index-prepared.ts';
 import { syncNativeSoxIndex } from './lib/server/market-index-sox.ts';
 import { MarketIndexBackfillStore } from './lib/server/market-index-backfill-store.ts';
 import {
@@ -67,8 +68,14 @@ type ScanMessage =
 	| MarketIndexBackfillMessage
 	| JQuantsBackfillMessage
 	| TopixBackfillMessage
+	| MarketIndexSeriesMessage
 	| { soxNativeHistoryThrough: string }
 	| { session: string };
+
+type MarketIndexSeriesMessage = {
+	indexSeriesProvider: 'eodhd' | 'jquants';
+	indexSeriesMonth: string;
+};
 
 interface DailyScanEnv extends MarketScanStepEnv, KeyBindings, D1EmailBindings {
 	D1_USAGE?: AnalyticsEngineDataset;
@@ -88,7 +95,7 @@ interface DailyScanEnv extends MarketScanStepEnv, KeyBindings, D1EmailBindings {
 	US_INSIGHTS?: Queue<{ session: string }>;
 	US_INSIGHTS_QUEUE_NAME?: string;
 	DAILY_SCANS: Queue<DailyRecoveryTarget>;
-	INDEX_BACKFILL?: Queue<MarketIndexBackfillMessage>;
+	INDEX_BACKFILL?: Queue<MarketIndexBackfillMessage | MarketIndexSeriesMessage>;
 	MARKET_SCAN_QUEUE_NAME?: string;
 	MARKET_SCAN_DLQ_NAME?: string;
 	JQUANTS_BACKFILL?: Queue<JQuantsBackfillMessage>;
@@ -110,6 +117,23 @@ function soxNativeHistoryThrough(value: unknown): string | null {
 	)
 		return null;
 	return value.soxNativeHistoryThrough;
+}
+
+function indexSeriesMarker(
+	value: unknown
+): { provider: 'eodhd' | 'jquants'; month: string } | null {
+	if (
+		!value ||
+		typeof value !== 'object' ||
+		Array.isArray(value) ||
+		!('indexSeriesProvider' in value) ||
+		(value.indexSeriesProvider !== 'eodhd' && value.indexSeriesProvider !== 'jquants') ||
+		!('indexSeriesMonth' in value) ||
+		typeof value.indexSeriesMonth !== 'string' ||
+		!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(value.indexSeriesMonth)
+	)
+		return null;
+	return { provider: value.indexSeriesProvider, month: value.indexSeriesMonth };
 }
 
 type DailyConfig = NonNullable<ReturnType<typeof dailyScanConfig>>;
@@ -574,6 +598,26 @@ const worker = {
 						message.ack();
 						continue;
 					}
+					const indexSeries = indexSeriesMarker(body);
+					if (
+						indexSeries &&
+						config.mode === 'live' &&
+						env.INSIGHTS_MODE === 'private' &&
+						env.MARKET_INDEX_MODE === 'live'
+					) {
+						if (!env.HISTORY) throw new Error('Index series preparation requires HISTORY');
+						const result = await new MarketIndexPreparedStore(env.DB, env.HISTORY).prepareMonth(
+							indexSeries.provider,
+							indexSeries.month
+						);
+						console.info({
+							event: 'market_index_month_prepared',
+							...indexSeries,
+							...result
+						});
+						message.ack();
+						continue;
+					}
 					const indexBackfill = indexBackfillProvider(body);
 					if (
 						indexBackfill &&
@@ -583,7 +627,20 @@ const worker = {
 						(indexBackfill !== 'jquants' || env.MARKET_JQUANTS_INDEX_ENABLED !== 'disabled') &&
 						config.marketList.some((market) => market.provider === indexBackfill)
 					) {
-						const delaySeconds = await advanceMarketIndexBackfill(env, indexBackfill);
+						const delaySeconds = await advanceMarketIndexBackfill(
+							env,
+							indexBackfill,
+							undefined,
+							undefined,
+							async (provider, month) => {
+								if (!env.INDEX_BACKFILL)
+									throw new Error('Index month preparation queue is unavailable');
+								await env.INDEX_BACKFILL.send({
+									indexSeriesProvider: provider,
+									indexSeriesMonth: month
+								});
+							}
+						);
 						if (delaySeconds !== null)
 							await env.INDEX_BACKFILL?.send({ indexBackfill }, { delaySeconds });
 						message.ack();
@@ -664,7 +721,9 @@ export default {
 	},
 	queue(batch: MessageBatch<ScanMessage>, env: DailyScanEnv, execution?: ExecutionContext) {
 		const workload = batch.messages.some(({ body }) =>
-			Boolean(indexBackfillProvider(body) || soxNativeHistoryThrough(body))
+			Boolean(
+				indexBackfillProvider(body) || soxNativeHistoryThrough(body) || indexSeriesMarker(body)
+			)
 		)
 			? 'backfill.indices'
 			: batch.queue === (env.US_INSIGHTS_QUEUE_NAME ?? 'trendivis-us-insights-local')

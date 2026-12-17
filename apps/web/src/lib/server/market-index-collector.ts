@@ -11,6 +11,7 @@ import {
 } from './market-budget.ts';
 import { runBudgetedMarketRequest } from './market-budget-request.ts';
 import { MarketIndexStore } from './market-index-store.ts';
+import { MarketIndexPreparedStore } from './market-index-prepared.ts';
 import { syncNativeSoxIndex } from './market-index-sox.ts';
 import { scheduledScanDate } from './market-scan-schedule.ts';
 import { loadMarketVaultKey, MarketVault, type MarketVaultProvider } from './market-vault.ts';
@@ -155,7 +156,29 @@ export async function collectDailyMarketIndices(
 					requestFetch,
 					now
 				});
-				if (provider !== 'eodhd' || (outcome !== 'saved' && outcome !== 'existing')) return;
+				if (outcome !== 'saved' && outcome !== 'existing') return;
+				if (env.HISTORY) {
+					try {
+						const prepared = await new MarketIndexPreparedStore(env.DB, env.HISTORY).prepareMonth(
+							provider,
+							date.slice(0, 7)
+						);
+						console.info({
+							event: 'market_index_month_prepared',
+							provider,
+							month: date.slice(0, 7),
+							...prepared
+						});
+					} catch (error) {
+						console.warn({
+							event: 'market_index_month_prepare_failed',
+							provider,
+							month: date.slice(0, 7),
+							error: error instanceof Error ? error.message : 'internal'
+						});
+					}
+				}
+				if (provider !== 'eodhd') return;
 				try {
 					const projection = await syncNativeSoxIndex(
 						{ DB: env.DB, HISTORY: env.HISTORY },

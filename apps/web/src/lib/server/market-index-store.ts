@@ -1,6 +1,12 @@
 import { isProviderSession } from '@trendivis/providers';
 
 export type MarketIndexProvider = 'eodhd' | 'jquants';
+export type MarketIndexMonthArchive = {
+	date: string;
+	completedAt: string;
+	row: MarketIndexRow;
+};
+export type MarketIndexMonthVersion = { captureCount: number; maxDate: string | null };
 export type MarketIndexRow = {
 	code: string;
 	open: number | null;
@@ -82,6 +88,14 @@ function indexShard(provider: MarketIndexProvider, code: string): string {
 		hash = Math.imul(hash, 0x01000193);
 	}
 	return (((hash >>> 0) % 32) >>> 0).toString(16).padStart(2, '0');
+}
+
+export function canonicalMarketIndexCode(provider: MarketIndexProvider, value: string): string {
+	return canonicalCode(provider, value);
+}
+
+export function marketIndexPreparedShard(provider: MarketIndexProvider, code: string): string {
+	return indexShard(provider, code);
 }
 
 function isoMonthStart(date: string): string {
@@ -447,6 +461,64 @@ export class MarketIndexStore {
 					availableAt: new Date(capture.completed_at).toISOString()
 				}
 			: null;
+	}
+
+	/** Reads all captures in one calendar month, loading each canonical R2 archive once. */
+	async readMonth(
+		provider: MarketIndexProvider,
+		month: string
+	): Promise<{ revision: string; bars: MarketIndexMonthArchive[] }> {
+		if (!validProvider(provider) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month))
+			throw new Error('Invalid market index month');
+		const { results } = await this.db
+			.prepare(
+				`SELECT date,object_key,row_count,completed_at FROM market_index_captures
+				WHERE provider=? AND status='complete' AND date BETWEEN ? AND ?
+				ORDER BY date ASC LIMIT ?`
+			)
+			.bind(provider, `${month}-01`, `${month}-31`, maxSeriesCaptures)
+			.all<MarketIndexCapturePointer>();
+		if (!results.length) return { revision: '0:none', bars: [] };
+		const captures = results.map((capture) => {
+			if (
+				!validDate(capture.date) ||
+				capture.date.slice(0, 7) !== month ||
+				!Number.isSafeInteger(capture.completed_at) ||
+				capture.completed_at < 0
+			)
+				throw new Error('Invalid market index capture pointer');
+			return capture;
+		});
+		const batches = await inBatches(captures, 5, async (capture) => {
+			const archive = await this.readCapture(capture);
+			const completedAt = new Date(capture.completed_at).toISOString();
+			return archive.rows.map((row) => ({ date: capture.date, completedAt, row }));
+		});
+		return {
+			revision: sourceRevision(captures),
+			bars: batches.flat()
+		};
+	}
+
+	async monthVersion(
+		provider: MarketIndexProvider,
+		month: string
+	): Promise<MarketIndexMonthVersion> {
+		if (!validProvider(provider) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month))
+			throw new Error('Invalid market index month');
+		const row = await this.db
+			.prepare(
+				`SELECT COUNT(*) AS captureCount,MAX(date) AS maxDate
+				FROM market_index_captures
+				WHERE provider=? AND status='complete' AND date BETWEEN ? AND ?`
+			)
+			.bind(provider, `${month}-01`, `${month}-31`)
+			.first<{ captureCount: number; maxDate: string | null }>();
+		if (!row || !Number.isSafeInteger(row.captureCount) || row.captureCount < 0)
+			throw new Error('Invalid market index month version');
+		if (row.maxDate !== null && (!validDate(row.maxDate) || row.maxDate.slice(0, 7) !== month))
+			throw new Error('Invalid market index month version');
+		return row;
 	}
 
 	private async readSeriesMonth(

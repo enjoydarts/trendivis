@@ -19,7 +19,8 @@ export async function advanceMarketIndexBackfill(
 	env: MarketIndexEnv,
 	provider: MarketIndexProvider,
 	requestFetch: typeof fetch = globalThis.fetch,
-	now: () => Date = () => new Date()
+	now: () => Date = () => new Date(),
+	onMonthComplete?: (provider: MarketIndexProvider, month: string) => Promise<void>
 ): Promise<number | null> {
 	const cursors = new MarketIndexBackfillStore(env.DB);
 	const claim = await cursors.claim(provider, now().getTime());
@@ -31,8 +32,8 @@ export async function advanceMarketIndexBackfill(
 		sessions?.length === 0
 			? 'empty'
 			: await captureMarketIndexDate(env, provider, date, { requestFetch, now, backfill: true });
-	const time = now().getTime();
 	if (result === 'retry') {
+		const time = now().getTime();
 		await cursors.defer(provider, token, time + retryDelaySeconds * 1_000, time);
 		return retryDelaySeconds;
 	}
@@ -40,6 +41,18 @@ export async function advanceMarketIndexBackfill(
 		date > fromDate
 			? new Date(Date.parse(date + 'T00:00:00Z') - day).toISOString().slice(0, 10)
 			: null;
+	const month = date.slice(0, 7);
+	if (onMonthComplete && nextDate?.slice(0, 7) !== month) {
+		try {
+			await onMonthComplete(provider, month);
+		} catch {
+			const time = now().getTime();
+			await cursors.defer(provider, token, time + retryDelaySeconds * 1_000, time);
+			console.warn({ event: 'market_index_month_enqueue_failed', provider, month });
+			return retryDelaySeconds;
+		}
+	}
+	const time = now().getTime();
 	return (await cursors.finish(provider, token, nextDate, time, {
 		saved: result !== 'empty',
 		missing: result === 'empty'

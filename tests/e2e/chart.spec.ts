@@ -53,6 +53,8 @@ test('keeps chart panes readable and lets keyboard users inspect complete timefr
 		.locator('canvas')
 		.first();
 	await expect(monthlyPlot).toBeVisible();
+	await session.focus();
+	await page.mouse.move(0, 0);
 	await session.press('Home');
 	await expect(session).toHaveValue('0');
 	await session.press('End');
