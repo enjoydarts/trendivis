@@ -19,6 +19,7 @@ import {
 	type MarketImportSummary
 } from '../../apps/web/src/lib/server/market-import-store.ts';
 import { MarketJQuantsPageStore } from '../../apps/web/src/lib/server/market-jquants-page-store.ts';
+import { MarketIndexStore } from '../../apps/web/src/lib/server/market-index-store.ts';
 import { writeArtifact } from '../../apps/web/src/lib/server/v03/artifacts.ts';
 import { UsUniverseStore } from '../../apps/web/src/lib/server/insights/us-universe-store.ts';
 import { PrivateWatchlistAvailability } from '../../apps/web/src/lib/server/v03/private-watchlist-availability.ts';
@@ -936,6 +937,17 @@ async function seedImportedHistory(configPath: string, directory: string) {
 			requests: 0,
 			observedAt
 		});
+		const indexStore = new MarketIndexStore(proxy.env.DB, proxy.env.HISTORY);
+		const indexToken = await indexStore.claim('eodhd', lastSession, Date.parse(observedAt));
+		if (!indexToken) throw new Error('Could not claim the synthetic SOX index capture');
+		const savedIndex = await indexStore.save(
+			'eodhd',
+			lastSession,
+			indexToken,
+			[{ code: 'SOX', open: 5_100, high: 5_220, low: 5_080, close: 5_200 }],
+			Date.parse(observedAt)
+		);
+		if (!savedIndex) throw new Error('Could not save the synthetic SOX index archive');
 		const usHistorySchedule = exchangeSessions('US', '2025-08-19', '2026-08-19');
 		if (!usHistorySchedule?.length) throw new Error('Missing synthetic US OHLC schedule');
 		const usHistoryBars = usHistorySchedule
@@ -3124,6 +3136,27 @@ test('owner enrolls a backup USB passkey and uses it to sign in', async ({ page 
 			open_raw: 100,
 			adjustment_policy: 'split_adjusted'
 		});
+	});
+	await test.step('find the archived SOX index through ordinary research search', async () => {
+		await page.goto(origin + '/market-data?source=native&q=SOX');
+		const catalogSearch = page.getByRole('link', { name: '指数アーカイブで検索' });
+		await expect(catalogSearch).toHaveAttribute('href', '/market-data/indices?q=SOX');
+		await catalogSearch.click();
+		await expect(page).toHaveURL(origin + '/market-data/indices?q=SOX');
+		const catalogRow = page.getByRole('row').filter({ hasText: 'SOX.INDX' });
+		await expect(catalogRow).toContainText('EODHD');
+		await expect(catalogRow).toContainText(lastSession);
+		await expect(catalogRow).toContainText('5,200');
+
+		await page.goto(origin + '/discover?market=US&q=SOX');
+		const indexSearch = page.getByRole('link', { name: '「SOX」を保存済み指数から検索' });
+		await expect(indexSearch).toHaveAttribute('href', '/market-data/indices?q=SOX');
+		await indexSearch.click();
+		await expect(page).toHaveURL(origin + '/market-data/indices?q=SOX');
+		const row = page.getByRole('row').filter({ hasText: 'SOX.INDX' });
+		await expect(row).toContainText('EODHD');
+		await expect(row).toContainText(lastSession);
+		await expect(row).toContainText('5,200');
 	});
 
 	await test.step('the owner can save an installation-wide provider call budget', async () => {

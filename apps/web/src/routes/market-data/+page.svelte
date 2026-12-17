@@ -302,6 +302,13 @@
 						)}>{t.catalogClearSearch}</a
 					>
 				{/if}
+				{#if data.source === 'native' && data.catalog.query}
+					<a
+						class="text-link"
+						href={resolve(`/market-data/indices?${new URLSearchParams({ q: data.catalog.query })}`)}
+						>{locale === 'ja' ? '指数アーカイブで検索' : 'Search index archive'}</a
+					>
+				{/if}
 			</form>
 			{#if native && data.catalog.needsRepair}
 				<form

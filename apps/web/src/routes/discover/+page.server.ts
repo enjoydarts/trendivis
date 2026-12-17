@@ -311,6 +311,7 @@ export const load: PageServerLoad = async (event) => {
 	}));
 	return {
 		mode: service.mode,
+		canSearchIndices: service.mode === 'private' && !showChanges,
 		changes,
 		changesPage,
 		market,

@@ -361,6 +361,15 @@
 			{#if filters.q}
 				· 「{filters.q}」で検索中{/if}
 		</p>
+		{#if data.canSearchIndices && filters.q}
+			<a
+				class="index-search-link panel"
+				href={resolve(`/market-data/indices?${new URLSearchParams({ q: filters.q })}`)}
+			>
+				<span>{`「${filters.q}」を保存済み指数から検索`}</span>
+				<span aria-hidden="true">→</span>
+			</a>
+		{/if}
 
 		<form
 			method="GET"
@@ -743,6 +752,16 @@
 	}
 	.results {
 		padding-top: 30px;
+	}
+	.index-search-link {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		margin-bottom: 14px;
+		padding: 13px 16px;
+		color: var(--brand);
+		font-weight: 700;
 	}
 	.pending-markets {
 		margin-block: 12px;
