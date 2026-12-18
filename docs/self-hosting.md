@@ -34,6 +34,8 @@ Copy [the local Wrangler configuration](../apps/web/wrangler.jsonc) to `apps/web
 - Under `r2_buckets`, keep binding `HISTORY` and set `bucket_name` to the private bucket. Remove the local-only `remote: false` entries from the D1 and R2 bindings in this copy.
 - Remove the `queues` section for a deployment without daily collection replay. To enable replay, configure the producer for your installation’s daily scan queue.
 
+The minimum deployment is the web Worker, `DB` D1, private `HISTORY` R2, and `ASSETS`. Optional workers have separate jobs: [market scan](../apps/web/wrangler.market-scan.jsonc) collects scheduled provider data and handles replay; [watchlist analysis](../apps/web/wrangler.watchlist-analysis.jsonc) prepares private analyses and handles scheduled outcomes and alerts. Enable these only when you have configured their matching Queues, bindings, secrets, and Cron triggers. Their local Wrangler files are examples; verify settings against the feature guides below and your Cloudflare account before deployment. Provider access, plans, and limits vary by account.
+
 [Wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/)
 
 Generate a fresh `AUTH_SETUP_KEY` for the hosted installation. If you want to import from providers, generate a distinct `MARKET_DATA_VAULT_KEY`. Put the values in the ignored file `apps/web/.env.self-hosting` for the initial deployment. Use the `AUTH_SETUP_KEY` and `MARKET_DATA_VAULT_KEY` names shown above, and leave `AUTH_ORIGIN` in Wrangler's `vars`.
@@ -94,36 +96,13 @@ The web and collection Workers share D1 for metadata, coverage, and resumable jo
 
 Before an upgrade, inspect the pending migrations and pause collection if your upgrade changes a schema used by a running Worker. Apply the migrations before resuming collection with the updated Workers.
 
-### Backfill US ETF history on existing local installations
+### Restore or extend saved history
 
-Migration `078` adds a separate resumable ETF backfill. It freezes the ETF roster for an eligible US session, fetches up to one calendar year of daily bars and split events for each ETF, and stores each verified raw response in the private `HISTORY` bucket. Completed ETFs are retained across retries. The next normal bulk daily capture merges its latest bars with that seed, so chart history continues beyond the initial year. Split events are kept alongside bars so adjusted history can be reconstructed consistently.
+For an existing installation, keep the app, collection Worker, D1 database, private R2 bucket, and vault key aligned. Apply pending D1 migrations before updating Workers. The normal daily collection continues eligible histories; use the owner pages for bounded repair, retry, or backfill plans rather than running migration-specific scripts from an old setup.
 
-This uses the EODHD connection and request budget already configured for the private installation; it does not require buying additional credits. The worker checks the saved daily/monthly budget and EODHD's reported daily usage, and leaves purchased extra credits out of its automatic headroom calculation. Each backfill invocation is bounded to at most 44 EODHD requests (including the roster and usage checks), handling up to 20 ETFs on the first pass and 21 per pass afterward. If the configured limit or remaining provider quota is too small, the job waits and resumes later. Confirm that the EODHD account can return historical EOD prices and split history for the listed ETF exchanges before starting a live capture.
+To repair a scan index after an upgrade, open **Market data** and follow the repair prompt. The repair reindexes saved pages and makes no provider requests. To address a failed collection, use **Market data → Daily collection recovery**. For Japanese historical prices or TOPIX, use **Historical backfill** or **TOPIX readiness**. Their mode flags default to disabled; enable the matching web and collection Worker modes only after checking provider access, saved request budgets, and the appropriate queue configuration. See the sections below for those workflows.
 
-1. Apply migration `078` to the same D1 database used by the app and market scan Worker. The normal migration steps above apply it automatically when it is pending.
-2. In the app, save the EODHD API key under **Market data → Data connections** and set its existing limits under **Market data → Request budgets**. Leave enough ordinary daily and monthly headroom for the bounded backfill as well as your other EODHD jobs.
-3. For this local capture, set `INSIGHTS_MODE=private` and `INSIGHTS_EODHD_MODE=bulk` on the local app and market scan Worker. Keep their local `DB`, `HISTORY`, and `MARKET_DATA_VAULT_KEY` aligned.
-4. Run the initial historical backfill locally. Start the market scan Worker with its scheduled test endpoint enabled, then run the helper from the repository root:
-
-   ```sh
-   pnpm --filter @trendivis/web exec wrangler dev --local \
-     --config wrangler.market-scan.jsonc --test-scheduled \
-     --var INSIGHTS_MODE:private --var INSIGHTS_EODHD_MODE:bulk
-   ```
-
-   In another terminal, run:
-
-   ```sh
-   node scripts/backfill-local-us-etfs.mjs
-   ```
-
-The helper polls the local `7 16 * * *` trigger, prints the latest job counts, and exits when the job completes or reaches a terminal failure. It makes live EODHD requests using the local app's saved key and budget, so use it only when you intend to perform the capture. It does not clear local D1/R2 state. Re-running it resumes the same incomplete anchor and skips each already completed ETF. This helper is for the initial local history capture. Hosted installations continue to use their existing daily bulk collection for ongoing ETF accumulation.
-
-If the job pauses, inspect the provider connection, plan access, and request budget. Preserve the local storage directory so successfully completed work can be reused.
-
-After upgrading an installation with previously completed scans, open **Market data** and run the index repair if prompted. Each click verifies a bounded set of original R2 pages and rebuilds their index without any provider requests. Repeat until the repair prompt clears. Older completed scans remain available by their existing symbol URLs even when a symbol has no price in the latest scan.
-
-When stored history is spread over too many R2 objects for an analysis input, open the symbol detail and consolidate its saved bars by month. This rewrites the read index and preserves the original objects and their observation records. It uses no provider requests.
+When a chart history reaches the reader's storage limit, open its detail page and consolidate the selected month. Consolidation rewrites the index while retaining the original objects and observations; it makes no provider requests.
 
 ## Recover a failed daily collection
 

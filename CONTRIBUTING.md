@@ -1,5 +1,9 @@
 # Contributing to Trendivis
 
+Issues and pull requests are welcome. Describe the problem or workflow you want to improve, and include reproducible steps for bugs. Use synthetic data for examples, tests, and screenshots.
+
+## Set up a development environment
+
 Use Node.js 24 or later and the pnpm version pinned in [package.json](package.json). From the repository root, install dependencies and start the local fixture workspace.
 
 ```sh
@@ -8,7 +12,7 @@ pnpm db:migrate
 pnpm dev
 ```
 
-Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The fixture workspace runs on local D1 and R2. Use synthetic data or mocked provider responses in shared tests and examples. The [self-hosting guide](docs/self-hosting.md) covers owner sign-in and deployment.
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The fixture workspace runs on local D1 and R2. Follow the [demo setup](README.md#quick-start) to explore the market research screens, or use the [self-hosting guide](docs/self-hosting.md) to configure owner sign-in. Use mocked provider responses in shared tests.
 
 ## Verify a change
 
@@ -24,4 +28,10 @@ pnpm test:e2e:auth
 
 On Linux, add `--with-deps` to the Playwright install command if the browser's system dependencies are missing. The browser suites require loopback networking. The passkey suite builds and starts a local Worker, applies migrations to fresh storage, and uses virtual authenticators. Keep local credentials and downloaded market data out of the repository. See the [analysis worker guide](workers/analysis/README.md) for Python engine checks.
 
-In a pull request, describe the user-facing change, how to verify it, and any storage or configuration changes. Update the relevant public guide when changing a setup or workflow. Use [the security policy](SECURITY.md) to report a suspected vulnerability privately.
+## Submit a pull request
+
+- Keep changes focused, and describe the effect on users and how to verify it.
+- Include applicable checks and document changes that affect storage, deployment, or configuration.
+- Update relevant public guides when changing a setup or workflow. Keep environment-specific operational records and private test results outside the repository.
+
+Use the [security policy](SECURITY.md) to report a suspected vulnerability privately.

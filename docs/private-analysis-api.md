@@ -1,6 +1,8 @@
-# Private analysis API
+# Authenticated analysis API
 
-The private analysis API uses the installation’s configured origin and the bars already in private storage. It keeps private runs separate from the fixture workbench.
+This reference is for developers integrating the offline analysis runner with a self-hosted Trendivis installation. Owner endpoints require an authenticated passkey session. The runner uses its own configured credential. Both operate on bars already saved in the installation's private storage.
+
+For installation requirements and the command-line workflow, see the [offline analysis worker guide](../workers/analysis/README.md) and [self-hosting guide](self-hosting.md).
 
 ## Owner requests
 

@@ -1,6 +1,6 @@
 # Market data providers
 
-Trendivis ships fixture adapters and optional, read-only HTTP adapters for J-Quants V2 and EODHD. The analysis workspace uses synthetic data. Private market data pages support manual daily price imports.
+This package contains Trendivis's synthetic fixture adapters, read-only HTTP adapters for J-Quants V2 and EODHD, exchange calendars, and CSV parsing. Connect your own provider account to import market data into a passkey-protected installation. The local demo runs with synthetic data. See the [market data guide](../../docs/market-data.md) for supported instruments and collection modes.
 
 ## Check from the app
 
@@ -30,7 +30,7 @@ Manual imports, connection checks and scheduled acquisition reserve a request al
 - J-Quants keeps full listing codes and the Japanese and English names. When a four-character code is provided, it selects the ordinary line with a trailing zero. Raw daily OHLCV is kept separate from upstream adjustments.
 - Enter `TOPIX` with J-Quants for the daily index level. The dedicated TOPIX endpoint is available on Light and higher plans. The index uses points and has no reported volume. [TOPIX daily bars](https://jpx-jquants.com/ja/spec/idx-bars-daily-topix) · [J-Quants data coverage by plan](https://jpx-jquants.com/ja/spec/data-spec)
 - EODHD checks the venue and currency against the US listing. Its split-adjusted volume is preserved as supplied and is excluded from raw turnover calculations. Its adjusted close is kept separate from unadjusted OHLC.
-- EODHD supports the PHLX Semiconductor and S&P 500 indices through `SOX.INDX` and `GSPC.INDX`. The index and US listing namespaces stay distinct. Index observations carry `null` volume.
+- EODHD index histories include the PHLX Semiconductor and S&P 500 (`SOX.INDX` and `GSPC.INDX`) and other saved index series available through the index feed. The index and US listing namespaces stay distinct. Index observations carry `null` volume.
 - Both adapters timestamp bars when the response was observed. The fetch time records availability for this run. Historical data does not establish the original publication time.
 - Offline analysis inputs select revisions available by the run cutoff, after the exchange close and a provider-specific delivery buffer. The supplied JPX and US cash-equity calendars cover 2025–2027. Eligible J-Quants equity histories require an explicit adjustment type and factor for every session. Older data imported without those fields can be re-imported to capture them. TOPIX and supported EODHD indices can supply benchmark inputs. EODHD stock split-adjusted OHLC input requires separately verified split history.
 - The **Split history** control can save a dated observation for an imported EODHD stock or ETF. It counts as one request against the same budget as downloads. These observations preserve reported split factors. Eligibility for raw-volume and turnover calculations requires an independently verified source.

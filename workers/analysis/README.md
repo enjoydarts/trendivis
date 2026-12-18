@@ -1,18 +1,17 @@
 # Offline analysis worker
 
-This directory contains the local Python analysis engine and a dependency compatibility probe for Trendivis. The probe uses synthetic OHLCV to check the installed OpenBB V5 interface, indicator parity with the TypeScript baseline, Parquet interoperability, and Numba caching.
+This directory contains the Python feature engine and local runner used for private analyses. The engine runs inside Docker without network access; the trusted runner sends results only to the configured Trendivis installation.
 
-## Run the compatibility probe
+## Test the Python engine
 
-From this directory, build the pinned CPython 3.12.16 image. Then run the probes without networking.
+From the repository root, build the pinned CPython 3.12.16 probe image and run its test suite without networking.
 
 ```sh
-docker buildx build --platform linux/arm64 --target probe --load -t trendivis-analysis:arm64 .
-docker run --rm --network none trendivis-analysis:arm64 python -m unittest discover -s tests
-docker run --rm --network none trendivis-analysis:arm64 python -m phase0 --benchmark
+pnpm analysis:build
+docker run --rm --network none trendivis-analysis-local python -m unittest discover -s tests
 ```
 
-For Linux x86-64, substitute `linux/amd64` and `trendivis-analysis:amd64`. The JSON report records installed versions, license metadata and file hashes, API result shapes, numeric and null-mask differences, and optional measurements. Regenerate the dependency lock with uv 0.13.7.
+Regenerate the dependency lock with uv 0.13.7 from the `workers/analysis` directory.
 
 ```sh
 uv pip compile --universal --python-version 3.12 --generate-hashes \
@@ -21,10 +20,10 @@ uv pip compile --universal --python-version 3.12 --generate-hashes \
 
 ## Offline feature engine
 
-The separate engine target uses NumPy and pandas with the versioned Trendivis calculation rules. OpenBB and Numba are used by the compatibility probe.
+The separate engine target uses NumPy and pandas with the versioned Trendivis calculation rules. OpenBB and Numba are used by the compatibility probe. Build the engine from the repository root.
 
 ```sh
-docker buildx build --platform linux/arm64 --target engine --load -t trendivis-features:arm64 .
+docker buildx build --platform linux/arm64 --target engine --load -t trendivis-features:arm64 workers/analysis
 docker run --rm --network none -i trendivis-features:arm64 < normalized-batch.json
 ```
 
@@ -42,29 +41,6 @@ docker run --rm --pull=never --network none -i trendivis-analysis-local \
 An index download provides `benchmark_bars` and can be paired with instruments from the same market, currency, and session window. Keep any downloads and derived files private. This command computes features locally. The published fixture workspace has its own run history.
 
 Regenerate `requirements-engine.lock` using the lock command above with `--extra openbb` removed and the output path changed to `requirements-engine.lock`.
-
-Run the TypeScript-to-Python parity check with the engine image. It uses the existing US and JP fixtures and compares shared indicator values and null positions.
-
-```sh
-node check-parity.mjs trendivis-features:arm64 linux/arm64
-```
-
-The synthetic warmup check compares the latest values calculated from 200, 250, and 300 observations against a 750-observation reference. At 300 observations, the measured absolute errors were about 0.000093 for EMA50, `7.83e-9` for RSI14, and `6.64e-8` for ADX14. The 252-observation features were available at 300 observations.
-
-```sh
-docker run --rm --network none -i trendivis-analysis:arm64 python - <<'PY'
-from math import sin
-from engine import calculate_features
-from phase0.fixtures import bars_from_closes
-
-bars = bars_from_closes([100 + i / 25 + 6 * sin(i / 9) + 2 * sin(i / 29) for i in range(750)])
-features = ["ema_50", "rsi_14", "adx_14"]
-reference = calculate_features(bars).iloc[-1]
-for size in (200, 250, 300):
-    latest = calculate_features(bars.tail(size)).iloc[-1]
-    print(size, (latest[features] - reference[features]).abs().to_dict(), latest["high_252"])
-PY
-```
 
 ## Run the local v0.3 fixture workspace
 
@@ -129,128 +105,10 @@ To pick up queued watchlist work from a trusted machine without copying a run ID
 
 The optional scheduled preparation Worker can queue that work once the indexed JP scan and confirmed TOPIX are stored. The preparation Worker handles Cron and Queue messages. The trusted runner continues to execute the offline Python calculation. [Scheduled watchlist setup](../../docs/self-hosting.md#prepare-the-private-watchlist-on-a-schedule)
 
-A local Docker and Miniflare probe used five synthetic stocks and TOPIX with 301 sessions and variable prices and volumes. It produced 1,505 feature snapshots and 16 monthly partitions. The completion JSON was 4.09 MB, and the largest base64 partition was 18.45 kB. The Python calculation and partition encoding took 210 ms. These measurements cover the bounded private runner on the test machine. Hosted request timing and storage costs require measurements in the deployment environment.
+## Development and verification
 
-## Synthetic batch benchmark
+The Python test suite above covers feature behavior, missing data, adjustment validation, and output formats. Run application checks from the repository root with `pnpm check`, `pnpm lint`, and `pnpm test`. Browser tests require loopback access and a Playwright browser installation. See the [contribution guide](../../CONTRIBUTING.md) for the complete set of checks.
 
-From `workers/analysis`, build the ARM64 probe image using the command under **Reproduce**. Use the following commands to rerun the measurements with networking disabled and an existing local image.
+## Data handling
 
-```sh
-for instruments in 100 1000 4000; do
-  docker run --rm --pull=never --network none --platform linux/arm64 \
-    trendivis-analysis:arm64 python -m engine.batch_benchmark \
-    --market JP --instruments "$instruments" --bars 340 --chunk 100
-done
-
-docker run --rm --pull=never --network none --platform linux/arm64 \
-  trendivis-analysis:arm64 python -m engine.batch_benchmark \
-  --market US --instruments 100 --bars 340 --chunk 100
-```
-
-Each run processes every synthetic instrument and its 340 daily bars in chunks of at most 100. The driver checks complete feature snapshot counts and verifies the row count after reading every Parquet partition. Each table row came from a separate Python 3.12.16 process on Linux ARM64 under local Docker.
-
-| Market | Instruments | Snapshots |   Elapsed |       CPU |   Peak RSS | Parquet partitions | Bytes written and bytes read, each |
-| ------ | ----------: | --------: | --------: | --------: | ---------: | -----------------: | ---------------------------------: |
-| JP     |         100 |    34,000 |   5.269 s |   5.267 s | 424.73 MiB |                 16 |                          2,189,052 |
-| JP     |       1,000 |   340,000 |  47.262 s |  47.254 s | 429.89 MiB |                160 |                         21,926,984 |
-| JP     |       4,000 | 1,360,000 | 179.446 s | 179.314 s | 430.37 MiB |                640 |                         87,724,752 |
-| US     |         100 |    34,000 |   4.331 s |   4.328 s | 422.61 MiB |                 16 |                          2,164,132 |
-
-Elapsed time covers synthetic bar generation, Python input validation, feature calculation, Parquet encoding, and full local write and readback. Peak RSS is the process high-water mark, including loaded Python dependencies. In the 4,000-instrument JP run, Python batch calculation with partition encoding took 174.947 s. Base64 decoding and local Parquet writes took 0.151 s, and full local Parquet reads took 0.476 s. The full workspace pipeline also includes JSON transport, Worker scoring and ranking, and D1/R2 requests. Those stages and cloud costs require separate measurements.
-
-### Ranking prepared chunks
-
-Run this separate TypeScript benchmark from the repository root. It supplies synthetic prices and feature snapshots across 301 JP trading sessions. Each group of 100 instruments is prepared and round-tripped through JSON, then the ranking and rank-dependent signals are calculated across the entire requested set.
-
-```sh
-for instruments in 100 1000 4000; do
-  pnpm analysis:rank-benchmark --instruments "$instruments"
-done
-```
-
-One run per size on Node 26.12.1 on arm64 macOS produced these results.
-
-| Instruments | Candidates | Prepare and round-trip | Finalize | CPU time | Peak RSS | Total prepared JSON |
-| ----------: | ---------: | ---------------------: | -------: | -------: | -------: | ------------------: |
-|         100 |         43 |                  32 ms |     1 ms |    57 ms |  169 MiB |           178,002 B |
-|       1,000 |        414 |                 244 ms |     5 ms |   373 ms |  324 MiB |         1,781,340 B |
-|       4,000 |      1,654 |                 871 ms |    14 ms | 1,338 ms |  352 MiB |         7,131,784 B |
-
-These measurements cover synthetic data generation and the ranking engine in a local Node process. The scheduled runner supports up to 100 instruments with durable results for each group of five. Use the full watchlist benchmark below to measure storage, transport, and retry behavior.
-
-### Watchlist end-to-end benchmark
-
-From the repository root, build the application Worker and use the existing local `trendivis-analysis-local` image from `pnpm analysis:build`.
-
-```sh
-pnpm build
-pnpm analysis:watchlist-benchmark
-```
-
-Use `pnpm analysis:watchlist-benchmark --symbols 1000` or `--symbols 4000` for a larger isolated run. The benchmark's size applies to its temporary preparation store. The owner's standard watchlist limit is 100.
-
-The benchmark creates a separate local Wrangler installation with temporary D1 and R2 storage. It seeds 100 fabricated JP symbols and TOPIX over 301 sessions, publishes a five-symbol baseline, and then queues all 100 symbols. The actual runner processes five symbols at a time in the offline Docker image. The test records a simulated failure for one group, verifies that the prior ranking is still visible, and retries the same run. Its read-only audit verifies the Parquet checksums and compares the entire published analysis with a single calculation over the same prices and saved features.
-
-A local macOS ARM64 run with Wrangler 4.164.0 produced these results with D1 ranking and incremental finalization into R2.
-
-| Step                                             |      Result |
-| ------------------------------------------------ | ----------: |
-| Total, including local Worker startup            |    40.833 s |
-| Seed bars and observations                       |     1.416 s |
-| Prepare the 100-symbol watchlist                 |     3.972 s |
-| First CLI lease, including the simulated failure |    18.793 s |
-| Replacement CLI lease, one group                 |     1.189 s |
-| Finalization requests returning progress         |           5 |
-| Finalized groups in R2                           |          20 |
-| Compressed finalized groups                      |   126,517 B |
-| Compact published descriptor                     |       229 B |
-| Durable feature snapshots                        |      30,100 |
-| Compressed feature history                       | 9,642,404 B |
-| Verified Parquet files                           |         320 |
-| Parquet bytes                                    | 3,053,719 B |
-| Largest worker input                             |   882,615 B |
-| Largest submitted group                          | 3,965,939 B |
-
-The partial run recorded 95 successes and kept the baseline ranking. The retry processed the five failed symbols and reused the other 19 successful groups. The five progress requests each stored four ranked groups and took 18–23 ms each locally. The final request sealed the indexes and published a compact descriptor in 12 ms. The final 79 rankings and 141 events exactly matched the single calculation. The ingest ledger recorded zero provider requests. The CLI measurements include network-disabled Docker launches and local HTTP transfer, with Worker startup measured separately. Peak RSS of the local Wrangler and workerd process tree was 718,688 KiB in the first lease. Container peak RSS was measured separately in the synthetic Python batch benchmark above. Hosted usage and cost require separate measurements.
-
-The larger runs used the same isolated Worker and offline Docker path, including one simulated failed group and a retry of only that group. The audit prepared a reference analysis from saved history in groups and computed the final ranking across the full roster. Every ranking and event matched exactly, and the audit verified every Parquet file.
-
-| JP symbols | Total local wall time | Prepare inputs | First CLI lease | Retry CLI lease | Final rankings | Events | Verified Parquet files | Peak local Worker tree RSS |
-| ---------: | --------------------: | -------------: | --------------: | --------------: | -------------: | -----: | ---------------------: | -------------------------: |
-|      1,000 |             271.558 s |       40.352 s |       187.736 s |         2.403 s |            734 |  1,203 |                  3,200 |                841,424 KiB |
-|      4,000 |           1,021.554 s |      159.351 s |       741.083 s |         8.275 s |          2,905 |  4,648 |                 12,800 |                892,080 KiB |
-
-The 1,000-symbol run initially recorded 995 successes, and the 4,000-symbol run recorded 3,995. Both kept the baseline publication through partial completion. The 4,000-symbol audit read 1,204,000 Parquet rows and 121,421,803 Parquet bytes. The compact partial request took 20 ms and the final publication request took 84 ms in that run. The ingest ledger recorded zero provider requests at both sizes.
-
-### Staged watchlist benchmark
-
-Run the larger synthetic ranking and storage workload with local D1 and R2.
-
-```sh
-pnpm analysis:watchlist-benchmark --staged-results --symbols 1000
-pnpm analysis:watchlist-benchmark --staged-results --symbols 4000
-```
-
-This mode seeds compact synthetic receipts without outcome summaries, including one part with a mix of successful symbols and one failure. It verifies summary recovery in four-part waves, partial completion with the previous publication still visible, and replacement of only the failed part on the next lease. The audit verifies the D1 ranking index in bounded pages across all directions and checks that rankings, initial signal records, publication links, and outcome entries match the reference calculation. Measurements include the staged workflow and its audit. This mode omits price ingest, full feature history, Parquet generation, Docker, and Worker HTTP transport.
-
-| Symbols | Recovery waves | Ranked groups | Rankings | Events | Total local wall time | Partial completion | Final publication | Node peak RSS |
-| ------: | -------------: | ------------: | -------: | -----: | --------------------: | -----------------: | ----------------: | ------------: |
-|   1,000 |             50 |           200 |      483 |    618 |              16.763 s |              18 ms |             43 ms |   483,696 KiB |
-|   4,000 |            200 |           800 |    1,931 |  2,467 |              44.827 s |              31 ms |             73 ms |   517,984 KiB |
-
-At both sizes, a summary recovery wave used at most nine D1 binding calls and five R2 reads with at most four R2 operations in flight. A ranking progress wave used at most 13 D1 binding calls. Partial completion used six D1 calls and wrote a 242-byte descriptor. Final publication used 10 D1 calls and wrote a 230-byte descriptor. Each terminal request read the input manifest once and wrote its descriptor once in R2. The report contains per-wave wall time, Node CPU and RSS, D1 calls and available row metadata, and R2 operation and byte counts. These measurements describe local resources.
-
-### OpenBB wrapper timings
-
-Run a single local instrument and the OpenBB compatibility suite separately.
-
-```sh
-docker run --rm --pull=never --network none --platform linux/arm64 \
-  trendivis-analysis:arm64 python -m engine.batch_benchmark \
-  --market JP --instruments 1 --bars 340 --chunk 1
-
-docker run --rm --pull=never --network none --platform linux/arm64 \
-  trendivis-analysis:arm64 python -m engine.batch_benchmark --openbb
-```
-
-The local 340-bar instrument took 0.079 s elapsed and 0.072 s CPU, with 125.27 MiB peak RSS. The OpenBB suite took 2.705 s elapsed and 2.694 s CPU on the first pass, with 326.80 MiB peak RSS. The repeat in the same process took 0.635 s elapsed and 0.640 s CPU, with a process high-water mark of 327.30 MiB. The OpenBB suite exercises multiple synthetic fixtures and checks observation timing by replaying prefixes, so the figures describe different workloads.
+Treat downloaded analysis inputs, generated features, and exported histories as private financial data. Do not commit them, include them in issue reports, or upload them to public services. The container calculation runs with networking disabled; the runner communicates only with the configured Trendivis installation. Synthetic fixtures are for local development and do not represent investment recommendations.
