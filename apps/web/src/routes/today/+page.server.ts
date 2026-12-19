@@ -23,6 +23,7 @@ import {
 } from '$lib/server/insights/jp-snapshot.ts';
 import { readUsLive } from '$lib/server/insights/us-live.ts';
 import { UsUniverseStore } from '$lib/server/insights/us-universe-store.ts';
+import { UsBulkHistoryStore } from '$lib/server/insights/us-bulk-history-store.ts';
 import { JQuantsBackfillStore } from '$lib/server/market-jquants-backfill-store.ts';
 import { readExchangeCalendarYears } from '$lib/server/market-calendar-years.ts';
 import { scheduledScanDate } from '$lib/server/market-scan-schedule.ts';
@@ -114,12 +115,15 @@ export const load: PageServerLoad = async (event) => {
 		env?.INSIGHTS_US_LIVE_MODE === 'enabled';
 	const usTarget = scheduledScanDate('US', Date.now(), calendarYears);
 	let usUniverse = null;
+	let usDaily = null;
+	let usHistory = null;
 	let jpHistory = null;
 	let jpDaily = null;
 	let usLive = null;
 	if (service.mode === 'private' && service.store && env?.HISTORY) {
 		const archive = new UsUniverseStore(service.db, env.HISTORY);
-		const [us, recentJp, live, dailyJp] = await Promise.all([
+		const bulkHistory = new UsBulkHistoryStore(service.db);
+		const [us, recentJp, live, dailyJp, dailyUs, recentUs] = await Promise.all([
 			market === 'JP'
 				? null
 				: archive
@@ -141,9 +145,13 @@ export const load: PageServerLoad = async (event) => {
 							 FROM market_jquants_completed_scans`
 						)
 						.first<{ from: string | null; to: string | null; completed: number }>()
-						.catch(() => null)
+						.catch(() => null),
+			market === 'JP' ? null : bulkHistory.dailyCoverage().catch(() => null),
+			market === 'JP' ? null : bulkHistory.currentProgress(calendarYears).catch(() => null)
 		]);
 		usLive = live;
+		usDaily = dailyUs;
+		usHistory = recentUs;
 		jpDaily =
 			dailyJp?.from && dailyJp.to
 				? { from: dailyJp.from, to: dailyJp.to, completed: dailyJp.completed }
@@ -239,6 +247,8 @@ export const load: PageServerLoad = async (event) => {
 		usLiveEnabled,
 		usLive,
 		usUniverse,
+		usDaily,
+		usHistory,
 		jpHistory,
 		jpDaily,
 		market: selected,

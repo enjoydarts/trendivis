@@ -44,6 +44,7 @@
 	const actionStatus = $derived(form);
 	const isCollecting = $derived(
 		data.usUniverse?.status === 'running' ||
+			data.usHistory?.status === 'running' ||
 			data.jpHistory?.status === 'running' ||
 			(!data.usUniverse && form?.queued === true)
 	);
@@ -357,58 +358,61 @@
 				<section class="collection-progress" aria-labelledby="collection-heading">
 					<h3 id="collection-heading">日足データの取得状況</h3>
 					{#each reports as { market: country } (country)}
-						{@const jp = country === 'JP' ? data.jpHistory : null}
-						{@const jpDaily = country === 'JP' ? data.jpDaily : null}
+						{@const history = country === 'JP' ? data.jpHistory : data.usHistory}
+						{@const daily = country === 'JP' ? data.jpDaily : data.usDaily}
 						{@const us = country === 'US' ? data.usUniverse : null}
 						<div>
 							<strong id={`collection-${country}`}>{marketName(country)}株</strong>
-							{#if country === 'JP'}
-								{#if jpDaily}
-									<strong>{numbers.format(jpDaily.completed)} 取引日</strong>
-									<small class="collection-target"
-										>最新取引日 {@render fullCollectionDate(jpDaily.to)}</small
-									>
-									<small class="collection-target"
-										>保存済み日足の期間 {@render fullCollectionDate(jpDaily.from)} 〜 {@render fullCollectionDate(
-											jpDaily.to
-										)}</small
-									>
-								{:else}
-									<small class="collection-target muted">保存済みの日足データはありません。</small>
-								{/if}
-								{#if jp}
-									<small class="collection-target"
-										>履歴収集計画 {numbers.format(jp.completed)} / {numbers.format(jp.total)} 取引日処理済み（{@render fullCollectionDate(
-											jp.from
-										)} 〜 {@render fullCollectionDate(jp.to)}）</small
-									>
-									<progress aria-label="履歴収集計画の進捗" max={jp.total || 1} value={jp.completed}
-									></progress>
-									{#if jp.status === 'paused'}
-										<small
-											><a class="text-link" href={resolve('/market-data/backfill')}
-												>履歴の収集設定を確認</a
-											></small
-										>
-									{/if}
-								{/if}
-							{:else if us}
-								<strong
-									>{numbers.format(us.completeCount)} / {numbers.format(us.expectedCount)} 銘柄</strong
+							{#if daily}
+								<strong>{numbers.format(daily.completed)} 取引日</strong>
+								<small class="collection-target"
+									>最新取引日 {@render fullCollectionDate(daily.to)}</small
 								>
+								<small class="collection-target"
+									>保存済み日足の期間 {@render fullCollectionDate(daily.from)} 〜 {@render fullCollectionDate(
+										daily.to
+									)}</small
+								>
+							{:else}
+								<small class="collection-target muted">保存済みの日足データはありません。</small>
+							{/if}
+							{#if history}
+								<small class="collection-target"
+									>履歴収集計画 {numbers.format(history.completed)} / {numbers.format(
+										history.total
+									)} 取引日処理済み（{@render fullCollectionDate(history.from)} 〜 {@render fullCollectionDate(
+										history.to
+									)}）</small
+								>
+								<progress
+									aria-label={`${marketName(country)}株の履歴収集計画の進捗`}
+									max={history.total || 1}
+									value={history.completed}
+								></progress>
+								{#if country === 'JP' && history.status === 'paused'}
+									<small
+										><a class="text-link" href={resolve('/market-data/backfill')}
+											>履歴の収集設定を確認</a
+										></small
+									>
+								{/if}
+							{/if}
+							{#if us}
 								<small class="collection-target">
-									確定日足 {@render collectionDate(us.session)}
+									日次収集 {@render fullCollectionDate(us.session)}（{numbers.format(
+										us.completeCount
+									)} / {numbers.format(us.expectedCount)} 銘柄処理済み）
 								</small>
 								<progress
-									aria-labelledby={`collection-${country}`}
+									aria-label="米国株の日次収集の進捗"
 									max={us.expectedCount || 1}
 									value={us.completeCount}
 								></progress>
 								{#if us.failedCount}
-									<small>要確認 {numbers.format(us.failedCount)} 銘柄</small>
+									<small class="collection-target"
+										>要確認 {numbers.format(us.failedCount)} 銘柄</small
+									>
 								{/if}
-							{:else}
-								<small class="collection-target muted">表示できる取得状況はありません。</small>
 							{/if}
 						</div>
 					{/each}

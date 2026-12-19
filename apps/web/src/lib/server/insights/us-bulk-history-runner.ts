@@ -1,13 +1,12 @@
 import {
 	createEodhdInsightsClient,
-	exchangeSessions,
 	isProviderSession,
 	ProviderError,
 	type ExchangeCalendarYears
 } from '@trendivis/providers';
 import { MarketBudget, marketBudgetLimits, type MarketBudgetConfig } from '../market-budget.ts';
 import { loadMarketVaultKey, MarketVault } from '../market-vault.ts';
-import { UsBulkHistoryStore } from './us-bulk-history-store.ts';
+import { UsBulkHistoryStore, usBulkHistorySessions } from './us-bulk-history-store.ts';
 import {
 	UsUniverseStore,
 	type UsUniverseCompletion,
@@ -41,12 +40,6 @@ const maximumMaterializeBatch = 10;
 const defaultMaterializeBatch = 8;
 const retryDelaySeconds = 900;
 const nextSliceDelaySeconds = 1;
-function oneYearAgo(session: string) {
-	const date = new Date(`${session}T00:00:00Z`);
-	date.setUTCFullYear(date.getUTCFullYear() - 1);
-	return date.toISOString().slice(0, 10);
-}
-
 function batchSize(value: UsBulkHistoryEnv['INSIGHTS_US_BATCH_SIZE']) {
 	const parsed =
 		typeof value === 'number'
@@ -203,9 +196,7 @@ export async function advanceUsBulkHistory(
 
 	const historyStore = new UsBulkHistoryStore(env.DB);
 	const anchor = targetSession;
-	const sessions = exchangeSessions('US', oneYearAgo(anchor), anchor, env.calendarYears)?.map(
-		({ date }) => date
-	);
+	const sessions = usBulkHistorySessions(anchor, env.calendarYears);
 	if (!sessions?.length || sessions.at(-1) !== anchor)
 		return { session: anchor, done: true, shouldContinue: false, status: 'blocked' };
 

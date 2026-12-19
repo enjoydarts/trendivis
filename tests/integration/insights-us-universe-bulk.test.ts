@@ -229,6 +229,52 @@ async function prepare(seedPrevious = true) {
 	}
 }
 
+test('US daily coverage combines finalized bulk history and daily jobs without duplicate dates', async () => {
+	await prepare();
+	const bulk = new UsBulkHistoryStore(db);
+	const universe = new UsUniverseStore(db, history);
+	await universe.ensureJob(
+		session,
+		[
+			{
+				symbol: 'AAAA',
+				name: 'Alpha Inc.',
+				venue: 'NYSE',
+				identity: 'AAAA.NYSE',
+				securityId: 'AAAA.NYSE'
+			}
+		],
+		`${session}T22:00:00.000Z`
+	);
+	await bulk.ensurePlan(session);
+	const prices = new Map([['AAAA', { close: 100, volume: 10 }]]);
+	await bulk.saveDay(session, '2026-12-08', new Map(), new Map());
+	for (const day of ['2026-12-09', previousSession, session]) {
+		await bulk.saveDay(session, day, prices, new Map());
+	}
+	assert.deepEqual(await bulk.dailyCoverage(), {
+		from: previousSession,
+		to: previousSession,
+		completed: 1
+	});
+	const plan = await bulk.currentProgress();
+	assert.ok(plan);
+	assert.equal(plan.status, 'running');
+	assert.equal(plan.completed, 4);
+	assert.equal(plan.to, session);
+	assert.ok(plan.total > plan.completed);
+	await db
+		.prepare("UPDATE insights_us_universe_jobs SET status='complete' WHERE session_date=?")
+		.bind(session)
+		.run();
+	await bulk.completePlan(session);
+	assert.deepEqual(await bulk.dailyCoverage(), {
+		from: '2026-12-09',
+		to: session,
+		completed: 3
+	});
+});
+
 function bulkMock(calls: string[], pricesReady = true, includeEtf = false, day = session) {
 	return async (input: RequestInfo | URL) => {
 		const url = new URL(input instanceof Request ? input.url : String(input));

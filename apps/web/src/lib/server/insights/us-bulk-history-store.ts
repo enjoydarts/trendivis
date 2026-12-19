@@ -1,4 +1,8 @@
-import { isProviderSession } from '@trendivis/providers';
+import {
+	exchangeSessions,
+	isProviderSession,
+	type ExchangeCalendarYears
+} from '@trendivis/providers';
 
 export type UsBulkHistoryPrice = {
 	close: number;
@@ -26,6 +30,15 @@ export type UsBulkHistoryPlan = {
 
 const symbolPattern = /^[A-Z0-9]+(?:[.-][A-Z0-9]+)*$/;
 const rowsPerStatement = 500;
+
+export function usBulkHistorySessions(anchor: string, calendarYears?: ExchangeCalendarYears) {
+	validateDate(anchor, 'anchor');
+	const from = new Date(`${anchor}T00:00:00Z`);
+	from.setUTCFullYear(from.getUTCFullYear() - 1);
+	return exchangeSessions('US', from.toISOString().slice(0, 10), anchor, calendarYears)?.map(
+		({ date }) => date
+	);
+}
 
 function validateDate(value: string, label: string) {
 	if (!isProviderSession(value)) throw new Error(`Invalid US bulk history ${label}`);
@@ -107,6 +120,50 @@ export class UsBulkHistoryStore {
 				FROM insights_us_bulk_history_plans WHERE status='running' LIMIT 1`
 			)
 			.first<UsBulkHistoryPlan>();
+	}
+
+	async dailyCoverage() {
+		const row = await this.db
+			.prepare(
+				`WITH saved AS (
+					SELECT session_date FROM insights_us_universe_jobs WHERE status='complete'
+					UNION
+					SELECT d.session_date FROM insights_us_bulk_history_days d
+					JOIN insights_us_bulk_history_plans p USING (anchor)
+					WHERE p.status='complete' AND d.price_count>0
+				)
+				SELECT MIN(session_date) AS "from", MAX(session_date) AS "to", COUNT(*) AS completed
+				FROM saved`
+			)
+			.first<{ from: string | null; to: string | null; completed: number }>();
+		return row?.from && row.to ? { from: row.from, to: row.to, completed: row.completed } : null;
+	}
+
+	async currentProgress(calendarYears?: ExchangeCalendarYears) {
+		const plan = await this.db
+			.prepare(
+				`SELECT anchor,status,created_at AS createdAt FROM insights_us_bulk_history_plans
+				ORDER BY status='running' DESC, created_at DESC, anchor DESC LIMIT 1`
+			)
+			.first<UsBulkHistoryPlan>();
+		if (!plan) return null;
+		const sessions = usBulkHistorySessions(plan.anchor, calendarYears);
+		const from = sessions?.[0];
+		if (!sessions || !from || sessions.at(-1) !== plan.anchor) return null;
+		const row = await this.db
+			.prepare(
+				`SELECT COUNT(*) AS completed FROM insights_us_bulk_history_days
+				WHERE anchor=? AND session_date IN (SELECT value FROM json_each(?))`
+			)
+			.bind(plan.anchor, JSON.stringify(sessions))
+			.first<{ completed: number }>();
+		return {
+			status: plan.status,
+			from,
+			to: plan.anchor,
+			completed: row?.completed ?? 0,
+			total: sessions.length
+		};
 	}
 
 	async completePlan(anchor: string): Promise<void> {
