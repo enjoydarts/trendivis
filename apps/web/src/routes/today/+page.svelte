@@ -72,6 +72,13 @@
 		day: 'numeric',
 		weekday: 'short'
 	});
+	const collectionYearDate = new Intl.DateTimeFormat('ja-JP', {
+		timeZone: 'UTC',
+		year: 'numeric',
+		month: 'numeric',
+		day: 'numeric',
+		weekday: 'short'
+	});
 	const updateDate = new Intl.DateTimeFormat('ja-JP', {
 		timeZone: 'Asia/Tokyo',
 		month: 'long',
@@ -150,6 +157,10 @@
 
 {#snippet collectionDate(session: string)}
 	<time datetime={session}>{exchangeDate.format(Date.parse(session))}</time>
+{/snippet}
+
+{#snippet fullCollectionDate(session: string)}
+	<time datetime={session}>{collectionYearDate.format(Date.parse(session))}</time>
 {/snippet}
 
 {#snippet collectionTime(at: number)}
@@ -347,36 +358,54 @@
 					<h3 id="collection-heading">日足データの取得状況</h3>
 					{#each reports as { market: country } (country)}
 						{@const jp = country === 'JP' ? data.jpHistory : null}
+						{@const jpDaily = country === 'JP' ? data.jpDaily : null}
 						{@const us = country === 'US' ? data.usUniverse : null}
-						{@const completed = jp?.completed ?? us?.completeCount}
-						{@const total = jp?.total ?? us?.expectedCount}
 						<div>
 							<strong id={`collection-${country}`}>{marketName(country)}株</strong>
-							{#if completed !== undefined && total !== undefined}
+							{#if country === 'JP'}
+								{#if jpDaily}
+									<strong>{numbers.format(jpDaily.completed)} 取引日</strong>
+									<small class="collection-target"
+										>最新取引日 {@render fullCollectionDate(jpDaily.to)}</small
+									>
+									<small class="collection-target"
+										>保存済み日足の期間 {@render fullCollectionDate(jpDaily.from)} 〜 {@render fullCollectionDate(
+											jpDaily.to
+										)}</small
+									>
+								{:else}
+									<small class="collection-target muted">保存済みの日足データはありません。</small>
+								{/if}
+								{#if jp}
+									<small class="collection-target"
+										>履歴収集計画 {numbers.format(jp.completed)} / {numbers.format(jp.total)} 取引日処理済み（{@render fullCollectionDate(
+											jp.from
+										)} 〜 {@render fullCollectionDate(jp.to)}）</small
+									>
+									<progress aria-label="履歴収集計画の進捗" max={jp.total || 1} value={jp.completed}
+									></progress>
+									{#if jp.status === 'paused'}
+										<small
+											><a class="text-link" href={resolve('/market-data/backfill')}
+												>履歴の収集設定を確認</a
+											></small
+										>
+									{/if}
+								{/if}
+							{:else if us}
 								<strong
-									>{numbers.format(completed)} / {numbers.format(total)}
-									{jp ? '取引日' : '銘柄'}</strong
+									>{numbers.format(us.completeCount)} / {numbers.format(us.expectedCount)} 銘柄</strong
 								>
 								<small class="collection-target">
-									{#if jp}
-										日足履歴 {@render collectionDate(jp.from)} 〜 {@render collectionDate(jp.to)}
-									{:else if us}
-										確定日足 {@render collectionDate(us.session)}
-									{/if}
+									確定日足 {@render collectionDate(us.session)}
 								</small>
 								<progress
 									aria-labelledby={`collection-${country}`}
-									max={total || 1}
-									value={completed}
+									max={us.expectedCount || 1}
+									value={us.completeCount}
 								></progress>
-								{#if us?.failedCount}
+								{#if us.failedCount}
 									<small>要確認 {numbers.format(us.failedCount)} 銘柄</small>
-								{:else if jp?.status === 'paused'}
-									<small
-										><a class="text-link" href={resolve('/market-data/backfill')}
-											>履歴の収集設定を確認</a
-										></small
-									>
 								{/if}
 							{:else}
 								<small class="collection-target muted">表示できる取得状況はありません。</small>

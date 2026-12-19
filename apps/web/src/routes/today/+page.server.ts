@@ -115,10 +115,11 @@ export const load: PageServerLoad = async (event) => {
 	const usTarget = scheduledScanDate('US', Date.now(), calendarYears);
 	let usUniverse = null;
 	let jpHistory = null;
+	let jpDaily = null;
 	let usLive = null;
 	if (service.mode === 'private' && service.store && env?.HISTORY) {
 		const archive = new UsUniverseStore(service.db, env.HISTORY);
-		const [us, recentJp, live] = await Promise.all([
+		const [us, recentJp, live, dailyJp] = await Promise.all([
 			market === 'JP'
 				? null
 				: archive
@@ -131,9 +132,22 @@ export const load: PageServerLoad = async (event) => {
 			market === 'US'
 				? null
 				: new JQuantsBackfillStore(service.db).currentProgress('live').catch(() => null),
-			usLiveEnabled ? readUsLive(service.db, env.HISTORY).catch(() => null) : null
+			usLiveEnabled ? readUsLive(service.db, env.HISTORY).catch(() => null) : null,
+			market === 'US'
+				? null
+				: service.db
+						.prepare(
+							`SELECT MIN(session_date) AS "from", MAX(session_date) AS "to", COUNT(*) AS completed
+							 FROM market_jquants_completed_scans`
+						)
+						.first<{ from: string | null; to: string | null; completed: number }>()
+						.catch(() => null)
 		]);
 		usLive = live;
+		jpDaily =
+			dailyJp?.from && dailyJp.to
+				? { from: dailyJp.from, to: dailyJp.to, completed: dailyJp.completed }
+				: null;
 		usUniverse = us;
 		jpHistory = recentJp
 			? {
@@ -226,6 +240,7 @@ export const load: PageServerLoad = async (event) => {
 		usLive,
 		usUniverse,
 		jpHistory,
+		jpDaily,
 		market: selected,
 		asOf:
 			visibleMarkets
