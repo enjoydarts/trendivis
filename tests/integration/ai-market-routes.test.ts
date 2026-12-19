@@ -40,6 +40,8 @@ before(async () => {
 	vite = await createServer({
 		configFile: 'vite.config.ts',
 		server: { middlewareMode: true, hmr: false, ws: false },
+		// Only SSR handlers are loaded. Avoid starting a client pre-bundle that can outlive this test.
+		optimizeDeps: { noDiscovery: true, include: [], exclude: ['svelte'] },
 		appType: 'custom',
 		logLevel: 'silent'
 	});
